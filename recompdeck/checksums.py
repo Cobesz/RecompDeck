@@ -41,3 +41,19 @@ def normalise_md5(value: object) -> str:
     if len(text) == 32 and all(ch in "0123456789abcdef" for ch in text):
         return text
     return ""
+
+
+def sha256_file(path: Path, *, cancel=None) -> str:
+    """Return the lowercase SHA-256 of a file."""
+    from .errors import Cancelled
+
+    digest = hashlib.sha256()
+    with open(path, "rb") as handle:
+        while True:
+            if cancel is not None and cancel.is_set():
+                raise Cancelled("Operation cancelled.")
+            chunk = handle.read(1024 * 1024)
+            if not chunk:
+                break
+            digest.update(chunk)
+    return digest.hexdigest().lower()

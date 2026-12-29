@@ -41,9 +41,10 @@ with the required top-level `RecompDeck/` folder in `release/`.
 | `recompdeck/retrodeck.py` | Read-only RetroDECK/ES-DE detection, emulator availability, ROM scanning, safe launcher wrappers and Flathub install/open |
 | `recompdeck/local_library.py` | Local ROM folder layout, ES-DE folder mapping, scanning and download targets |
 | `recompdeck/emulation.py` | Local/RomM install-game grouping, recomp/emulator choices and the owner-only RetroDECK shortcut registry |
-| `recompdeck/saves.py` | Backup-first local/remote save detection, upload and verified download helpers |
+| `recompdeck/saves.py` | Backup-first RetroDECK local/remote save detection, upload and verified download helpers |
+| `recompdeck/recomp_saves.py` | Recomp save-location resolver, RecompLauncher-compatible snapshot zip, restore validation and RomM upload/download helpers |
 | `recompdeck/firmware.py` | Checksum-verified firmware/BIOS downloads into RetroDECK's BIOS folder |
-| `recompdeck/checksums.py` | Streaming MD5/SHA-1/CRC32 helpers used by save and firmware transfers |
+| `recompdeck/checksums.py` | Streaming MD5/SHA-1/CRC32/SHA-256 helpers used by save and firmware transfers |
 | `recompdeck/manifest.py` | `recomplauncher.json` parser, validation and placeholder expansion |
 | `recompdeck/setup.py` | `prepare` step execution with progress, logs and cancellation |
 | `recompdeck/archives.py` | Safe ZIP/tar/7z/AppImage extraction (never runs AppImages) |
@@ -261,17 +262,40 @@ Save handling is intentionally narrow and backup-first:
   `<runtime>/file-backups/firmware-backups/` before replacing it in RetroDECK's
   `bios_path`. `list_firmware`/`start_firmware_download` expose this in Settings.
 
-**Native recomp saves were researched before writing any sync code.** In
-RecompLauncher, a recomp's saves are declared by its `recomplauncher.json`
-`save`/`saves` entries (often under `{install}/recompdata` or beside the
-executable), can be changed by a player pick or a pinned release profile, and
-are already backed up and optionally cloud-synced by RecompLauncher itself
-(including pre-update backups and conflict handling). RecompDeck only reads the
-subset of `recomplauncher.json` needed for setup and preserves `recompdata/` and
-user files during updates; it has no stable RecompLauncher save-location or
-cloud-save contract to mirror into RomM. Native recomp saves are therefore left
-to RecompLauncher and are never imported into RomM by RecompDeck. Only
-RetroDECK/ES-DE emulation save files are offered in the manual RomM saves panel.
+**Recomp saves** are resolved from RecompLauncher metadata in this order: the
+installed release manifest (`entry.release_file` or `recomplauncher.json`), the
+catalog `launcher.saves`/`saves` entry, player-picked `save_place` /
+`more_save_places`, and a `save_override` only for Own-setup single-place
+recomps. Supported placeholders are `{install}`, `{data}` (= `<install>/recompdata`),
+`{local}`, `{config}`, `{home}`, `{documents}` and `{appdata}`; wildcards are
+allowed only in the final component. Scanning follows RecompLauncher's safety
+rules (skip symlinks, caches, mods, logs, game files/archives, release files and
+unsafe paths; size limits). Proton/Windows recomps, multi-game per-game saves
+and unknown save locations return explicit unsupported/unknown states.
+
+`recomp_saves.py` creates RecompLauncher-compatible snapshot zips with
+`rlsave.json` (format 1, save templates, per-file SHA-256/size and a set hash)
+and entries `<spot>/<relative path>`. Restore validates the manifest, path
+safety, per-file size/SHA-256, spot compatibility, backs up different existing
+files under `<runtime>/file-backups/recomp-save-backups/`, writes atomically and
+does not delete extra files. Uploads use `RommClient.upload_save()` with
+`emulator=recompdeck-recomp` and a stable per-recomp slot
+(`recompdeck-recomp-<folder>`), autocleanup 10 and content MD5. RetroDECK save
+lists and auto-download paths filter out recomp snapshots via
+`recomp_saves.is_recomp_save()`.
+
+`RecompService` exposes `get_recomp_saves`, `start_recomp_save_upload` and
+`start_recomp_save_download`; snapshot overviews are included in the plugin
+snapshot as `recomp_saves`. A background watcher thread started by plugin
+`_main` (and stopped by `RecompService.close`) polls RecompLauncher's
+`<data>/playing/<folder>` markers every 200 ms. On a new marker it resolves the
+newly spawned game process group (group leader child of the RecompLauncher PID
+in the marker), sends SIGSTOP, restores a newer RomM snapshot when local saves
+are clean, then always SIGCONTs; suspended group IDs are persisted for restart
+recovery. On marker removal it queues an automatic upload job; changed saves
+only are uploaded (hash dedup), failures stay pending with 15s–300s retry
+backoff, and the state lives owner-only in `recomp_save_state.json`.
+`SettingsStore.recomp_saves_auto_sync` defaults on and controls both directions.
 
 ### Frontend
 

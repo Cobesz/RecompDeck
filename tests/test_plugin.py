@@ -94,6 +94,18 @@ class PluginEntrypointTests(unittest.TestCase):
                 calls.append(("local-rom-folder-open",))
                 return {"opened": True, "path": "/tmp/ROMs"}
 
+            def get_recomp_saves(self, recomp_id):
+                calls.append(("recomp-saves", recomp_id))
+                return {"recomp_id": recomp_id, "remote": []}
+
+            def start_recomp_save_upload(self, recomp_id):
+                calls.append(("recomp-save-upload", recomp_id))
+                return {"id": "job12"}
+
+            def start_recomp_save_download(self, recomp_id, save_id):
+                calls.append(("recomp-save-download", recomp_id, save_id))
+                return {"id": "job13"}
+
             def romm_sign_in_password(self, username, password, romm_url="", allow_insecure_ssl=None):
                 calls.append(("romm-password", username, password, romm_url, allow_insecure_ssl))
                 return {"signed_in": True}
@@ -193,6 +205,9 @@ class PluginEntrypointTests(unittest.TestCase):
                 r23 = await plugin.check_setup()
                 r24 = await plugin.check_rom_dir("/tmp/roms", True)
                 r25 = await plugin.open_local_rom_folder()
+                r26 = await plugin.get_recomp_saves("app")
+                r27 = await plugin.start_recomp_save_upload("app")
+                r28 = await plugin.start_recomp_save_download("app", 55)
                 assert r1 == {"id": "job1"}
                 assert r2 == {"id": "job2"}
                 assert r3 == {"id": "job1"}
@@ -218,6 +233,9 @@ class PluginEntrypointTests(unittest.TestCase):
                 assert r23 == {"ok": True}
                 assert r24 == {"path": "/tmp/roms", "exists": True}
                 assert r25 == {"opened": True, "path": "/tmp/ROMs"}
+                assert r26 == {"recomp_id": "app", "remote": []}
+                assert r27 == {"id": "job12"}
+                assert r28 == {"id": "job13"}
 
             asyncio.run(flow())
             self.assertEqual(
@@ -248,6 +266,9 @@ class PluginEntrypointTests(unittest.TestCase):
                     ("check-setup",),
                     ("check-rom-dir", "/tmp/roms", True),
                     ("local-rom-folder-open",),
+                    ("recomp-saves", "app"),
+                    ("recomp-save-upload", "app"),
+                    ("recomp-save-download", "app", 55),
                 ],
             )
         finally:

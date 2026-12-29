@@ -147,12 +147,18 @@ shows **Emulator not installed** and the backend refuses that emulation request.
   background upload, sync conflict resolution across devices and after-game-exit
   hooks are not implemented. The optional automatic save download only bootstraps
   a newest RomM save when adding a RetroDECK shortcut and no local save exists.
-- Native recomp saves are deliberately not synced with RomM. RecompLauncher owns
-  them through manifest/profile save entries, its own backups and cloud saves;
-  RecompDeck has no stable save-location contract for pinned or player-adjusted
-  recomp profiles. RecompDeck preserves `recompdata/` and user files during
-  updates and does not read or modify RecompLauncher's native saves or cloud
-  data.
+- Recomp save sync with RomM is supported for Linux-native installed recomps
+  whose save locations can be resolved from the release manifest, catalog,
+  player-picked folders or an Own-setup override. Snapshots are RecompLauncher-
+  compatible `rlsave.json` zips uploaded under a separate recomp emulator/slot
+  namespace. Auto-sync downloads a newer snapshot before play by briefly pausing
+  the newly started game process and uploads changed saves after the game closes
+  from a background watcher; failed uploads retry with backoff. Restore validates
+  size, MD5 and per-file SHA-256, backs up different existing files first and
+  never deletes extra local save files. Proton/Windows recomps, Android save
+  paths, multi-game recomps with per-game saves and recomps with no declared save
+  location are not supported yet. RecompLauncher's own backups, cloud saves and
+  account remain untouched.
 - RomM firmware/BIOS files can be listed and downloaded to RetroDECK's configured
   `bios_path`, verified against a RomM checksum and backed up when replacing a
   different file. RecompDeck does not link firmware into emulator-specific

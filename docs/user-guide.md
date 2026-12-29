@@ -278,8 +278,11 @@ The overview rows show live status:
 
 #### Save Sync
 
-This section manages RetroDECK saves with RomM. It does not touch
-RecompLauncher's native recomp saves or cloud backups.
+This section manages RetroDECK and recomp saves with RomM. RecompLauncher's
+own cloud saves remain separate; RecompDeck never modifies RecompLauncher's
+account, cloud data or backups.
+
+**RetroDECK shortcuts**
 
 - **Download a RomM save when adding a RetroDECK shortcut** is off by default.
   When on, adding a RetroDECK shortcut for a RomM-matched game downloads the
@@ -303,6 +306,33 @@ RecompLauncher's native recomp saves or cloud backups.
     they finish.
 - RecompDeck will not create a missing saves root (for example an unplugged SD
   card), though it creates the system subfolder inside an existing root.
+
+**Recomps**
+
+- **Automatically sync recomp saves with RomM** is on by default. Recomp saves
+  use RecompLauncher's save places from the release manifest, the catalog,
+  player-picked folders or an Own-setup override.
+- **Before play**: when a recomp starts from RecompLauncher, RecompDeck briefly
+  pauses the game process, checks for a newer RomM recomp snapshot and restores
+  it before the game continues. Existing different local save files are backed
+  up first. If the local save has unsynced changes, the automatic download is
+  skipped so local progress is never overwritten.
+- **After play**: as soon as the game closes, RecompDeck creates a snapshot and
+  uploads it to RomM automatically when the save changed. Failed uploads stay
+  pending and retry automatically. No manual upload is needed after playing.
+- Recomp snapshots are zips in RecompLauncher's `rlsave.json` format with
+  per-file SHA-256 checksums, stored in a separate RomM emulator/slot namespace
+  so they never mix with RetroDECK saves.
+- Each installed recomp has a **Saves** button opening a save manager modal with
+  its save locations, local file count/size, sync status, **Upload snapshot now**
+  and **Download & restore** for RomM snapshots. Restore asks for confirmation
+  and backs up different local files under
+  `file-backups/recomp-save-backups/`.
+- Save locations that no one declared show a clear message; pick a folder in
+  RecompLauncher's Saves tab and refresh. Proton/Windows recomps and multi-game
+  recomps with per-game saves are not supported yet.
+- RecompDeck never deletes extra local save files during a restore and refuses
+  uploads/restores while that recomp is running.
 
 #### Firmware & BIOS
 
@@ -408,18 +438,23 @@ RetroDECK is optional and only needed for emulation.
   plugin also stores `emulation.json` and one small executable launcher script
   per RetroDECK shortcut under `retrodeck-launcher/` in its plugin settings
   folder, plus a Steam non-Steam shortcut tagged **RecompDeck** for each one.
-- Downloaded RomM saves in RetroDECK's ES-DE system save folder
-  (`saves_path/<system>/<ROM name>.<extension>`), and downloaded firmware/BIOS
+- Recomp save snapshots temporarily under the plugin runtime while uploading or
+  restoring, and backups of replaced recomp save files under
+  `file-backups/recomp-save-backups/`. Downloaded RomM saves go to RetroDECK's
+  ES-DE system save folder (`saves_path/<system>/<ROM name>.<extension>`), and
+  downloaded firmware/BIOS
   files in RetroDECK's `bios_path` folder.
 - Backup copies of files replaced by a save or firmware download under the
   Decky plugin runtime folder in `file-backups/save-backups/` and
   `file-backups/firmware-backups/`.
 
-RecompDeck never writes to RecompLauncher's `account.json`, `install.id`,
-`play.id`, native recomp saves or cloud data, and does not modify RecompLauncher's
-configuration or onboarding. Its only writes to RetroDECK-related data are
-downloaded saves and firmware/BIOS files you explicitly confirm, plus its own
-launcher scripts and shortcut registry.
+RecompDeck writes local recomp save files only from RomM snapshots: automatically
+before play when auto-sync is enabled, or from the explicit **Download & restore**
+action. Different existing files are backed up first. RecompDeck never writes to
+RecompLauncher's `account.json`, `install.id`, `play.id`, cloud data or own
+backups, and does not modify RecompLauncher's configuration or onboarding. Its
+only writes to RetroDECK-related data are downloaded saves and firmware/BIOS
+files you confirm, plus its own launcher scripts and shortcut registry.
 
 ## Troubleshooting
 

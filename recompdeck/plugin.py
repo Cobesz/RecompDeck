@@ -50,7 +50,11 @@ class Plugin:
 
     async def _main(self):
         _log("info", "plugin loaded")
-        await self._call(self._ensure_service)
+        service = await self._call(self._ensure_service)
+        try:
+            await self._call(service.start_watcher)
+        except AttributeError:
+            pass
         return None
 
     async def _unload(self):
@@ -133,6 +137,18 @@ class Plugin:
     async def open_local_rom_folder(self) -> dict:
         service = await self._call(self._ensure_service)
         return await self._call(service.open_local_rom_folder)
+
+    async def get_recomp_saves(self, recomp_id: str) -> dict:
+        service = await self._call(self._ensure_service)
+        return await self._call(service.get_recomp_saves, recomp_id)
+
+    async def start_recomp_save_upload(self, recomp_id: str) -> dict:
+        service = await self._call(self._ensure_service)
+        return await self._call(service.start_recomp_save_upload, recomp_id)
+
+    async def start_recomp_save_download(self, recomp_id: str, save_id: int) -> dict:
+        service = await self._call(self._ensure_service)
+        return await self._call(service.start_recomp_save_download, recomp_id, int(save_id))
 
     async def cancel_job(self, job_id: str) -> Optional[dict]:
         service = await self._call(self._ensure_service)

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import copy
 import os
+import signal
 import threading
 import time
 from pathlib import Path
@@ -32,11 +33,12 @@ from .errors import (
     RommConfigError,
     RommError,
     RommVersionError,
+    SaveSyncError,
     SteamError,
 )
 from .http import HttpClient, JsonCache
 from . import romm as romm_api
-from . import local_library, romm_downloads, romm_library
+from . import local_library, recomp_saves, romm_downloads, romm_library
 from .install_engine import InstallEngine
 from .jobs import JobManager
 from .library import LibraryFile, library_dir_for, load_library
@@ -53,7 +55,7 @@ from .steam import (
     steam_shortcut_ids,
     tender_shortcut_names,
 )
-from .util import atomic_write_bytes, atomic_write_json, read_json, same_tag, file_lock
+from .util import atomic_write_bytes, atomic_write_json, read_json, same_tag, file_lock, folder_name
 from .util import path_in_use as default_path_in_use
 
 
@@ -70,6 +72,7 @@ class SettingsStore:
     BOOL_KEYS = (
         "romm_allow_insecure_ssl",
         "romm_saves_auto_download",
+        "recomp_saves_auto_sync",
         "setup_wizard_completed",
     )
     LIST_KEYS = ("local_rom_dirs",)
@@ -80,6 +83,7 @@ class SettingsStore:
         self.data = {key: "" for key in self.STRING_KEYS}
         self.data["romm_allow_insecure_ssl"] = False
         self.data["romm_saves_auto_download"] = False
+        self.data["recomp_saves_auto_sync"] = True
         self.data["setup_wizard_completed"] = False
         self.data["local_rom_dirs"] = []
         self.wizard_flag_explicit = False
@@ -111,6 +115,7 @@ class SettingsStore:
         defaults = {key: "" for key in self.STRING_KEYS}
         defaults["romm_allow_insecure_ssl"] = False
         defaults["romm_saves_auto_download"] = False
+        defaults["recomp_saves_auto_sync"] = True
         defaults["setup_wizard_completed"] = False
         defaults["local_rom_dirs"] = []
         try:
@@ -156,6 +161,7 @@ class SettingsStore:
             "romm_allow_insecure_ssl": bool(self.data.get("romm_allow_insecure_ssl", False)),
             "romm_download_dir": self.data.get("romm_download_dir", ""),
             "romm_saves_auto_download": bool(self.data.get("romm_saves_auto_download", False)),
+            "recomp_saves_auto_sync": bool(self.data.get("recomp_saves_auto_sync", True)),
             "local_rom_dirs": list(self.data.get("local_rom_dirs") or []),
             "setup_wizard_completed": bool(self.data.get("setup_wizard_completed", False)),
         }
@@ -186,6 +192,24 @@ class RecompService:
         self.runtime_dir = Path(runtime_dir)
         self.runtime_dir.mkdir(parents=True, exist_ok=True)
         self.settings = SettingsStore(self.settings_dir)
+        self._recomp_save_state_path = self.settings_dir / "recomp_save_state.json"
+        self._recomp_save_state_lock = threading.RLock()
+        self._recomp_save_state: dict[str, dict] = self._load_recomp_save_state()
+        self._watcher_thread: Optional[threading.Thread] = None
+        self._watcher_stop = threading.Event()
+        self._watcher_lock = threading.Lock()
+        self._watcher_seen_running: set[str] = set()
+        self._watcher_initialized = False
+        self._watcher_library_refresh = 0.0
+        self._recomp_romm_attempt = 0.0
+        self._launcher_catalog_cache: Optional[dict] = None
+        self._launcher_catalog_loaded_at = 0.0
+        try:
+            self._watcher_interval = max(
+                0.05, float(self.env.get("RECOMPDECK_WATCH_INTERVAL") or "0.2")
+            )
+        except (TypeError, ValueError):
+            self._watcher_interval = 0.2
         self.api_base = (api_base or self.env.get("RECOMPDECK_API_BASE") or "https://recomplauncher.com").rstrip("/")
         self.github_api = (github_api or self.env.get("RECOMPDECK_GITHUB_API") or "https://api.github.com").rstrip("/")
         self.running_check = launcher_running_check or discovery.launcher_is_running
@@ -1060,6 +1084,10 @@ class RecompService:
                         "in_steam": bool(recomp_id in steam_ids),
                     }
                 )
+        try:
+            recomp_save_rows = self._recomp_saves_overview()
+        except Exception:
+            recomp_save_rows = []
         with self._lock:
             catalog_meta = self._last_catalog
             launcher_info = {
@@ -1133,6 +1161,7 @@ class RecompService:
                 "settings": self.settings.public(),
                 "romm": self._romm_public(),
                 "local_roms": self._local_roms_public(),
+                "recomp_saves": recomp_save_rows,
                 "retrodeck": retrodeck_info,
                 "emulation": emulation_info,
                 "summary": {
@@ -1369,7 +1398,11 @@ class RecompService:
             ):
                 try:
                     save_client = self._romm_client(require_token=True)
-                    remote_saves = save_client.list_saves(romm_id)
+                    remote_saves = [
+                        item
+                        for item in save_client.list_saves(romm_id)
+                        if not recomp_saves.is_recomp_save(item)
+                    ]
                     if remote_saves:
                         existing_local = saves_lib.list_local_saves(
                             info, resolved, local_path.name
@@ -1638,7 +1671,11 @@ class RecompService:
         error: Optional[str] = local_error
         try:
             client = self._romm_client(require_token=True)
-            raw_saves = client.list_saves(ctx["romm_id"])
+            raw_saves = [
+                item
+                for item in client.list_saves(ctx["romm_id"])
+                if not recomp_saves.is_recomp_save(item)
+            ]
             raw_saves.sort(
                 key=lambda item: (
                     str(item.get("updated_at") or item.get("created_at") or ""),
@@ -1767,6 +1804,10 @@ class RecompService:
                 raise RecompDeckError(
                     "That RomM save no longer exists. Refresh the save list and try again."
                 )
+            if recomp_saves.is_recomp_save(save):
+                raise SaveSyncError(
+                    "That RomM save belongs to a recomp. Restore it from the recomp's Saves panel."
+                )
 
             def on_progress(done: int, total: int) -> None:
                 fraction = (done / total) if total else 0.0
@@ -1794,6 +1835,940 @@ class RecompService:
             return result
 
         return self.jobs.start("save-download", game_id, f"Download save for {name}", work)
+
+    # ---- Recomp saves (RecompLauncher-compatible snapshots) ----
+    def _load_recomp_save_state(self) -> dict[str, dict]:
+        try:
+            raw = read_json(self._recomp_save_state_path)
+        except Exception:
+            return {}
+        if not isinstance(raw, dict):
+            return {}
+        return {
+            str(key): copy.deepcopy(value)
+            for key, value in raw.items()
+            if isinstance(value, dict)
+        }
+
+    def _save_recomp_save_state_locked(self) -> None:
+        try:
+            self.settings_dir.mkdir(parents=True, exist_ok=True)
+            atomic_write_json(
+                self._recomp_save_state_path,
+                self._recomp_save_state,
+                mode=0o600,
+            )
+        except Exception:
+            pass
+
+    def _recomp_state_copy(self, recomp_id: str) -> dict:
+        with self._recomp_save_state_lock:
+            return copy.deepcopy(self._recomp_save_state.get(str(recomp_id), {}))
+
+    def _update_recomp_save_state(self, recomp_id: str, **patch: Any) -> None:
+        with self._recomp_save_state_lock:
+            state = self._recomp_save_state.setdefault(str(recomp_id), {})
+            state.update(patch)
+            self._save_recomp_save_state_locked()
+
+    def _catalog_entry_for(self, recomp_id: str) -> Optional[dict]:
+        if self._last_catalog is not None:
+            entry = app_by_id(self._last_catalog.data, recomp_id)
+            if isinstance(entry, dict):
+                return entry
+        now_mono = time.monotonic()
+        if (
+            self._launcher_catalog_cache is None
+            or now_mono - self._launcher_catalog_loaded_at > 60.0
+        ):
+            try:
+                cached = self.catalog_service._launcher_catalog()
+            except Exception:
+                cached = None
+            self._launcher_catalog_cache = cached if isinstance(cached, dict) else {}
+            self._launcher_catalog_loaded_at = now_mono
+        if isinstance(self._launcher_catalog_cache, dict):
+            entry = app_by_id(self._launcher_catalog_cache, recomp_id)
+            if isinstance(entry, dict):
+                return entry
+        return None
+
+    def _installed_recomp_entry(self, recomp_id: str) -> dict:
+        if not isinstance(recomp_id, str) or not recomp_id:
+            raise RecompDeckError("Unknown recomp.")
+        lib = self._library
+        if lib is None:
+            raise LibraryError(self._library_error or "No RecompLauncher data folder found.")
+        entry = lib.installed.get(recomp_id)
+        if not isinstance(entry, dict):
+            raise RecompDeckError("This recomp is not installed.")
+        return entry
+
+    def _recomp_save_plan(self, recomp_id: str, entry: dict):
+        # Release manifests are usually present and already carry saves; avoid
+        # loading the large RecompLauncher catalog on the pre-start path.
+        plan = recomp_saves.resolve_save_plan(entry, None, self.env)
+        if plan.status == "ready" and plan.source == "developer":
+            return plan
+        catalog_entry = self._catalog_entry_for(recomp_id)
+        if catalog_entry is not None:
+            return recomp_saves.resolve_save_plan(entry, catalog_entry, self.env)
+        return plan
+
+    def _recomp_romm_id(self, recomp_id: str, entry: dict) -> Optional[int]:
+        setup = entry.get("setup_inputs")
+        setup_paths: set[str] = set()
+        if isinstance(setup, dict):
+            for value in setup.values():
+                if isinstance(value, str) and value:
+                    setup_paths.add(os.path.normpath(value))
+        setup_names = {Path(path).name.casefold() for path in setup_paths}
+        for group in self._install_groups:
+            if not isinstance(group, dict):
+                continue
+            for installed in group.get("installed_recomps") or []:
+                if isinstance(installed, dict) and installed.get("id") == recomp_id:
+                    value = group.get("romm_id")
+                    if isinstance(value, int) and value > 0:
+                        return value
+                    for rom_id in group.get("romm_ids") or []:
+                        if isinstance(rom_id, int) and rom_id > 0:
+                            return rom_id
+            for match in group.get("matches") or []:
+                if not isinstance(match, dict):
+                    continue
+                path = match.get("path")
+                name = Path(str(path or "")).name.casefold()
+                if not (
+                    (isinstance(path, str) and path and os.path.normpath(path) in setup_paths)
+                    or (name and name in setup_names)
+                ):
+                    continue
+                value = match.get("romm_id")
+                try:
+                    number = int(value) if value is not None else 0
+                except (TypeError, ValueError):
+                    number = 0
+                if number > 0:
+                    return number
+        if setup_names:
+            for rom in self._romm_roms:
+                names = {
+                    str(rom.get("name") or "").casefold(),
+                    str(rom.get("romm_file_name") or "").casefold(),
+                    Path(str(rom.get("path") or "")).name.casefold(),
+                }
+                if names & setup_names:
+                    try:
+                        number = int(rom.get("romm_id") or 0)
+                    except (TypeError, ValueError):
+                        number = 0
+                    if number > 0:
+                        return number
+        return None
+
+    def _recomp_save_active_job(self, recomp_id: str) -> Optional[str]:
+        for job in self.jobs.list():
+            if job.get("target_id") != recomp_id:
+                continue
+            kind = str(job.get("kind") or "")
+            if kind not in ("recomp-save-upload", "recomp-save-download"):
+                continue
+            if job.get("state") in ("queued", "running"):
+                return kind
+        return None
+
+    def _recomp_sync_status(self, recomp_id: str, state: Optional[dict] = None) -> str:
+        active = self._recomp_save_active_job(recomp_id)
+        if active == "recomp-save-upload":
+            return "uploading"
+        if active == "recomp-save-download":
+            return "downloading"
+        data = state if isinstance(state, dict) else self._recomp_state_copy(recomp_id)
+        if data.get("pending"):
+            return "pending"
+        if data.get("status") == "error" or data.get("error"):
+            return "error"
+        if data.get("last_hash") or data.get("last_save_id"):
+            return "synced"
+        return "not_synced"
+
+    def _recomp_save_public_row(self, recomp_id: str, entry: dict) -> dict:
+        plan: recomp_saves.SavePlan
+        try:
+            plan = self._recomp_save_plan(recomp_id, entry)
+        except Exception as exc:
+            plan = recomp_saves.SavePlan(status="unknown", reason=str(exc))
+        romm_id = self._recomp_romm_id(recomp_id, entry)
+        state = self._recomp_state_copy(recomp_id)
+        return {
+            "recomp_id": recomp_id,
+            "name": str(entry.get("name") or recomp_id),
+            "save_status": plan.status,
+            "save_reason": plan.reason,
+            "save_source": plan.source,
+            "romm_id": romm_id,
+            "romm_matched": bool(romm_id),
+            "auto_sync": bool(self.settings.data.get("recomp_saves_auto_sync", True)),
+            "sync_status": self._recomp_sync_status(recomp_id, state),
+            "last_sync_at": state.get("last_sync_at") or state.get("last_uploaded_at"),
+            "last_error": state.get("error"),
+            "pending": bool(state.get("pending")),
+            "running": bool(state.get("running")),
+        }
+
+    def _recomp_saves_overview(self) -> list[dict]:
+        lib = self._library
+        if lib is None:
+            return []
+        rows = [
+            self._recomp_save_public_row(str(recomp_id), entry)
+            for recomp_id, entry in lib.installed.items()
+            if isinstance(entry, dict)
+        ]
+        rows.sort(key=lambda item: str(item.get("name") or "").casefold())
+        return rows
+
+    def _recomp_is_running(self, recomp_id: str) -> bool:
+        data_dir = self._discovery.data_dir if self._discovery and self._discovery.found else None
+        if data_dir is None:
+            return False
+        marker = recomp_saves.marker_path(Path(data_dir), recomp_id)
+        return marker.is_file() and recomp_saves.marker_alive(marker)
+
+    def get_recomp_saves(self, recomp_id: str) -> dict:
+        self._configure_launcher()
+        entry = self._installed_recomp_entry(recomp_id)
+        plan = self._recomp_save_plan(recomp_id, entry)
+        files: list[dict] = []
+        local_error: Optional[str] = None
+        if plan.status == "ready":
+            try:
+                files = recomp_saves.scan_save_files(plan, entry, self.env)
+            except Exception as exc:
+                local_error = str(exc)
+        romm_id = self._recomp_romm_id(recomp_id, entry)
+        signed_in = bool(self._romm_public().get("signed_in"))
+        remote: list[dict] = []
+        remote_error: Optional[str] = None
+        if signed_in and romm_id:
+            try:
+                client = self._romm_client(require_token=True)
+                raw_saves = [
+                    item
+                    for item in client.list_saves(romm_id)
+                    if recomp_saves.is_recomp_save(item)
+                ]
+                raw_saves.sort(
+                    key=lambda item: (
+                        str(item.get("updated_at") or item.get("created_at") or ""),
+                        int(item.get("id") or 0),
+                    ),
+                    reverse=True,
+                )
+                remote = [saves_lib.save_public(item) for item in raw_saves]
+            except Exception as exc:
+                remote_error = str(exc)
+        state = self._recomp_state_copy(recomp_id)
+        total_size = sum(int(item.get("size") or 0) for item in files)
+        return {
+            "recomp_id": recomp_id,
+            "name": str(entry.get("name") or recomp_id),
+            "save_status": plan.status,
+            "save_source": plan.source,
+            "reason": local_error or plan.reason,
+            "spots": [spot.public() for spot in plan.spots],
+            "warnings": list(plan.warnings),
+            "file_count": len(files),
+            "total_size": total_size,
+            "files": [
+                {
+                    "spot": int(item["spot"]),
+                    "rel": str(item["rel"]),
+                    "path": str(item["path"]),
+                    "size": int(item["size"]),
+                    "modified_at": int(item.get("modified_at") or 0),
+                }
+                for item in files[:200]
+            ],
+            "romm_id": romm_id,
+            "romm_matched": bool(romm_id),
+            "signed_in": signed_in,
+            "auto_sync": bool(self.settings.data.get("recomp_saves_auto_sync", True)),
+            "sync": {
+                "status": self._recomp_sync_status(recomp_id, state),
+                "last_sync_at": state.get("last_sync_at")
+                or state.get("last_uploaded_at")
+                or state.get("last_download_at"),
+                "last_save_id": state.get("last_save_id"),
+                "error": state.get("error"),
+                "pending": bool(state.get("pending")),
+            },
+            "remote": remote,
+            "remote_error": remote_error,
+            "running": self._recomp_is_running(recomp_id),
+        }
+
+    def _recomp_retry_delay(self, retry_count: int) -> int:
+        return min(300, 15 * (2 ** max(0, int(retry_count) - 1)))
+
+    def _start_recomp_upload_job(
+        self,
+        recomp_id: str,
+        entry: dict,
+        plan: recomp_saves.SavePlan,
+        romm_id: int,
+        *,
+        auto: bool,
+        force: bool,
+    ) -> dict:
+        name = str(entry.get("name") or recomp_id)
+        snapshot_path = (
+            self.runtime_dir
+            / "recomp-saves"
+            / f"recompdeck-{folder_name(recomp_id)}.zip"
+        )
+
+        def work(ctx):
+            try:
+                ctx.phase("snapshot", "Preparing recomp save snapshot...")
+                ctx.progress(0.05, "Preparing recomp save snapshot...")
+                snap = recomp_saves.create_snapshot(
+                    recomp_id, plan, entry, snapshot_path, self.env
+                )
+                if auto and not force:
+                    state = self._recomp_state_copy(recomp_id)
+                    if str(state.get("last_hash") or "") == snap["hash"]:
+                        self._update_recomp_save_state(
+                            recomp_id,
+                            last_hash=snap["hash"],
+                            status="synced",
+                            pending=False,
+                            error=None,
+                            running=False,
+                            next_retry_at=0,
+                            retry_count=0,
+                        )
+                        ctx.phase("done", "Save unchanged; already synced.")
+                        ctx.progress(1.0, "Already synced.")
+                        return {
+                            "skipped": True,
+                            "hash": snap["hash"],
+                            "file_count": snap["file_count"],
+                        }
+                ctx.phase("upload", "Uploading recomp save snapshot to RomM...")
+                ctx.progress(0.25, "Uploading recomp save snapshot to RomM...")
+                client = self._romm_client(require_token=True)
+                result = recomp_saves.upload_snapshot(
+                    client,
+                    romm_id,
+                    snapshot_path,
+                    recomp_id,
+                    log=ctx.log,
+                    cancel=ctx.cancel_event,
+                )
+                save_meta = result.get("save") if isinstance(result.get("save"), dict) else {}
+                try:
+                    save_id = int(save_meta.get("id") or 0) or None
+                except (TypeError, ValueError):
+                    save_id = None
+                now_ts = int(time.time())
+                self._update_recomp_save_state(
+                    recomp_id,
+                    last_hash=snap["hash"],
+                    last_save_id=save_id,
+                    last_uploaded_at=now_ts,
+                    last_sync_at=now_ts,
+                    status="synced",
+                    pending=False,
+                    error=None,
+                    running=False,
+                    next_retry_at=0,
+                    retry_count=0,
+                )
+                ctx.phase("done", "Save uploaded to RomM.")
+                ctx.progress(1.0, "Save uploaded to RomM.")
+                return {
+                    "hash": snap["hash"],
+                    "file_count": snap["file_count"],
+                    "size": snap["size"],
+                    "save_id": save_id,
+                }
+            except Exception as exc:
+                message = str(exc) or "Save upload failed."
+                if auto:
+                    state = self._recomp_state_copy(recomp_id)
+                    count = int(state.get("retry_count") or 0) + 1
+                    cancelled = isinstance(exc, Cancelled)
+                    self._update_recomp_save_state(
+                        recomp_id,
+                        status="error" if cancelled else "pending",
+                        pending=not cancelled,
+                        error=message,
+                        retry_count=count,
+                        next_retry_at=int(time.time()) + self._recomp_retry_delay(count),
+                        running=False,
+                    )
+                else:
+                    self._update_recomp_save_state(
+                        recomp_id,
+                        status="error",
+                        pending=False,
+                        error=message,
+                        running=False,
+                    )
+                raise
+            finally:
+                try:
+                    snapshot_path.unlink()
+                except OSError:
+                    pass
+
+        return self.jobs.start(
+            "recomp-save-upload", recomp_id, f"Save {name} to RomM", work
+        )
+
+    def start_recomp_save_upload(self, recomp_id: str) -> dict:
+        self._configure_launcher()
+        entry = self._installed_recomp_entry(recomp_id)
+        if self._recomp_is_running(recomp_id):
+            raise SaveSyncError("Close the game before syncing its saves.")
+        plan = self._recomp_save_plan(recomp_id, entry)
+        if plan.status != "ready":
+            raise SaveSyncError(plan.reason or "The save location is not available.")
+        romm_id = self._recomp_romm_id(recomp_id, entry)
+        if not romm_id:
+            raise SaveSyncError("Connect this recomp to a RomM ROM before syncing saves.")
+        self._romm_client(require_token=True)
+        return self._start_recomp_upload_job(
+            recomp_id, entry, plan, romm_id, auto=False, force=True
+        )
+
+    def start_recomp_save_download(self, recomp_id: str, save_id: int) -> dict:
+        self._configure_launcher()
+        entry = self._installed_recomp_entry(recomp_id)
+        if self._recomp_is_running(recomp_id):
+            raise SaveSyncError("Close the game before restoring its saves.")
+        plan = self._recomp_save_plan(recomp_id, entry)
+        if plan.status != "ready":
+            raise SaveSyncError(plan.reason or "The save location is not available.")
+        romm_id = self._recomp_romm_id(recomp_id, entry)
+        if not romm_id:
+            raise SaveSyncError("Connect this recomp to a RomM ROM before restoring saves.")
+        try:
+            chosen_id = int(save_id)
+        except (TypeError, ValueError) as exc:
+            raise SaveSyncError("The RomM save id is invalid.") from exc
+        if chosen_id <= 0:
+            raise SaveSyncError("Choose a RomM save snapshot to restore.")
+        self._romm_client(require_token=True)
+        name = str(entry.get("name") or recomp_id)
+        temp_path = (
+            self.runtime_dir
+            / "recomp-saves"
+            / f"download-{folder_name(recomp_id)}-{chosen_id}.zip"
+        )
+
+        def work(ctx):
+            try:
+                ctx.phase("download", "Downloading save snapshot from RomM...")
+                ctx.progress(0.05, "Downloading save snapshot from RomM...")
+                client = self._romm_client(require_token=True)
+                remote = client.list_saves(romm_id)
+                save = next(
+                    (
+                        item
+                        for item in remote
+                        if str(item.get("id") or "") == str(chosen_id)
+                    ),
+                    None,
+                )
+                if save is None:
+                    raise SaveSyncError(
+                        "That RomM save no longer exists. Refresh the save list and try again."
+                    )
+                if not recomp_saves.is_recomp_save(save):
+                    raise SaveSyncError("That RomM save is not a recomp save snapshot.")
+
+                def on_progress(done: int, total: int) -> None:
+                    fraction = (done / total) if total else 0.0
+                    ctx.progress(0.05 + 0.55 * fraction, "Downloading save snapshot from RomM...")
+
+                recomp_saves.download_snapshot(
+                    client,
+                    save,
+                    temp_path,
+                    progress=on_progress,
+                    cancel=ctx.cancel_event,
+                )
+                ctx.phase("restore", "Restoring local saves...")
+                ctx.progress(0.7, "Restoring local saves...")
+                result = recomp_saves.restore_snapshot(
+                    temp_path,
+                    plan,
+                    self.runtime_dir,
+                    recomp_id,
+                    env=self.env,
+                    cancel=ctx.cancel_event,
+                )
+                manifest = result.get("manifest") if isinstance(result.get("manifest"), dict) else {}
+                now_ts = int(time.time())
+                self._update_recomp_save_state(
+                    recomp_id,
+                    last_hash=str(manifest.get("hash") or ""),
+                    last_save_id=chosen_id,
+                    last_download_at=now_ts,
+                    last_sync_at=now_ts,
+                    status="synced",
+                    pending=False,
+                    error=None,
+                    running=False,
+                    next_retry_at=0,
+                    retry_count=0,
+                )
+                files_restored = int(result.get("restored") or 0)
+                message = f"Restored {files_restored} save file(s)."
+                ctx.phase("done", message)
+                ctx.progress(1.0, message)
+                return {
+                    "save_id": chosen_id,
+                    "restored": files_restored,
+                    "unchanged": int(result.get("unchanged") or 0),
+                    "backed_up": int(result.get("backed_up") or 0),
+                    "backup_dir": result.get("backup_dir"),
+                }
+            except Exception as exc:
+                self._update_recomp_save_state(
+                    recomp_id,
+                    status="error",
+                    pending=False,
+                    error=str(exc) or "Save restore failed.",
+                )
+                raise
+            finally:
+                try:
+                    temp_path.unlink()
+                except OSError:
+                    pass
+
+        return self.jobs.start(
+            "recomp-save-download", recomp_id, f"Restore save for {name}", work
+        )
+
+    # ---- Automatic recomp save sync watcher ----
+    def start_watcher(self) -> None:
+        with self._watcher_lock:
+            if self._watcher_thread is not None and self._watcher_thread.is_alive():
+                return
+            self._watcher_stop.clear()
+            self._resume_orphaned_suspensions()
+            self._watcher_thread = threading.Thread(
+                target=self._watcher_loop,
+                name="recompdeck-recomp-saves",
+                daemon=True,
+            )
+            self._watcher_thread.start()
+
+    def stop_watcher(self) -> None:
+        self._watcher_stop.set()
+        thread = self._watcher_thread
+        if thread is not None and thread.is_alive() and thread is not threading.current_thread():
+            thread.join(timeout=3)
+        self._watcher_thread = None
+
+    def _watcher_loop(self) -> None:
+        while not self._watcher_stop.is_set():
+            try:
+                self._watch_tick()
+            except Exception:
+                pass
+            if self._watcher_stop.wait(self._watcher_interval):
+                break
+
+    def _auto_sync_enabled(self) -> bool:
+        return bool(self.settings.data.get("recomp_saves_auto_sync", True))
+
+    def _resume_orphaned_suspensions(self) -> None:
+        with self._recomp_save_state_lock:
+            entries = list(self._recomp_save_state.items())
+        for recomp_id, state in entries:
+            pgid = state.get("suspended_pgid")
+            if isinstance(pgid, int) and pgid > 1:
+                self._signal_process_group(pgid, signal.SIGCONT)
+                self._update_recomp_save_state(
+                    str(recomp_id), suspended_pgid=None, suspended_at=None
+                )
+
+    def _signal_process_group(self, pgid: int, sig: int) -> bool:
+        if not isinstance(pgid, int) or pgid <= 1:
+            return False
+        try:
+            os.killpg(pgid, sig)
+            return True
+        except ProcessLookupError:
+            return False
+        except OSError:
+            try:
+                os.kill(pgid, sig)
+                return True
+            except OSError:
+                return False
+
+    def _read_proc_stat(self, pid: int) -> Optional[tuple[int, int, int]]:
+        try:
+            text = Path(f"/proc/{pid}/stat").read_text(encoding="utf-8", errors="replace")
+            tail = text.rsplit(")", 1)[1].strip().split()
+            return int(tail[1]), int(tail[2]), int(tail[19])
+        except (OSError, IndexError, ValueError):
+            return None
+
+    def _find_game_process_group(self, marker_file: Path) -> Optional[int]:
+        marker_pid: Optional[int] = None
+        for _ in range(12):
+            try:
+                text = marker_file.read_text(encoding="utf-8").strip()
+            except OSError:
+                text = ""
+            if text.isdigit() and int(text) > 1:
+                marker_pid = int(text)
+                break
+            time.sleep(0.02)
+        if marker_pid is None:
+            return None
+        for attempt in range(8):
+            candidates: list[tuple[int, int]] = []
+            try:
+                proc_entries = list(Path("/proc").iterdir())
+            except OSError:
+                return None
+            for entry in proc_entries:
+                if not entry.name.isdigit():
+                    continue
+                pid = int(entry.name)
+                if pid <= 1 or pid == marker_pid:
+                    continue
+                stat = self._read_proc_stat(pid)
+                if stat is None:
+                    continue
+                ppid, pgrp, starttime = stat
+                if ppid == marker_pid and pgrp == pid:
+                    candidates.append((starttime, pid))
+            if candidates:
+                candidates.sort()
+                return candidates[-1][1]
+            if attempt < 7:
+                time.sleep(0.02)
+        return None
+
+    def _recomp_playing_markers(self) -> tuple[dict[str, Path], set[str]]:
+        data_dir = self._discovery.data_dir if self._discovery and self._discovery.found else None
+        if data_dir is None or self._library is None:
+            return {}, set()
+        installed = {
+            folder_name(str(recomp_id)): str(recomp_id)
+            for recomp_id in self._library.installed
+        }
+        marker_map: dict[str, Path] = {}
+        live: set[str] = set()
+        playing_dir = Path(data_dir) / "playing"
+        try:
+            entries = list(playing_dir.iterdir()) if playing_dir.is_dir() else []
+        except OSError:
+            entries = []
+        for path in entries:
+            if not path.is_file() or path.name.endswith(".cancelled"):
+                continue
+            recomp_id = installed.get(path.name)
+            if not recomp_id:
+                continue
+            if recomp_saves.marker_alive(path):
+                live.add(recomp_id)
+                marker_map[recomp_id] = path
+        return marker_map, live
+
+    def _watch_tick(self) -> None:
+        now_mono = time.monotonic()
+        if self._watcher_library_refresh <= 0 or now_mono - self._watcher_library_refresh > 5.0:
+            if self._library is None:
+                self._configure_launcher()
+                self._rebuild_match_state()
+            else:
+                # Refresh installed entries cheaply; a full discovery/engine rebuild
+                # can take a second and must not stall the playing-marker watcher.
+                try:
+                    fresh = load_library(Path(self._library.path))
+                    with self._lock:
+                        self._library = fresh
+                except Exception:
+                    pass
+            self._watcher_library_refresh = now_mono
+        if not self._auto_sync_enabled():
+            _, live = self._recomp_playing_markers()
+            self._watcher_seen_running = live
+            self._watcher_initialized = True
+            return
+        if (
+            self._library is not None
+            and not self._romm_roms
+            and bool(self._romm_public().get("signed_in"))
+            and now_mono - self._recomp_romm_attempt > 30.0
+        ):
+            self._recomp_romm_attempt = now_mono
+            try:
+                self._refresh_romm(force=False)
+                self._rebuild_match_state()
+            except Exception:
+                pass
+        marker_map, live = self._recomp_playing_markers()
+        if not self._watcher_initialized:
+            # Do not pause or touch a game that was already running when the plugin
+            # started; only remember it so its save uploads when it closes.
+            for recomp_id in live:
+                self._update_recomp_save_state(recomp_id, running=True)
+            self._watcher_seen_running = live
+            self._watcher_initialized = True
+            self._retry_pending_recomp_uploads(live)
+            return
+        for recomp_id in sorted(live - self._watcher_seen_running):
+            self._update_recomp_save_state(recomp_id, running=True)
+            try:
+                self._prestart_sync(recomp_id, marker_map[recomp_id])
+            except Exception as exc:
+                self._update_recomp_save_state(
+                    recomp_id,
+                    status="error",
+                    error=str(exc) or "Automatic save download failed.",
+                    running=True,
+                )
+        known_running = set(self._watcher_seen_running)
+        if self._library is not None:
+            for recomp_id in list(self._library.installed):
+                if recomp_id in live:
+                    continue
+                state = self._recomp_state_copy(str(recomp_id))
+                if state.get("running"):
+                    known_running.add(str(recomp_id))
+        for recomp_id in sorted(known_running - live):
+            self._update_recomp_save_state(recomp_id, running=False)
+            self._queue_auto_recomp_upload(recomp_id, reason="exit")
+        self._watcher_seen_running = live
+        self._retry_pending_recomp_uploads(live)
+
+    def _retry_pending_recomp_uploads(self, live: set[str]) -> None:
+        if self._library is None:
+            return
+        now_ts = time.time()
+        for recomp_id in list(self._library.installed):
+            recomp_id = str(recomp_id)
+            if recomp_id in live:
+                continue
+            state = self._recomp_state_copy(recomp_id)
+            if not state.get("pending"):
+                continue
+            try:
+                next_retry = float(state.get("next_retry_at") or 0)
+            except (TypeError, ValueError):
+                next_retry = 0.0
+            if next_retry > now_ts:
+                continue
+            self._queue_auto_recomp_upload(recomp_id, reason="retry")
+
+    def _queue_auto_recomp_upload(self, recomp_id: str, *, reason: str = "exit") -> Optional[dict]:
+        if not self._auto_sync_enabled():
+            return None
+        if self._recomp_save_active_job(recomp_id):
+            return None
+        if self._recomp_is_running(recomp_id):
+            return None
+        try:
+            entry = self._installed_recomp_entry(recomp_id)
+        except Exception:
+            return None
+        plan = self._recomp_save_plan(recomp_id, entry)
+        if plan.status != "ready":
+            self._update_recomp_save_state(
+                recomp_id,
+                status="error",
+                pending=False,
+                error=plan.reason,
+                next_retry_at=0,
+            )
+            return None
+        romm_id = self._recomp_romm_id(recomp_id, entry)
+        if not romm_id:
+            retry_count = int(self._recomp_state_copy(recomp_id).get("retry_count") or 0) + 1
+            self._update_recomp_save_state(
+                recomp_id,
+                status="pending",
+                pending=True,
+                error="No RomM ROM match for this recomp.",
+                retry_count=retry_count,
+                next_retry_at=int(time.time()) + self._recomp_retry_delay(retry_count),
+            )
+            return None
+        try:
+            self._romm_client(require_token=True)
+        except Exception as exc:
+            retry_count = int(self._recomp_state_copy(recomp_id).get("retry_count") or 0) + 1
+            self._update_recomp_save_state(
+                recomp_id,
+                status="pending",
+                pending=True,
+                error=str(exc) or "RomM is not connected.",
+                retry_count=retry_count,
+                next_retry_at=int(time.time()) + self._recomp_retry_delay(retry_count),
+            )
+            return None
+        self._update_recomp_save_state(
+            recomp_id,
+            status="pending",
+            pending=True,
+            error=None,
+            running=False,
+            next_retry_at=0,
+            last_auto_trigger=reason,
+        )
+        try:
+            return self._start_recomp_upload_job(
+                recomp_id, entry, plan, romm_id, auto=True, force=False
+            )
+        except Exception as exc:
+            retry_count = int(self._recomp_state_copy(recomp_id).get("retry_count") or 0) + 1
+            self._update_recomp_save_state(
+                recomp_id,
+                status="pending",
+                pending=True,
+                error=str(exc) or "Automatic save upload failed.",
+                retry_count=retry_count,
+                next_retry_at=int(time.time()) + self._recomp_retry_delay(retry_count),
+            )
+            return None
+
+    def _prestart_sync(self, recomp_id: str, marker_file: Path) -> dict:
+        if not self._auto_sync_enabled():
+            return {"skipped": "auto-sync off"}
+        try:
+            entry = self._installed_recomp_entry(recomp_id)
+        except Exception:
+            return {"skipped": "not installed"}
+        plan = self._recomp_save_plan(recomp_id, entry)
+        if plan.status != "ready":
+            return {"skipped": plan.status}
+        romm_id = self._recomp_romm_id(recomp_id, entry)
+        if not romm_id or not bool(self._romm_public().get("signed_in")):
+            return {"skipped": "no RomM match"}
+        group = self._find_game_process_group(marker_file)
+        if not group:
+            return {"skipped": "game process not found"}
+        self._update_recomp_save_state(
+            recomp_id, suspended_pgid=group, suspended_at=int(time.time())
+        )
+        if not self._signal_process_group(group, signal.SIGSTOP):
+            self._update_recomp_save_state(recomp_id, suspended_pgid=None, suspended_at=None)
+            return {"skipped": "could not pause game"}
+        try:
+            return self._sync_before_play(recomp_id, entry, plan, romm_id)
+        except Exception as exc:
+            message = str(exc) or "Automatic save download failed."
+            self._update_recomp_save_state(
+                recomp_id, status="error", error=message, running=True
+            )
+            return {"error": message}
+        finally:
+            self._signal_process_group(group, signal.SIGCONT)
+            self._update_recomp_save_state(
+                recomp_id, suspended_pgid=None, suspended_at=None
+            )
+
+    def _sync_before_play(
+        self,
+        recomp_id: str,
+        entry: dict,
+        plan: recomp_saves.SavePlan,
+        romm_id: int,
+    ) -> dict:
+        data = recomp_saves.build_save_set(plan, entry, self.env)
+        local_hash = str(data.get("hash") or "")
+        has_local = bool(data.get("files"))
+        state = self._recomp_state_copy(recomp_id)
+        last_hash = str(state.get("last_hash") or "")
+        if has_local and local_hash != last_hash:
+            return {"skipped": "unsynced local save"}
+        try:
+            client = self._romm_client(require_token=True)
+            remote = [
+                item
+                for item in client.list_saves(romm_id)
+                if recomp_saves.is_recomp_save(item)
+            ]
+        except Exception as exc:
+            self._update_recomp_save_state(
+                recomp_id, status="error", error=str(exc) or "RomM save lookup failed."
+            )
+            return {"error": str(exc)}
+        if not remote:
+            return {"skipped": "no remote saves"}
+        newest = max(
+            remote,
+            key=lambda item: (
+                str(item.get("updated_at") or item.get("created_at") or ""),
+                int(item.get("id") or 0),
+            ),
+        )
+        try:
+            newest_id = int(newest.get("id") or 0)
+        except (TypeError, ValueError):
+            newest_id = 0
+        try:
+            last_id = int(state.get("last_save_id") or 0)
+        except (TypeError, ValueError):
+            last_id = 0
+        remote_changed = bool(last_id) and newest_id != last_id
+        if has_local and not remote_changed:
+            return {"skipped": "up to date"}
+        if has_local and not last_id:
+            return {"skipped": "local save not synced yet"}
+        temp_path = (
+            self.runtime_dir
+            / "recomp-saves"
+            / f"prestart-{folder_name(recomp_id)}.zip"
+        )
+        try:
+            recomp_saves.download_snapshot(client, newest, temp_path)
+            result = recomp_saves.restore_snapshot(
+                temp_path, plan, self.runtime_dir, recomp_id, env=self.env
+            )
+            manifest = result.get("manifest") if isinstance(result.get("manifest"), dict) else {}
+            now_ts = int(time.time())
+            self._update_recomp_save_state(
+                recomp_id,
+                last_hash=str(manifest.get("hash") or ""),
+                last_save_id=newest_id,
+                last_download_at=now_ts,
+                last_sync_at=now_ts,
+                status="synced",
+                pending=False,
+                error=None,
+                next_retry_at=0,
+                retry_count=0,
+            )
+            return {
+                "restored": int(result.get("restored") or 0),
+                "unchanged": int(result.get("unchanged") or 0),
+                "backed_up": int(result.get("backed_up") or 0),
+                "save_id": newest_id,
+            }
+        except Exception as exc:
+            message = str(exc) or "Automatic save download failed."
+            self._update_recomp_save_state(
+                recomp_id, status="error", error=message
+            )
+            return {"error": message}
+        finally:
+            try:
+                temp_path.unlink()
+            except OSError:
+                pass
 
     def list_firmware(self, query: str = "", limit: int = 100) -> dict:
         self._configure_launcher()
@@ -2449,6 +3424,8 @@ class RecompService:
             clean["romm_allow_insecure_ssl"] = patch["romm_allow_insecure_ssl"]
         if isinstance(patch.get("romm_saves_auto_download"), bool):
             clean["romm_saves_auto_download"] = patch["romm_saves_auto_download"]
+        if isinstance(patch.get("recomp_saves_auto_sync"), bool):
+            clean["recomp_saves_auto_sync"] = patch["recomp_saves_auto_sync"]
         old_local_dirs = self._local_rom_dirs()
         local_dirs_changed = False
         if isinstance(patch.get("local_rom_dirs"), list):
@@ -2531,4 +3508,5 @@ class RecompService:
         return self.get_snapshot()
 
     def close(self) -> None:
+        self.stop_watcher()
         self.jobs.close()

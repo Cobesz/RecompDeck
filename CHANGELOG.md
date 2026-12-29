@@ -1,5 +1,29 @@
 # Changelog
 
+## v0.6.0 — Recomp save sync with RomM
+
+- Add RecompLauncher-compatible save snapshots for installed recomps: resolve save
+  places from the release manifest, catalog, player folders and Own-setup
+  override; use portable `rlsave.json` zip snapshots with per-file SHA-256 and a
+  set hash; filter game files, caches, mods, logs, archives, symlinks and unsafe
+  paths; enforce size limits.
+- Add **Settings → Save Sync → Recomps** with an auto-sync toggle (default on),
+  per-recomp save status, **Saves** modal, manual snapshot upload and
+  backup-first restore with size/MD5/SHA-256 validation. Unknown save locations,
+  Proton/Windows recomps and multi-game per-game saves show clear unsupported
+  states.
+- Add a background watcher in the plugin service: detects RecompLauncher
+  `playing/` markers, briefly pauses the newly started game process group to
+  download a newer RomM snapshot before the game reads saves, and automatically
+  uploads a snapshot as soon as the game closes. Includes stale-marker handling,
+  pending/retry backoff, last-hash deduplication and restart recovery.
+- Store recomp snapshots in a separate RomM emulator/slot namespace and filter
+  them out of RetroDECK save lists and restores. Add plugin callables
+  `get_recomp_saves`, `start_recomp_save_upload`, `start_recomp_save_download`.
+- Add tests for save resolution, snapshot create/validate/restore, unsafe paths,
+  auto upload after exit, pre-start download pause/resume, deduplication and
+  RomM namespace separation; update documentation and screenshots.
+
 ## v0.5.4 — Consistent, shorter copy across the plugin
 
 - Shorten and align user-facing text across the Updates, Install and Settings

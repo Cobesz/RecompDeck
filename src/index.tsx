@@ -126,6 +126,65 @@ type SavesInfo = {
   auto_download: boolean;
 };
 
+type RecompSaveSpot = {
+  template: string;
+  source: string;
+  path: string;
+  kind: string;
+  exists: boolean;
+};
+
+type RecompSaveFile = {
+  spot: number;
+  rel: string;
+  path: string;
+  size: number;
+  modified_at: number;
+};
+
+type RecompSaveOverview = {
+  recomp_id: string;
+  name: string;
+  save_status: "ready" | "unknown" | "unsupported";
+  save_reason: string | null;
+  save_source: string | null;
+  romm_id: number | null;
+  romm_matched: boolean;
+  auto_sync: boolean;
+  sync_status: "synced" | "pending" | "uploading" | "downloading" | "error" | "not_synced";
+  last_sync_at: number | null;
+  last_error: string | null;
+  pending: boolean;
+  running: boolean;
+};
+
+type RecompSavesInfo = {
+  recomp_id: string;
+  name: string;
+  save_status: "ready" | "unknown" | "unsupported";
+  save_source: string | null;
+  reason: string | null;
+  spots: RecompSaveSpot[];
+  warnings: string[];
+  file_count: number;
+  total_size: number;
+  files: RecompSaveFile[];
+  romm_id: number | null;
+  romm_matched: boolean;
+  signed_in: boolean;
+  auto_sync: boolean;
+  sync: {
+    status: string;
+    last_sync_at: number | null;
+    last_save_id: number | null;
+    error: string | null;
+    pending: boolean;
+  };
+  remote: RemoteSave[];
+  remote_error: string | null;
+  running: boolean;
+};
+
 type FirmwareItem = {
   id: number;
   file_name: string;
@@ -358,11 +417,13 @@ type Snapshot = {
     romm_allow_insecure_ssl?: boolean;
     romm_download_dir?: string;
     romm_saves_auto_download?: boolean;
+    recomp_saves_auto_sync?: boolean;
     local_rom_dirs?: string[];
     setup_wizard_completed?: boolean;
   };
   romm?: RommInfo;
   local_roms?: LocalRomsInfo;
+  recomp_saves?: RecompSaveOverview[];
   retrodeck?: RetroDeckInfo;
   emulation?: {
     available: boolean;
@@ -408,6 +469,7 @@ type SettingsPatch = {
   romm_allow_insecure_ssl?: boolean;
   romm_download_dir?: string;
   romm_saves_auto_download?: boolean;
+  recomp_saves_auto_sync?: boolean;
   local_rom_dirs?: string[];
   setup_wizard_completed?: boolean;
 };
@@ -447,6 +509,9 @@ const startSaveDownload = callable<
 >("start_save_download");
 const listFirmware = callable<[string, number], FirmwareList>("list_firmware");
 const startFirmwareDownload = callable<[number], Job>("start_firmware_download");
+const getRecompSaves = callable<[string], RecompSavesInfo>("get_recomp_saves");
+const startRecompSaveUpload = callable<[string], Job>("start_recomp_save_upload");
+const startRecompSaveDownload = callable<[string, number], Job>("start_recomp_save_download");
 
 type Tab = "updates" | "install" | "settings";
 const TAB_ORDER: Tab[] = ["updates", "install", "settings"];
@@ -1422,6 +1487,316 @@ function SaveManagerModal({
           </>
         ) : (
           <div style={muted}>Saves could not be loaded.</div>
+        )}
+      </div>
+    </ModalShell>
+  );
+}
+
+function recompSyncLabel(status: string): string {
+  switch (status) {
+    case "synced":
+      return "Synced";
+    case "pending":
+      return "Pending upload";
+    case "uploading":
+      return "Uploading...";
+    case "downloading":
+      return "Downloading...";
+    case "error":
+      return "Sync error";
+    default:
+      return "Not synced yet";
+  }
+}
+
+function recompSaveSourceLabel(source: string | null): string {
+  switch (source) {
+    case "developer":
+      return "recomp manifest";
+    case "catalog":
+      return "RecompLauncher catalog";
+    case "player":
+      return "player folder";
+    default:
+      return "unknown";
+  }
+}
+
+function RecompSaveManagerModal({
+  recompId,
+  name,
+  onSnapshot,
+  closeModal,
+}: {
+  recompId: string;
+  name: string;
+  onSnapshot: (next: Snapshot) => void;
+  closeModal?: () => void;
+}) {
+  const [info, setInfo] = useState<RecompSavesInfo | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [message, setMessage] = useState<string | null>(null);
+  const [pendingRestore, setPendingRestore] = useState<RemoteSave | null>(null);
+
+  const load = async () => {
+    try {
+      const next = await getRecompSaves(recompId);
+      setInfo(next);
+      setError(null);
+    } catch (err) {
+      setError(errorText(err));
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  useEffect(() => {
+    void load();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [recompId]);
+
+  const waitForJob = async (job: Job) => {
+    if (!job || !job.id) return;
+    for (let attempt = 0; attempt < 240; attempt += 1) {
+      await new Promise((resolve) => window.setTimeout(resolve, 500));
+      const current = await getJob(job.id, false);
+      if (!current) return;
+      if (current.state === "error") {
+        throw new Error(current.error || "The save sync job failed.");
+      }
+      if (current.state === "cancelled") {
+        throw new Error("The save sync job was cancelled.");
+      }
+      if (current.state === "done") return;
+      setMessage(current.message || `${Math.round(current.progress * 100)}%`);
+    }
+    throw new Error("The save sync job did not finish in time.");
+  };
+
+  const run = async (start: () => Promise<Job>, initialMessage: string) => {
+    if (busy) return;
+    setBusy(true);
+    setError(null);
+    setMessage(initialMessage);
+    try {
+      const job = await start();
+      await waitForJob(job);
+      await load();
+      const snapshot = await getSnapshot();
+      onSnapshot(snapshot);
+      setPendingRestore(null);
+    } catch (err) {
+      setError(errorText(err));
+    } finally {
+      setBusy(false);
+      setMessage(null);
+    }
+  };
+
+  const upload = () =>
+    void run(() => startRecompSaveUpload(recompId), "Uploading save snapshot...");
+  const restore = (remote: RemoteSave) =>
+    void run(
+      () => startRecompSaveDownload(recompId, remote.id),
+      `Restoring ${remote.file_name}...`,
+    );
+
+  return (
+    <ModalShell
+      title={`Saves · ${name}`}
+      error={error}
+      busy={busy}
+      note={message}
+      closeModal={closeModal}
+    >
+      <div style={{ maxHeight: "55vh", overflowY: "auto", paddingRight: 2 }}>
+        {loading ? (
+          <div style={muted}>Loading recomp saves...</div>
+        ) : info ? (
+          <>
+            {info.reason && (
+              <div style={{ ...warningStyle, marginBottom: 8 }}>{info.reason}</div>
+            )}
+            {info.remote_error && (
+              <div style={{ ...warningStyle, marginBottom: 8 }}>{info.remote_error}</div>
+            )}
+            <div style={{ fontSize: 11, fontWeight: 600, color: "#dce6ef", marginBottom: 4 }}>
+              Save locations
+            </div>
+            {info.spots.length === 0 ? (
+              <div style={muted}>No save location known.</div>
+            ) : (
+              info.spots.map((spot, index) => (
+                <div
+                  key={`${spot.template}-${index}`}
+                  style={{
+                    marginBottom: 5,
+                    padding: "6px 8px",
+                    borderRadius: 6,
+                    background: "rgba(255,255,255,0.04)",
+                    border: "1px solid rgba(255,255,255,0.08)",
+                  }}
+                >
+                  <div style={{ fontSize: 11, color: "#dce6ef", overflowWrap: "anywhere" }}>
+                    {spot.path}
+                  </div>
+                  <div style={muted}>
+                    {spot.template} · {recompSaveSourceLabel(spot.source)}
+                  </div>
+                </div>
+              ))
+            )}
+            <div style={{ marginTop: 8, ...muted }}>
+              {info.file_count} local save file{info.file_count === 1 ? "" : "s"}
+              {info.total_size ? ` · ${humanSize(info.total_size)}` : ""}
+              {info.romm_matched
+                ? ` · RomM ROM #${info.romm_id}`
+                : " · no RomM ROM match"}
+            </div>
+            {info.files.length > 0 && (
+              <div style={{ ...muted, marginTop: 4, overflowWrap: "anywhere" }}>
+                {info.files
+                  .slice(0, 6)
+                  .map((file) => `${file.spot}/${file.rel}`)
+                  .join(", ")}
+                {info.file_count > 6 ? ` +${info.file_count - 6} more` : ""}
+              </div>
+            )}
+            <div style={{ marginTop: 8, ...muted }}>
+              Auto-sync {info.auto_sync ? "on" : "off"} ·{" "}
+              {recompSyncLabel(info.sync.status)}
+              {info.sync.last_sync_at ? ` · ${timeText(info.sync.last_sync_at)}` : ""}
+            </div>
+            {info.sync.error && (
+              <div style={{ ...errorStyle, marginTop: 4 }}>{info.sync.error}</div>
+            )}
+            {info.running && (
+              <div style={{ ...warningStyle, marginTop: 4 }}>
+                Close the game before uploading or restoring saves.
+              </div>
+            )}
+            <Focusable flow-children="right" style={{ display: "flex", gap: 6, flexWrap: "wrap", marginTop: 8 }}>
+              <Focusable
+                role="button"
+                className="recompdeck-focus-ring"
+                onClick={() => {
+                  if (!busy && info.file_count > 0 && info.romm_matched && !info.running) upload();
+                }}
+                onActivate={() => {
+                  if (!busy && info.file_count > 0 && info.romm_matched && !info.running) upload();
+                }}
+                style={{
+                  ...smallButtonStyle,
+                  marginTop: 0,
+                  opacity:
+                    busy || info.file_count === 0 || !info.romm_matched || info.running
+                      ? 0.45
+                      : 1,
+                }}
+              >
+                Upload snapshot now
+              </Focusable>
+            </Focusable>
+            <div
+              style={{
+                fontSize: 11,
+                fontWeight: 600,
+                color: "#dce6ef",
+                marginTop: 10,
+                marginBottom: 4,
+              }}
+            >
+              RomM snapshots
+            </div>
+            {info.remote.length === 0 ? (
+              <div style={muted}>No RomM snapshots for this recomp yet.</div>
+            ) : (
+              info.remote.map((remoteSave) => {
+                const confirming = pendingRestore?.id === remoteSave.id;
+                const canRestore =
+                  info.save_status === "ready" && info.romm_matched && !info.running;
+                return (
+                  <div key={remoteSave.id} style={{ marginBottom: 6 }}>
+                    <div style={{ display: "flex", alignItems: "center", gap: 6, flexWrap: "wrap" }}>
+                      <div style={{ flex: 1, minWidth: 120 }}>
+                        <div style={{ fontSize: 11, color: "#dce6ef", overflowWrap: "anywhere" }}>
+                          {remoteSave.file_name}
+                        </div>
+                        <div style={muted}>
+                          {humanSize(remoteSave.file_size_bytes)}
+                          {remoteSave.updated_at
+                            ? ` · ${remoteSave.updated_at.slice(0, 10)}`
+                            : ""}
+                        </div>
+                      </div>
+                      <Focusable
+                        role="button"
+                        className="recompdeck-focus-ring"
+                        onClick={() => {
+                          if (!busy && canRestore) setPendingRestore(remoteSave);
+                        }}
+                        onActivate={() => {
+                          if (!busy && canRestore) setPendingRestore(remoteSave);
+                        }}
+                        style={{
+                          ...smallButtonStyle,
+                          marginTop: 0,
+                          opacity: busy || !canRestore ? 0.45 : 1,
+                        }}
+                      >
+                        Download &amp; restore
+                      </Focusable>
+                    </div>
+                    {confirming && (
+                      <div
+                        style={{
+                          marginTop: 5,
+                          padding: "6px 8px",
+                          borderRadius: 6,
+                          background: "rgba(255,178,83,0.10)",
+                          border: "1px solid rgba(255,178,83,0.30)",
+                        }}
+                      >
+                        <div style={{ ...muted, marginBottom: 5 }}>
+                          Restore this snapshot into the recomp&apos;s save folders? Existing
+                          different files are backed up first.
+                        </div>
+                        <Focusable flow-children="right" style={{ display: "flex", gap: 6 }}>
+                          <Focusable
+                            role="button"
+                            className="recompdeck-focus-ring"
+                            onClick={() => restore(remoteSave)}
+                            onActivate={() => restore(remoteSave)}
+                            style={{ ...smallButtonStyle, marginTop: 0 }}
+                          >
+                            Confirm restore
+                          </Focusable>
+                          <Focusable
+                            role="button"
+                            className="recompdeck-focus-ring"
+                            onClick={() => setPendingRestore(null)}
+                            onActivate={() => setPendingRestore(null)}
+                            style={{ ...smallButtonStyle, marginTop: 0 }}
+                          >
+                            Cancel
+                          </Focusable>
+                        </Focusable>
+                      </div>
+                    )}
+                  </div>
+                );
+              })
+            )}
+            <div style={{ ...muted, marginTop: 8 }}>
+              Newer RomM snapshots are downloaded before play; saves upload automatically
+              after the game closes.
+            </div>
+          </>
+        ) : (
+          <div style={muted}>Recomp saves could not be loaded.</div>
         )}
       </div>
     </ModalShell>
@@ -2471,7 +2846,11 @@ function JobView({
                       ? "Remove RetroDECK shortcut"
                       : job.kind === "retrodeck-install"
                         ? "RetroDECK install"
-                        : "Install"}
+                        : job.kind === "recomp-save-upload"
+                          ? "Recomp save upload"
+                          : job.kind === "recomp-save-download"
+                            ? "Recomp save restore"
+                            : "Install"}
           : {job.name}
         </b>
       </div>
@@ -4014,9 +4393,12 @@ function Content() {
       : romm?.configured
         ? `Not connected · ${rommUrl}`
         : "Not connected";
+    const recompSaveCount = snapshot?.recomp_saves?.length ?? 0;
     const savesSummary = `${
       settings.romm_saves_auto_download ? "Auto-download on" : "Auto-download off"
-    } · ${shortcuts.length} shortcut${shortcuts.length === 1 ? "" : "s"}`;
+    } · ${shortcuts.length} shortcut${shortcuts.length === 1 ? "" : "s"} · ${recompSaveCount} recomp${
+      recompSaveCount === 1 ? "" : "s"
+    }`;
     const firmwareSummary =
       firmwareBiosDir || retrodeck?.bios_dir
         ? `BIOS folder: ${firmwareBiosDir || retrodeck?.bios_dir}`
@@ -4160,6 +4542,7 @@ function Content() {
       </PanelSection>
     );
   } else if (settingsSection === "saves") {
+    const recompSaves = snapshot?.recomp_saves ?? [];
     settingsContent = (
       <Focusable flow-children="down">
         <PanelSection title="Save Sync">
@@ -4219,6 +4602,59 @@ function Content() {
                 </Field>
               </PanelSectionRow>
             ))
+          )}
+        </PanelSection>
+        <PanelSection title="Recomps">
+          <PanelSectionRow>
+            <ToggleField
+              label="Automatically sync recomp saves with RomM"
+              description="Download newer snapshots before play and upload saves after the game closes."
+              checked={Boolean(settings.recomp_saves_auto_sync ?? true)}
+              onChange={(value) =>
+                void withAction(async () => {
+                  await saveSettings({ recomp_saves_auto_sync: value });
+                })
+              }
+            />
+          </PanelSectionRow>
+          {recompSaves.length === 0 ? (
+            <PanelSectionRow>
+              <div style={muted}>No installed recomps yet.</div>
+            </PanelSectionRow>
+          ) : (
+            recompSaves.map((item) => {
+              const location =
+                item.save_status === "ready"
+                  ? "Save location found"
+                  : item.save_status === "unknown"
+                    ? "Save location unknown"
+                    : "Save location unsupported";
+              const description = `${location} · ${
+                item.romm_matched ? "RomM matched" : "No RomM match"
+              } · ${recompSyncLabel(item.sync_status)}${item.running ? " · playing" : ""}`;
+              return (
+                <PanelSectionRow key={item.recomp_id}>
+                  <Field label={item.name} description={description}>
+                    <DialogButton
+                      style={{ minWidth: "auto", width: "auto", whiteSpace: "nowrap" }}
+                      onClick={() =>
+                        showModal(
+                          <RecompSaveManagerModal
+                            recompId={item.recomp_id}
+                            name={item.name}
+                            onSnapshot={installSnapshot}
+                          />,
+                          undefined,
+                          { bNeverPopOut: true },
+                        )
+                      }
+                    >
+                      Saves
+                    </DialogButton>
+                  </Field>
+                </PanelSectionRow>
+              );
+            })
           )}
         </PanelSection>
       </Focusable>

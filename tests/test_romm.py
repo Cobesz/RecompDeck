@@ -653,6 +653,7 @@ class ServiceRommTests(unittest.TestCase):
                 "romm_allow_insecure_ssl",
                 "romm_download_dir",
                 "romm_saves_auto_download",
+                "recomp_saves_auto_sync",
                 "local_rom_dirs",
                 "setup_wizard_completed",
             },

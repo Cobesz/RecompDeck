@@ -26,7 +26,7 @@ required; RomM and RetroDECK are optional.
 
 | Save Sync with per-shortcut saves | |
 | --- | --- |
-| ![Save Sync section listing an installed RetroDECK shortcut with a Saves button](docs/images/save-sync.png) | |
+| ![Save Sync section with RetroDECK shortcut saves and automatic recomp save sync settings](docs/images/save-sync.png) | |
 
 Installing or adding to Steam always asks for confirmation first. The game is
 added to Steam's **Non-Steam Games** tab afterwards, and **Steam will restart** to
@@ -69,6 +69,12 @@ load the shortcut.
   save manager for uploading a local save as a new RomM backup version or
   downloading a server save with checksum verification and a local backup first.
   Optionally auto-download a newest save when no local save exists.
+- Sync **recomp saves** with RomM in **Settings → Save Sync → Recomps**:
+  newer RomM snapshots download automatically before play (the game is briefly
+  paused while restoring), and recomp saves upload automatically as soon as the
+  game closes. Failed uploads stay pending and retry. A **Saves** modal also
+  offers manual snapshot upload and backup-first restore. Proton/Windows recomps
+  and multi-game per-game saves are not supported yet.
 - Download RomM firmware/BIOS files into RetroDECK's BIOS folder from **Settings →
   Firmware & BIOS**, with checksum verification and local backups.
 - Install **RetroDECK** from Flathub when missing, with the same setup flow as
@@ -152,8 +158,8 @@ release ZIP:
    **Firmware & BIOS**, **RetroDECK**, **RecompLauncher** and **Advanced &
    library**. Each section opens its own screen with edit modals. Manage local
    ROM folders, open the local ROMs folder and restart the wizard under
-   **Advanced & library**; manage saves per RetroDECK shortcut under **Save
-   Sync**; manage RetroDECK shortcuts under **RetroDECK**.
+   **Advanced & library**; manage saves for RetroDECK shortcuts and recomps
+   under **Save Sync**; manage RetroDECK shortcuts under **RetroDECK**.
 5. **Activity** shows download and install progress, including RetroDECK Flatpak
    installation, with **Cancel** if you change your mind.
 
