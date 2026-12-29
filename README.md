@@ -3,11 +3,12 @@
 **Install RecompLauncher recomps and play RomM games with Recomp or RetroDECK
 emulation from Decky Loader's Quick Access Menu.**
 
-RecompDeck is a Decky Loader plugin for Steam Game Mode with three tabs:
-**Updates**, **Install** and **Settings**. It updates and installs native
-RecompLauncher recomps, lists games from your RomM library and lets you choose a
-recomp or RetroDECK emulation per game, and keeps configuration in a compact
-Tender-inspired Settings screen.
+RecompDeck is a Decky Loader plugin for Steam Game Mode with a first-run setup
+wizard and three tabs: **Updates**, **Install** and **Settings**. It updates and
+installs native RecompLauncher recomps, lists games from your RecompLauncher
+ROM folder (with ES-DE layout support) and/or an optional RomM library, and lets
+you choose a recomp or optional RetroDECK emulation per game. RecompLauncher is
+required; RomM and RetroDECK are optional.
 
 ## Screenshots
 
@@ -15,13 +16,17 @@ Tender-inspired Settings screen.
 | --- | --- |
 | ![RecompDeck updates tab with three tabs, controller tab glyphs, In Steam status and Delete buttons](docs/images/updates.png) | ![RecompDeck install tab with search, platform labels, Easy Install labels and the non-Easy filter](docs/images/install-list.png) |
 
-| Install details and confirmation | Setup panel for RecompLauncher and RetroDECK |
+| Install details and confirmation | First-run setup wizard |
 | --- | --- |
-| ![Expanded game with a selected recomp, Easy Install label, ROM details and RetroDECK emulation option](docs/images/install.png) | ![RecompDeck setup panel for RecompLauncher and RetroDECK installation](docs/images/launcher-setup.png) |
+| ![Expanded game with a selected recomp, Easy Install label, ROM details and RetroDECK emulation option](docs/images/install.png) | ![RecompDeck five-step setup wizard welcome screen explaining required RecompLauncher and optional steps](docs/images/launcher-setup.png) |
 
-| Tender-style Settings overview | Save Sync with per-shortcut saves |
+| Tender-style Settings overview | Local ROM library with ES-DE layout |
 | --- | --- |
-| ![RecompDeck Settings overview with RomM connection, Save Sync, Firmware, RetroDECK, RecompLauncher and Advanced sections](docs/images/settings.png) | ![Save Sync section listing an installed RetroDECK shortcut with a Saves button](docs/images/save-sync.png) |
+| ![RecompDeck Settings overview with ROM folders, RomM connection, Save Sync, Firmware, RetroDECK, RecompLauncher and Advanced sections](docs/images/settings.png) | ![ROM folders section showing the RecompLauncher ROM folder, ES-DE layout and optional extra folders](docs/images/settings-roms.png) |
+
+| Save Sync with per-shortcut saves | |
+| --- | --- |
+| ![Save Sync section listing an installed RetroDECK shortcut with a Saves button](docs/images/save-sync.png) | |
 
 Installing or adding to Steam always asks for confirmation first. The game is
 added to Steam's **Non-Steam Games** tab afterwards, and **Steam will restart** to
@@ -29,13 +34,23 @@ load the shortcut.
 
 ## Highlights
 
+- A five-step **first-run setup wizard** guides you through RecompLauncher
+  (required), optional RetroDECK, optional RomM and a summary. Progress is
+  shown, external apps open in their own windows, optional steps can be skipped
+  individually, the wizard itself must be finished, and it can be reopened from
+  Settings.
+- **Two ROM sources**: your **RecompLauncher ROM folder** (using the **ES-DE
+  per-system layout**, for example `snes/`, `psx/`, `switch/`) and an optional
+  **RomM** library. Optional extra local folders can be added in Settings.
+  RomM downloads are saved into the ES-DE system subfolder of your local ROM
+  library so they become local ROMs too.
 - Start with **Easy Install** recomps in the per-game Recomp section. Every
   matching recomp is clearly labelled **Easy Install**, **Manual** or
   **Unsupported**. Turn on **Show non-Easy recomps** to reveal manual-setup and
   unsupported options too.
-- **Install** is driven by your **RomM** library: games appear with their original
-  platform label and already installed games or existing Steam shortcuts are
-  hidden. Expand a game to choose a **Recomp** or **RetroDECK emulation**.
+- **Install** lists local, RomM or combined games with source and platform
+  labels; already installed games or existing Steam shortcuts are hidden. Expand
+  a game to choose a **Recomp** or optional **RetroDECK emulation**.
 - RetroDECK emulation is only offered when that system's emulator is actually
   installed in RetroDECK. Otherwise the game shows **Emulator not installed**.
 - Check for updates and install new versions from the **Updates** tab. Long
@@ -71,19 +86,25 @@ and features.
 
 - Linux x86_64 (SteamOS / Steam Deck or a compatible Linux desktop).
 - [Decky Loader](https://github.com/SteamDeckHomebrew/decky-loader).
-- Optional: a **RomM** server (RomM 5.4.1 or newer) reachable over HTTP or
-  HTTPS from the device, with your RomM username and password, an API token, or
-  a pairing code. A self-signed HTTPS server needs **Allow insecure SSL** enabled
-  in **Settings → RomM connection**. The RomM library powers the **Install** game
-  list and remote ROM/save/firmware downloads.
-- Optional: **RecompLauncher** installed and set up once. If it is missing,
-  RecompDeck can download the official Linux AppImage for you; open it once to
-  finish its welcome screens (language, ROM folders and library folder).
-  RecompLauncher is needed for native recomp installs and updates.
+- **RecompLauncher** (required) installed and set up once so its data folder,
+  `library.json`, ROM scan and library folder exist. If it is missing, the setup
+  wizard can download the official Linux AppImage for you; open it once to finish
+  its welcome screens (language, ROM folders and library folder).
+- **RecompLauncher's ROM folder** is used automatically as the local ROM
+  library; using ES-DE system subfolders (`snes/`, `psx/`, `switch/`, etc.) is
+  recommended so downloads, RetroDECK and RecompLauncher stay compatible.
+  Optional extra local folders can be added in Settings → ROM folders. No RomM
+  account or RetroDECK is needed for local games.
+- Optional: a **RomM** server (RomM 5.4.1 or newer) reachable over HTTP or HTTPS
+  from the device, with your RomM username and password, an API token, or a
+  pairing code. A self-signed HTTPS server needs **Allow insecure SSL** enabled
+  in **Settings → RomM connection**. RomM downloads go into the primary local
+  ES-DE folder.
 - Optional: **RetroDECK** installed as the `net.retrodeck.retrodeck` Flatpak and
   opened once so its `retrodeck.json`, ES-DE settings and ES-DE systems list
-  exist. If it is missing, RecompDeck can install it from Flathub as a per-user
-  Flatpak (or use Discover/Bazaar). RetroDECK is needed for emulation.
+  exist. The `flatpak` command must be available. If it is missing, the wizard or
+  Settings can install it from Flathub as a per-user Flatpak (or use
+  Discover/Bazaar). RetroDECK is only needed for emulation.
 - Steam signed in once, so RecompDeck can add games to **Non-Steam Games**.
   Steam restarts briefly after adding or removing a shortcut.
 - Free disk space for the games and Flatpak apps you install.
@@ -104,29 +125,34 @@ release ZIP:
 
 ## Use
 
-1. Open **RecompDeck** in the Quick Access Menu. On first run, the setup panel
-   offers **Install RecompLauncher** and **Install RetroDECK from Flathub** (or
-   **Open RecompLauncher** / **Open RetroDECK** if already installed) with
-   **Check again**. Complete each app's own first-run screens once.
-2. Connect RomM in **Settings → RomM connection**: edit the URL, sign in by
-   pairing code, password or API token, then refresh. The **Install** tab lists
-   your RomM games.
-3. In **Install**, search or browse games and select one to expand it. Choose a
-   **Recomp** option (labelled **Easy Install**, **Manual** or **Unsupported**)
-   and select **Install recomp & add to Steam**, or choose **Add to Steam with
-   RetroDECK** when that system's emulator is installed. Confirm the action;
-   Steam restarts and the game appears in **Non-Steam Games**. Turn on **Show
-   non-Easy recomps** to include manual and unsupported options.
-4. In **Updates**, select **Check for updates** to find new versions, select
+1. Open **RecompDeck** in the Quick Access Menu. The **setup wizard** starts:
+   complete **RecompLauncher** (required; install/open it and finish its own
+   welcome setup), optionally install/open **RetroDECK**, and optionally connect
+   **RomM**. RecompLauncher's chosen ROM folder becomes your local ROM library
+   automatically. RetroDECK and RomM can be skipped and configured later.
+   Finish the wizard to open the normal tabs; the wizard itself cannot be
+   skipped.
+2. In **Install**, search or browse games from your RecompLauncher/local ROM
+   library and/or RomM (source labels show Local, RomM or both). Select a game to expand it.
+   Choose a **Recomp** option (labelled **Easy Install**, **Manual** or
+   **Unsupported**) and select **Install recomp & add to Steam**, or choose
+   **Add to Steam with RetroDECK** when that system's emulator is installed.
+   Confirm the action; Steam restarts and the game appears in **Non-Steam
+   Games**. Turn on **Show non-Easy recomps** to include manual and unsupported
+   options. RomM downloads are saved into the local ES-DE system folder under
+   your RecompLauncher ROM folder (or the primary extra folder / override).
+3. In **Updates**, select **Check for updates** to find new versions, select
    **Update to ...** to install one, or **Release notes** to read what changed.
    The installed list shows **Add to Steam** or **In Steam**, plus **Delete** for
    removing a recomp.
-5. Open **Settings** for the overview: **RomM connection**, **Save Sync**,
-   **Firmware & BIOS**, **RetroDECK**, **RecompLauncher** and **Advanced &
-   library**. Each section opens its own screen with edit modals. Manage saves
-   per RetroDECK shortcut under **Save Sync**; manage or remove RecompDeck's
-   RetroDECK shortcuts under **RetroDECK**.
-6. **Activity** shows download and install progress, including RetroDECK Flatpak
+4. Open **Settings** for the overview: **ROM folders**, **RomM connection**,
+   **Save Sync**, **Firmware & BIOS**, **RetroDECK**, **RecompLauncher** and
+   **Advanced & library**. Each section opens its own screen with edit modals.
+   Inspect the RecompLauncher ROM folder and add/remove optional extra local
+   ROM folders under **ROM folders**; manage saves per RetroDECK shortcut under
+   **Save Sync**; manage RetroDECK shortcuts under **RetroDECK**; restart the
+   wizard from **Advanced & library**.
+5. **Activity** shows download and install progress, including RetroDECK Flatpak
    installation, with **Cancel** if you change your mind.
 
 You can switch between **Updates**, **Install** and **Settings** by selecting a
@@ -142,8 +168,9 @@ See the [user guide](docs/user-guide.md) for more details and troubleshooting.
 ## Privacy and safety
 
 - RecompDeck has no telemetry and does not access your Steam account, tokens or
-  cloud saves. It uses RecompLauncher's local files, public download
-  information, and — only if you connect one — your RomM server.
+  cloud saves. It uses RecompLauncher's local files, your configured local ROM
+  folders (read-only scanning), public download information, and — only if you
+  connect one — your RomM server.
 - RomM passwords are used once to create a scoped Client API Token and are never
   stored. The token is stored locally with owner-only permissions, bound to the
   server address it was created for, and only sent to that server. It is never

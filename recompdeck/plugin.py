@@ -73,6 +73,14 @@ class Plugin:
             _log("warning", f"refresh failed: {exc}")
             raise
 
+    async def check_setup(self) -> dict:
+        service = await self._call(self._ensure_service)
+        return await self._call(service.check_setup)
+
+    async def check_rom_dir(self, path: str, create: bool = False) -> dict:
+        service = await self._call(self._ensure_service)
+        return await self._call(service.check_rom_dir, path, bool(create))
+
     async def rescan_roms(self) -> dict:
         service = await self._call(self._ensure_service)
         return await self._call(service.rescan_roms)

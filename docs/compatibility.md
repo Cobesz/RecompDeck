@@ -14,8 +14,9 @@
   `RECOMPDECK_RECOMPLAUNCHER_PATH`; Flatpak installations are detected. If
   RecompLauncher is missing, RecompDeck can download and verify the official
   Linux AppImage into `~/Applications`; the user must then open it once to finish
-  onboarding. Headless onboarding is not supported by RecompLauncher. For
-  RetroDECK-only emulation, RecompLauncher is not required.
+  onboarding. Headless onboarding is not supported by RecompLauncher.
+  RecompLauncher is required for RecompDeck; the setup wizard does not allow
+  skipping its step.
 - **Steam** installed and signed in once, with a writable `userdata/<account>/config`
   folder. Adding or deleting a recomp shortcut writes `shortcuts.vdf` and restarts
   Steam so it reloads the Non-Steam Games list. The confirmation dialog warns
@@ -33,13 +34,21 @@
 - Internet access for the public catalog, release lookups and, when missing,
   RecompLauncher's official Linux download feed. Cached catalog and release data
   are used when available.
+- The **RecompLauncher ROM folder** is used automatically as the local ROM
+  source next to optional RomM; its cached local ROMs in `library.json` are also
+  included. ES-DE per-system subfolders (`snes`, `psx`, `n3ds`, `gc`, `switch`,
+  etc.) are recommended for downloads and RetroDECK/ES-DE compatibility. Extra
+  local folders can optionally be added in Settings; they are stored in plugin
+  settings and scanned read-only. Network shares are skipped by the direct
+  scanner; RecompLauncher's cached ROMs and RomM still work.
 - Optional **RomM** server (RomM 5.4.1 or newer) reachable over HTTP or HTTPS on
   the local network or internet. HTTP and LAN URLs are supported only for the
   RomM connection; a self-signed HTTPS certificate requires **Allow insecure
   SSL** in Settings. Sign in with a username/password (used once to mint a
   scoped Client API Token), an existing API token, or a RomM pairing code.
-  RomM is an additional ROM source for both recomp matching and RetroDECK
-  emulation; RecompLauncher is still required for recomp installs and updates.
+  RomM is an additional source next to local ROM folders for both recomp
+  matching and RetroDECK emulation; RecompLauncher is still required for recomp
+  installs and updates.
 - Optional **RetroDECK** Flatpak (`net.retrodeck.retrodeck`) for RetroDECK
   emulation choices in the **Install** tab. RetroDECK must have been started once
   so `~/.var/app/net.retrodeck.retrodeck/config/retrodeck/retrodeck.json` exists,
@@ -94,7 +103,19 @@ shows **Emulator not installed** and the backend refuses that emulation request.
 - Required `prepare.options` (`required: true`) are not supported.
 - `library.json` formats other than 4 are shown in read-only mode.
 - RecompLauncher onboarding cannot be completed headlessly; its welcome screens
-  must be completed once in the RecompLauncher window.
+  must be completed once in the RecompLauncher window. RetroDECK's first-run
+  setup likewise happens in RetroDECK itself; the setup wizard opens the app and
+  waits for detection.
+- The local ROM library uses ES-DE system folder names as its preferred layout.
+  Existing other layouts are recognised best-effort from folder names and file
+  extensions; ambiguous files in non-ES-DE folders may be skipped with a warning.
+  Network shares are not walked by the local scanner. Extra local folders are
+  limited to 20.
+- RomM ROM downloads for recomp installs go into the ES-DE system subfolder of
+  the primary extra local folder, otherwise the RecompLauncher ROM folder
+  (reusing an existing alias folder such as `switch-2`), otherwise `~/ROMs`; a
+  configured `romm_download_dir` override takes precedence. RetroDECK emulation
+  downloads always go to RetroDECK's own ES-DE system folder.
 - RecompDeck downloads RecompLauncher's official Linux x86_64 AppImage and can
   install RetroDECK as a per-user Flatpak from Flathub (or you can use Discover
   or Bazaar). It does not install `.deb`, Arch, Nix or arbitrary Flatpak packages,
@@ -143,10 +164,11 @@ shows **Emulator not installed** and the backend refuses that emulation request.
   and disc descriptor sets are still not downloaded. Key inputs are discovered in
   RecompLauncher's configured ROM folders and RetroDECK's BIOS folder; RomM
   firmware files downloaded there can be used as key inputs.
-- Local RetroDECK ROM-folder scanning is skipped when RetroDECK's ROM root is on
-  a network filesystem (for example a CIFS/SMB or NFS share). RecompDeck still
-  uses RecompLauncher's ROM folders, RomM and already-added RetroDECK shortcuts;
-  this avoids blocking the QAM while walking a large shared library.
+- Local ROM-folder scanning (both configured local folders and RetroDECK's ROM
+  root) is skipped when the folder is on a network filesystem (for example a
+  CIFS/SMB or NFS share). RecompDeck still uses RecompLauncher's cached ROMs,
+  RomM and already-added RetroDECK shortcuts; this avoids blocking the QAM while
+  walking a large shared library.
 - RetroDECK emulation shortcuts use RetroDECK's default emulator for the selected
   ES-DE system via `flatpak run net.retrodeck.retrodeck -s <system> <path>`.
   RecompDeck does not offer per-game core/emulator selection or edit ES-DE

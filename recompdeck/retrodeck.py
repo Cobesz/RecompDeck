@@ -126,6 +126,7 @@ class RetroDeckSystem:
     fullname: str = ""
     commands: tuple[str, ...] = ()
     emulator_available: bool = False
+    relative_folder: str = ""
 
     def public(self) -> dict[str, Any]:
         return {
@@ -133,6 +134,7 @@ class RetroDeckSystem:
             "recomp_system": self.recomp_system,
             "fullname": self.fullname or self.name,
             "rom_dir": str(self.folder) if self.folder else None,
+            "relative_folder": self.relative_folder,
             "extensions": list(self.extensions),
             "emulator_available": self.emulator_available,
         }
@@ -280,6 +282,26 @@ def parse_es_settings_rom_directory(text: str, home: Path) -> Optional[Path]:
     return None
 
 
+def _relative_system_folder(raw_path: str, system_name: str) -> str:
+    """Return the system folder relative to the ES-DE ROM root, if safe."""
+    text = raw_path.strip()
+    if not text:
+        return system_name
+    if "\x00" in text or "$HOME" in text or "${HOME}" in text:
+        return ""
+    if "%ROMPATH%" in text:
+        text = text.replace("%ROMPATH%", "").strip()
+    elif text.startswith("/") or text.startswith("~"):
+        # An absolute custom system folder cannot be used as a portable local
+        # ES-DE layout; the standard folder name remains the fallback.
+        return ""
+    text = text.replace("\\", "/")
+    parts = [part for part in text.split("/") if part not in ("", ".")]
+    if not parts or any(part == ".." or "%" in part for part in parts):
+        return ""
+    return "/".join(parts)
+
+
 def _system_folder(
     raw_path: str,
     rom_root: Optional[Path],
@@ -379,6 +401,7 @@ def parse_es_systems(
             extensions=tuple(extensions),
             fullname=tag_text(block, "fullname") or raw_name,
             commands=tuple(commands),
+            relative_folder=_relative_system_folder(raw_folder, raw_name),
         )
     return systems, warnings
 

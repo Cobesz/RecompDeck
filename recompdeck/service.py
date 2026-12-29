@@ -36,7 +36,7 @@ from .errors import (
 )
 from .http import HttpClient, JsonCache
 from . import romm as romm_api
-from . import romm_downloads, romm_library
+from . import local_library, romm_downloads, romm_library
 from .install_engine import InstallEngine
 from .jobs import JobManager
 from .library import LibraryFile, library_dir_for, load_library
@@ -67,7 +67,12 @@ class SettingsStore:
         "romm_user",
         "romm_server_version",
     )
-    BOOL_KEYS = ("romm_allow_insecure_ssl", "romm_saves_auto_download")
+    BOOL_KEYS = (
+        "romm_allow_insecure_ssl",
+        "romm_saves_auto_download",
+        "setup_wizard_completed",
+    )
+    LIST_KEYS = ("local_rom_dirs",)
 
     def __init__(self, settings_dir: Path):
         self.settings_dir = Path(settings_dir)
@@ -75,15 +80,43 @@ class SettingsStore:
         self.data = {key: "" for key in self.STRING_KEYS}
         self.data["romm_allow_insecure_ssl"] = False
         self.data["romm_saves_auto_download"] = False
+        self.data["setup_wizard_completed"] = False
+        self.data["local_rom_dirs"] = []
+        self.wizard_flag_explicit = False
+        self.file_existed = False
         self.load()
+
+    @staticmethod
+    def _clean_dirs(value: object) -> list[str]:
+        if not isinstance(value, list):
+            return []
+        out: list[str] = []
+        for item in value:
+            if not isinstance(item, str):
+                continue
+            text = item.strip()
+            if not text or "\x00" in text or "\n" in text or "\r" in text:
+                continue
+            try:
+                cleaned = os.path.normpath(str(Path(text).expanduser()))
+            except (OSError, RuntimeError):
+                continue
+            if cleaned and cleaned not in out:
+                out.append(cleaned)
+            if len(out) >= local_library.MAX_LOCAL_DIRS:
+                break
+        return out
 
     def load(self) -> None:
         defaults = {key: "" for key in self.STRING_KEYS}
         defaults["romm_allow_insecure_ssl"] = False
         defaults["romm_saves_auto_download"] = False
+        defaults["setup_wizard_completed"] = False
+        defaults["local_rom_dirs"] = []
         try:
             raw = read_json(self.path)
             if isinstance(raw, dict):
+                self.file_existed = True
                 merged = dict(defaults)
                 for key in self.STRING_KEYS:
                     if isinstance(raw.get(key), str):
@@ -91,6 +124,10 @@ class SettingsStore:
                 for key in self.BOOL_KEYS:
                     if isinstance(raw.get(key), bool):
                         merged[key] = raw[key]
+                for key in self.LIST_KEYS:
+                    if isinstance(raw.get(key), list):
+                        merged[key] = self._clean_dirs(raw[key])
+                self.wizard_flag_explicit = isinstance(raw.get("setup_wizard_completed"), bool)
                 self.data = merged
                 return
         except (OSError, ValueError):
@@ -104,6 +141,11 @@ class SettingsStore:
         for key in self.BOOL_KEYS:
             if key in patch and isinstance(patch[key], bool):
                 self.data[key] = patch[key]
+                if key == "setup_wizard_completed":
+                    self.wizard_flag_explicit = True
+        for key in self.LIST_KEYS:
+            if key in patch and isinstance(patch[key], list):
+                self.data[key] = self._clean_dirs(patch[key])
         self.settings_dir.mkdir(parents=True, exist_ok=True)
         atomic_write_json(self.path, self.data, mode=0o600)
 
@@ -114,6 +156,8 @@ class SettingsStore:
             "romm_allow_insecure_ssl": bool(self.data.get("romm_allow_insecure_ssl", False)),
             "romm_download_dir": self.data.get("romm_download_dir", ""),
             "romm_saves_auto_download": bool(self.data.get("romm_saves_auto_download", False)),
+            "local_rom_dirs": list(self.data.get("local_rom_dirs") or []),
+            "setup_wizard_completed": bool(self.data.get("setup_wizard_completed", False)),
         }
 
 
@@ -180,6 +224,9 @@ class RecompService:
         self._emulation_games: list[dict] = []
         self._install_groups: list[dict] = []
         self._emulation_store = emulation_lib.EmulationShortcutStore(self.settings_dir)
+        self._local_roms: list[dict] = []
+        self._local_scan: dict = {"dirs": [], "warnings": []}
+        self._refresh_local_library()
 
     # ---- launcher state ----
     def _configure_launcher(self) -> None:
@@ -249,6 +296,108 @@ class RecompService:
         self._retrodeck = info
         self._retrodeck_roms = scanned
 
+    def _local_rom_dirs(self) -> list[str]:
+        raw = self.settings.data.get("local_rom_dirs")
+        return [str(item) for item in raw if isinstance(item, str) and item.strip()] if isinstance(raw, list) else []
+
+    def _local_layout(self) -> local_library.RomLayout:
+        try:
+            return local_library.layout_for(self._retrodeck)
+        except Exception:
+            return local_library.layout_for(None)
+
+    def _refresh_local_library(self) -> None:
+        dirs = self._local_rom_dirs()
+        layout = self._local_layout()
+        try:
+            scan = local_library.scan_local_dirs(dirs, layout, self.env)
+        except Exception as exc:
+            scan = {"roms": [], "dirs": [], "warnings": [f"Local ROM scan failed: {exc}"]}
+        with self._lock:
+            self._local_roms = list(scan.get("roms") or [])
+            self._local_scan = {
+                "dirs": list(scan.get("dirs") or []),
+                "warnings": list(scan.get("warnings") or []),
+            }
+
+    def _rebuild_match_state(self) -> None:
+        lib = self._library
+        catalog = self._last_catalog.data if self._last_catalog else None
+        roms_list, source = self._roms_for_matching(lib)
+        aux_files = self._aux_files_for_matching(lib) if lib is not None else []
+        candidates = (
+            find_candidates(catalog, roms_list, set(lib.installed), aux_files=aux_files)
+            if catalog and lib is not None
+            else []
+        )
+        installed_map = lib.installed if lib is not None else {}
+        games = emulation_lib.build_games(roms_list, self._retrodeck, candidates, installed_map)
+        install_groups = emulation_lib.build_install_games(
+            self._romm_roms, roms_list, self._retrodeck, candidates, installed_map
+        )
+        with self._lock:
+            self._candidates = candidates
+            self._roms_source = source
+            self._emulation_games = games
+            self._install_groups = install_groups
+
+    def check_setup(self) -> dict:
+        """Cheaply re-detect local setup without refreshing the public catalog."""
+        self._configure_launcher()
+        self._refresh_retrodeck()
+        self._refresh_local_library()
+        self._rebuild_match_state()
+        return self.get_snapshot()
+
+    def check_rom_dir(self, path: str, create: bool = False) -> dict:
+        return local_library.check_rom_dir(
+            path,
+            layout=self._local_layout(),
+            env=self.env,
+            create=bool(create),
+        )
+
+    def _suggested_local_rom_dir(self) -> str:
+        dirs = self._local_rom_dirs()
+        if dirs:
+            return dirs[0]
+        lib = self._library
+        if lib is not None:
+            raw_dirs = lib.settings.get("rom_dirs")
+            if isinstance(raw_dirs, list):
+                for item in raw_dirs:
+                    if isinstance(item, str) and item.strip():
+                        candidate = Path(item).expanduser()
+                        try:
+                            if retrodeck_lib.is_network_mount(candidate):
+                                continue
+                        except Exception:
+                            pass
+                        return str(candidate)
+        if self._retrodeck.roms_dir is not None:
+            try:
+                if not retrodeck_lib.is_network_mount(self._retrodeck.roms_dir):
+                    return str(self._retrodeck.roms_dir)
+            except Exception:
+                pass
+        home = Path(self.env.get("HOME") or Path.home())
+        return str(home / "ROMs")
+
+    def _local_roms_public(self) -> dict:
+        dirs = self._local_rom_dirs()
+        with self._lock:
+            stats = copy.deepcopy(self._local_scan.get("dirs") or [])
+            warnings = list(self._local_scan.get("warnings") or [])
+            count = len(self._local_roms)
+        return {
+            "dirs": dirs,
+            "primary": dirs[0] if dirs else None,
+            "suggested_dir": self._suggested_local_rom_dir(),
+            "count": count,
+            "scan": stats,
+            "warnings": warnings,
+        }
+
     def _managed_wrapper_path(self, value: str) -> Optional[Path]:
         if not isinstance(value, str) or not value.strip():
             return None
@@ -306,6 +455,19 @@ class RecompService:
             added_retrodeck += 1
         add_source("retrodeck", added_retrodeck)
 
+        added_local_folders = 0
+        for item in self._local_roms:
+            raw = str(item.get("path") or "")
+            if not raw:
+                continue
+            key = os.path.normpath(raw)
+            if key in seen_local_paths:
+                continue
+            seen_local_paths.add(key)
+            local.append(copy.deepcopy(item))
+            added_local_folders += 1
+        add_source("local-folder", added_local_folders)
+
         local_items_by_key: dict[tuple[str, str], list[dict]] = {}
         for item in local:
             if item.get("source") == "romm":
@@ -344,19 +506,34 @@ class RecompService:
         return local, "+".join(source_parts) if source_parts else "none"
 
     # ---- RomM state and settings ----
-    def _resolve_romm_download_dir(self) -> Path:
+    def _resolve_romm_download_dir(self, system: Optional[str] = None) -> Path:
         raw = str(self.settings.data.get("romm_download_dir") or "").strip()
         if raw:
             return Path(raw).expanduser()
+        layout = self._local_layout()
+        local_dirs = self._local_rom_dirs()
+        if local_dirs:
+            root = Path(local_dirs[0]).expanduser()
+            if system:
+                return local_library.download_target(root, system, layout)
+            return root
         lib = self._library
         if lib is not None:
             dirs = lib.settings.get("rom_dirs")
             if isinstance(dirs, list):
                 for item in dirs:
                     if isinstance(item, str) and item.strip():
-                        return Path(item).expanduser()
-        home = self.env.get("HOME") or str(Path.home())
-        return Path(home) / "ROMs"
+                        # RecompLauncher's chosen ROM folder is the local ROM
+                        # library; downloads go into its ES-DE system subfolder.
+                        root = Path(item).expanduser()
+                        if system:
+                            return local_library.resolve_system_folder(root, system, layout)
+                        return root
+        home = Path(self.env.get("HOME") or str(Path.home()))
+        root = home / "ROMs"
+        if system:
+            return local_library.resolve_system_folder(root, system, layout)
+        return root
 
     def _delete_romm_cache(self, url: str) -> None:
         raw_url = str(url or "").strip()
@@ -493,6 +670,8 @@ class RecompService:
             "url": url,
             "allow_insecure_ssl": bool(self.settings.data.get("romm_allow_insecure_ssl", False)),
             "download_dir": str(download_dir),
+            "download_dir_is_override": bool(str(self.settings.data.get("romm_download_dir") or "").strip()),
+            "download_dir_uses_local_root": bool(self._local_rom_dirs()) and not str(self.settings.data.get("romm_download_dir") or "").strip(),
             "user": str(self.settings.data.get("romm_user") or ""),
             "server_version": str(self.settings.data.get("romm_server_version") or "") or None,
             "error": self._romm_error,
@@ -626,6 +805,7 @@ class RecompService:
             rom_dirs = lib.settings.get("rom_dirs")
             if isinstance(rom_dirs, list):
                 dirs.extend(str(d) for d in rom_dirs if isinstance(d, str) and d.strip())
+        dirs.extend(self._local_rom_dirs())
         if self._retrodeck.bios_dir is not None:
             dirs.append(str(self._retrodeck.bios_dir))
         if not dirs:
@@ -702,6 +882,7 @@ class RecompService:
         self._configure_launcher()
         self._refresh_romm(force)
         self._refresh_retrodeck()
+        self._refresh_local_library()
         lib = self._library
         if lib is None:
             roms_list, source = self._roms_for_matching(None)
@@ -754,6 +935,7 @@ class RecompService:
     def rescan_roms(self) -> dict:
         self._configure_launcher()
         self._refresh_retrodeck()
+        self._refresh_local_library()
         lib = self._library
         if lib is not None:
             rom_dirs = lib.settings.get("rom_dirs")
@@ -940,6 +1122,7 @@ class RecompService:
                 "jobs": jobs,
                 "settings": self.settings.public(),
                 "romm": self._romm_public(),
+                "local_roms": self._local_roms_public(),
                 "retrodeck": retrodeck_info,
                 "emulation": emulation_info,
                 "summary": {
@@ -1793,6 +1976,10 @@ class RecompService:
         except (TypeError, ValueError):
             lim = 12
         signed_in = bool(self._romm_public().get("signed_in"))
+        local_dirs = self._local_rom_dirs()
+        local_group_count = sum(1 for group in self._install_groups if group.get("has_local"))
+        romm_group_count = sum(1 for group in self._install_groups if group.get("has_romm"))
+        platforms = {str(group.get("system") or "") for group in self._install_groups if group.get("system")}
         return {
             "items": filtered[off : off + lim],
             "total": total,
@@ -1802,8 +1989,11 @@ class RecompService:
             "romm_signed_in": signed_in,
             "romm_configured": bool(str(self.settings.data.get("romm_url") or "").strip()),
             "romm_error": self._romm_error,
-            "romm_games": len(self._install_groups),
-            "platforms": len(self._romm_platforms),
+            "romm_games": romm_group_count,
+            "local_rom_dirs": local_dirs,
+            "local_games": local_group_count,
+            "platforms": len(platforms),
+            "local_warnings": list(self._local_scan.get("warnings") or []),
             "non_easy_total": non_easy_total,
         }
 
@@ -1915,6 +2105,7 @@ class RecompService:
         if self.running_check():
             raise BusyError("Close RecompLauncher before installing recomps and try again.")
         candidate = next((c for c in self._candidates if c.get("id") == app_id), None)
+        entry = None
         if candidate is None:
             catalog = self._last_catalog.data if self._last_catalog else None
             entry = app_by_id(catalog, app_id) if catalog else None
@@ -1940,6 +2131,32 @@ class RecompService:
         )
         if has_remote and not str(self.settings.data.get("romm_api_token") or ""):
             raise RommAuthError("Sign in to RomM before installing a ROM from RomM.")
+        system_hint = str((candidate or entry or {}).get("origin") or "").strip().lower()
+        if not system_hint:
+            local_paths = [
+                value
+                for value in [input_path, *input_paths.values()]
+                if isinstance(value, str)
+                and value
+                and not value.startswith(romm_library.ROMM_VIRTUAL_PREFIX)
+            ]
+            local_by_path = {
+                os.path.normpath(str(item.get("path") or "")): str(item.get("system") or "")
+                for item in self._local_roms
+                if item.get("path")
+            }
+            for value in local_paths:
+                system_hint = local_by_path.get(os.path.normpath(value), "")
+                if not system_hint:
+                    system_hint = roms._detect_system(Path(value))
+                if system_hint:
+                    break
+        if not system_hint and candidate:
+            for match in candidate.get("matches") or []:
+                if isinstance(match, dict) and isinstance(match.get("system"), str):
+                    system_hint = match["system"].strip().lower()
+                    if system_hint:
+                        break
 
         def work(ctx):
             resolved_input_path = input_path
@@ -1951,7 +2168,7 @@ class RecompService:
                         remote_refs.append(value)
             if remote_refs:
                 client = self._romm_client(require_token=True)
-                dest_dir = self._resolve_romm_download_dir()
+                dest_dir = self._resolve_romm_download_dir(system_hint or None)
                 downloaded: dict[str, str] = {}
                 total_refs = len(remote_refs)
                 for index, remote_ref in enumerate(remote_refs):
@@ -1991,6 +2208,8 @@ class RecompService:
             with self._lock:
                 self._candidates = [c for c in self._candidates if c.get("id") != app_id]
                 self._last_refresh = None
+            if remote_refs:
+                self._refresh_local_library()
             if add_to_steam:
                 ctx.phase("steam", "Adding to Steam...")
                 ctx.progress(0.98, "Adding to Steam...")
@@ -2196,6 +2415,23 @@ class RecompService:
             clean["romm_allow_insecure_ssl"] = patch["romm_allow_insecure_ssl"]
         if isinstance(patch.get("romm_saves_auto_download"), bool):
             clean["romm_saves_auto_download"] = patch["romm_saves_auto_download"]
+        old_local_dirs = self._local_rom_dirs()
+        local_dirs_changed = False
+        if isinstance(patch.get("local_rom_dirs"), list):
+            cleaned_dirs: list[str] = []
+            home = Path(self.env.get("HOME") or Path.home())
+            for item in patch["local_rom_dirs"]:
+                if not isinstance(item, str):
+                    continue
+                normalized = local_library.normalize_rom_dir(item, home=home)
+                if normalized and normalized not in cleaned_dirs:
+                    cleaned_dirs.append(normalized)
+                if len(cleaned_dirs) >= local_library.MAX_LOCAL_DIRS:
+                    break
+            clean["local_rom_dirs"] = cleaned_dirs
+            local_dirs_changed = cleaned_dirs != old_local_dirs
+        if isinstance(patch.get("setup_wizard_completed"), bool):
+            clean["setup_wizard_completed"] = patch["setup_wizard_completed"]
         old_url = str(self.settings.data.get("romm_url") or "").strip()
         old_origin = ""
         if old_url:
@@ -2242,6 +2478,9 @@ class RecompService:
                 self._last_refresh = None
                 self._refresh_error = None
             self._configure_launcher()
+        if local_dirs_changed:
+            self._refresh_local_library()
+            self._rebuild_match_state()
         if url_changed:
             with self._lock:
                 self._override_roms = None

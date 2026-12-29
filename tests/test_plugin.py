@@ -150,6 +150,14 @@ class PluginEntrypointTests(unittest.TestCase):
                 calls.append(("retrodeck-open",))
                 return {"launched": True}
 
+            def check_setup(self):
+                calls.append(("check-setup",))
+                return {"ok": True}
+
+            def check_rom_dir(self, path, create=False):
+                calls.append(("check-rom-dir", path, create))
+                return {"path": path, "exists": True}
+
         old = plugin_module.Plugin._service
         plugin_module.Plugin._service = FakeService()
         try:
@@ -178,6 +186,8 @@ class PluginEntrypointTests(unittest.TestCase):
                 r20 = await plugin.list_install_games("mario", 2, 10, True)
                 r21 = await plugin.install_retrodeck()
                 r22 = await plugin.open_retrodeck()
+                r23 = await plugin.check_setup()
+                r24 = await plugin.check_rom_dir("/tmp/roms", True)
                 assert r1 == {"id": "job1"}
                 assert r2 == {"id": "job2"}
                 assert r3 == {"id": "job1"}
@@ -200,6 +210,8 @@ class PluginEntrypointTests(unittest.TestCase):
                 assert r20 == {"items": [], "total": 0}
                 assert r21 == {"id": "job11"}
                 assert r22 == {"launched": True}
+                assert r23 == {"ok": True}
+                assert r24 == {"path": "/tmp/roms", "exists": True}
 
             asyncio.run(flow())
             self.assertEqual(
@@ -227,6 +239,8 @@ class PluginEntrypointTests(unittest.TestCase):
                     ("install-games", "mario", 2, 10, True),
                     ("retrodeck-install",),
                     ("retrodeck-open",),
+                    ("check-setup",),
+                    ("check-rom-dir", "/tmp/roms", True),
                 ],
             )
         finally:

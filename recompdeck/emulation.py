@@ -6,7 +6,7 @@ import copy
 from pathlib import Path
 from typing import Any, Iterable, Optional
 
-from . import retrodeck, roms
+from . import local_library, retrodeck, roms
 from .candidates import _rom_public
 from .errors import RecompDeckError
 from .util import atomic_write_json, read_json
@@ -305,6 +305,39 @@ def _installed_matches_game(
     return False
 
 
+def _entry_is_romm(item: dict) -> bool:
+    return item.get("source") == "romm" or str(item.get("path") or "").startswith("romm://")
+
+
+def _install_match_sort_key(match: dict[str, Any]) -> tuple:
+    region = str(match.get("region") or "")
+    local = match.get("source") != "romm"
+    return (
+        0 if local else 1,
+        0 if region == "US" else 1 if region == "Europe" else 2,
+        str(match.get("path") or "").casefold(),
+    )
+
+
+def _candidate_paths_all(candidate: dict[str, Any]) -> set[str]:
+    paths: set[str] = set()
+    inputs = candidate.get("inputs")
+    if isinstance(inputs, list):
+        for entry in inputs:
+            if not isinstance(entry, dict):
+                continue
+            selected = entry.get("selected_path")
+            if isinstance(selected, str) and selected:
+                paths.add(selected)
+            for match in entry.get("matches") or []:
+                if isinstance(match, dict) and isinstance(match.get("path"), str):
+                    paths.add(match["path"])
+    for match in candidate.get("matches") or []:
+        if isinstance(match, dict) and isinstance(match.get("path"), str):
+            paths.add(match["path"])
+    return paths
+
+
 def build_install_games(
     romm_roms: list[dict],
     combined_roms: list[dict],
@@ -312,94 +345,99 @@ def build_install_games(
     candidates: list[dict],
     installed: Optional[dict] = None,
 ) -> list[dict]:
-    """Group RomM ROMs into install choices with recomp and RetroDECK options."""
+    """Group local and RomM ROMs into install choices with both play routes."""
     groups: dict[tuple[str, tuple[str, ...]], dict[str, Any]] = {}
-    for rom in romm_roms:
+    for rom in combined_roms:
         if not isinstance(rom, dict):
             continue
-        try:
-            rom_id = int(rom.get("romm_id"))
-        except (TypeError, ValueError):
-            continue
-        if rom_id <= 0:
+        path = str(rom.get("path") or "")
+        if not path:
             continue
         system = str(rom.get("system") or "").strip().lower()
-        title = str(rom.get("title") or rom.get("name") or "").strip()
+        if not system:
+            system = roms._detect_system(Path(path))
+        if not system:
+            continue
+        title = str(rom.get("title") or rom.get("name") or Path(path).stem).strip()
         if not title:
             continue
         words = tuple(roms.words(title)) or (title.casefold(),)
         key = (system, words)
         bucket = groups.setdefault(
             key,
-            {"system": system, "title": title, "romm_entries": [], "romm_ids": set()},
+            {
+                "system": system,
+                "title": title,
+                "entries": [],
+                "romm_ids": set(),
+                "seen_paths": set(),
+            },
         )
-        bucket["romm_entries"].append(rom)
-        bucket["romm_ids"].add(rom_id)
+        if path in bucket["seen_paths"]:
+            continue
+        bucket["seen_paths"].add(path)
+        bucket["entries"].append(rom)
+        try:
+            rom_id = int(rom.get("romm_id") or 0)
+        except (TypeError, ValueError):
+            rom_id = 0
+        if rom_id > 0:
+            bucket["romm_ids"].add(rom_id)
+        if path.startswith("romm://"):
+            id_text = path[len("romm://") :].partition("/")[0]
+            if id_text.isdigit():
+                bucket["romm_ids"].add(int(id_text))
 
-    candidate_ids = {str(candidate.get("id") or ""): _candidate_romm_ids(candidate) for candidate in candidates if isinstance(candidate, dict)}
+    candidate_info = []
+    for candidate in candidates:
+        if not isinstance(candidate, dict):
+            continue
+        candidate_id = str(candidate.get("id") or "")
+        if not candidate_id:
+            continue
+        candidate_info.append(
+            (
+                candidate,
+                _candidate_romm_ids(candidate),
+                _candidate_paths_all(candidate),
+            )
+        )
 
     out: list[dict] = []
     for bucket in groups.values():
         canonical = bucket["system"]
-        entries = bucket["romm_entries"]
+        entries = bucket["entries"]
         romm_ids = sorted(bucket["romm_ids"])
-        romm_public: list[dict] = []
-        seen_romm_paths: set[str] = set()
+        public_matches: list[dict] = []
+        seen_public: set[str] = set()
         for rom in entries:
             public = _rom_public(rom)
-            if public["path"] in seen_romm_paths:
+            if public["path"] in seen_public:
                 continue
-            seen_romm_paths.add(public["path"])
-            romm_public.append(public)
-        if not romm_public:
+            seen_public.add(public["path"])
+            public_matches.append(public)
+        if not public_matches:
             continue
-        romm_public.sort(key=_match_sort_key)
-        primary_romm = romm_public[0]
-        primary_rom = next(
-            (rom for rom in entries if int(rom.get("romm_id") or 0) == int(primary_romm.get("romm_id") or 0)),
-            entries[0],
+        public_matches.sort(key=_install_match_sort_key)
+        local_public = [m for m in public_matches if m.get("source") != "romm"]
+        romm_public = [m for m in public_matches if m.get("source") == "romm"]
+        primary = public_matches[0]
+        title = str(primary.get("title") or bucket["title"] or primary.get("name")).strip()
+        romm_meta = next(
+            (rom for rom in entries if _entry_is_romm(rom) and (rom.get("platform_name") or rom.get("platform_slug"))),
+            None,
         )
-        # Native local files for one of this game's RomM ids are preferred for
-        # emulation and manual saves, while the row keeps the RomM game name.
-        local_public: list[dict] = []
-        seen_local: set[str] = set()
-        for item in combined_roms:
-            if not isinstance(item, dict) or item.get("source") == "romm":
-                continue
-            try:
-                item_romm_id = int(item.get("romm_id") or 0)
-            except (TypeError, ValueError):
-                item_romm_id = 0
-            if item_romm_id not in romm_ids:
-                continue
-            public = _rom_public(item)
-            if public["path"] in seen_local:
-                continue
-            seen_local.add(public["path"])
-            local_public.append(public)
-        local_public.sort(key=_match_sort_key)
-        covered_ids = {
-            int(match.get("romm_id") or 0)
-            for match in local_public
-            if int(match.get("romm_id") or 0) > 0
-        }
-        matches = list(local_public) + [
-            match for match in romm_public if int(match.get("romm_id") or 0) not in covered_ids
-        ]
-        matches.sort(key=_match_sort_key)
-        if not matches:
-            continue
-        title = str(primary_romm.get("title") or bucket["title"] or primary_romm.get("name"))
-        platform_name = str(
-            primary_rom.get("platform_name")
-            or primary_rom.get("platform_slug")
-            or canonical
-            or "Unknown"
-        )
-        platform_slug = str(primary_rom.get("platform_slug") or "")
-        platform_fs_slug = str(primary_rom.get("platform_fs_slug") or "")
+        platform_name = str((romm_meta or {}).get("platform_name") or "").strip()
+        platform_slug = str((romm_meta or {}).get("platform_slug") or "").strip()
+        platform_fs_slug = str((romm_meta or {}).get("platform_fs_slug") or "").strip()
         es_name = retrodeck.es_system_for_recomp(info, canonical)
         system = info.systems.get(es_name) if es_name else None
+        if not platform_name:
+            platform_name = (
+                (system.fullname if system else "")
+                or local_library.SYSTEM_DISPLAY_NAMES.get(canonical, canonical)
+                or canonical
+            )
         emulator_available = False
         emulator_reason = "no_system"
         emulator_label = "Emulator not installed"
@@ -408,20 +446,15 @@ def build_install_games(
                 emulator_reason = "not_installed"
                 emulator_label = "Emulator not installed"
             else:
-                accepted = True
-                if system.extensions:
-                    accepted = any(
-                        retrodeck.system_accepts_file(
-                            system,
-                            str(rom.get("romm_file_name") or rom.get("name") or Path(str(rom.get("path") or "")).name),
-                        )
-                        for rom in entries
-                    ) or any(
-                        retrodeck.system_accepts_file(
-                            system, str(match.get("name") or Path(str(match.get("path") or "")).name)
-                        )
-                        for match in local_public
-                    )
+                filenames: list[str] = []
+                for match in public_matches:
+                    value = match.get("name") or Path(str(match.get("path") or "")).name
+                    if value and value not in filenames:
+                        filenames.append(str(value))
+                accepted = not system.extensions or any(
+                    retrodeck.system_accepts_file(system, filename)
+                    for filename in filenames
+                )
                 if accepted:
                     emulator_available = True
                     emulator_reason = "available"
@@ -429,15 +462,11 @@ def build_install_games(
                 else:
                     emulator_reason = "unsupported_type"
                     emulator_label = "File type not supported"
+
+        match_paths = {str(match.get("path") or "") for match in public_matches}
         matching_recomps: list[dict] = []
-        for candidate in candidates:
-            if not isinstance(candidate, dict):
-                continue
-            candidate_id = str(candidate.get("id") or "")
-            if not candidate_id:
-                continue
-            candidate_romm_ids = candidate_ids.get(candidate_id) or _candidate_romm_ids(candidate)
-            if candidate_romm_ids & set(romm_ids):
+        for candidate, candidate_romm_ids, candidate_paths in candidate_info:
+            if candidate_romm_ids & set(romm_ids) or candidate_paths & match_paths:
                 matching_recomps.append(copy.deepcopy(candidate))
         matching_recomps.sort(
             key=lambda item: (
@@ -454,9 +483,22 @@ def build_install_games(
             installed or {},
             canonical=canonical,
             title=title,
-            matches=matches,
+            matches=public_matches,
         )
         shortcut_id = retrodeck.shortcut_id(es_name or canonical, title)
+        sources = []
+        if local_public:
+            sources.append("local")
+        if romm_public:
+            sources.append("romm")
+        first_romm_id = None
+        if romm_public:
+            try:
+                first_romm_id = int(romm_public[0].get("romm_id") or 0) or None
+            except (TypeError, ValueError):
+                first_romm_id = None
+        if first_romm_id is None and romm_ids:
+            first_romm_id = romm_ids[0]
         out.append(
             {
                 "id": shortcut_id,
@@ -466,10 +508,10 @@ def build_install_games(
                 "platform_name": platform_name,
                 "platform_slug": platform_slug,
                 "platform_fs_slug": platform_fs_slug,
-                "romm_id": primary_romm.get("romm_id"),
+                "romm_id": first_romm_id,
                 "romm_ids": romm_ids,
-                "selected_path": matches[0]["path"],
-                "matches": matches,
+                "selected_path": primary["path"],
+                "matches": public_matches,
                 "recomps_all": matching_recomps,
                 "has_easy_recomp": easy_count > 0,
                 "hidden_non_easy_recomps": hidden_non_easy,
@@ -477,6 +519,9 @@ def build_install_games(
                 "emulator_available": emulator_available,
                 "emulator_reason": emulator_reason,
                 "emulator_label": emulator_label,
+                "has_local": bool(local_public),
+                "has_romm": bool(romm_public),
+                "sources": sources,
             }
         )
     out.sort(key=lambda item: (item["name"].casefold(), item["system"], item["id"]))

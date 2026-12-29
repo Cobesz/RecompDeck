@@ -10,7 +10,7 @@
       "romm",
       "utility"
     ],
-    "description": "Install and update RecompLauncher recomps, browse RomM games and choose a recomp or RetroDECK emulation, manage saves, firmware and RetroDECK from a controller-friendly Decky QAM.",
+    "description": "Install and update RecompLauncher recomps, use local ES-DE ROM folders or RomM, choose Recomp or RetroDECK emulation, and set up everything with a first-run wizard in a controller-friendly Decky QAM.",
     "image": ""
   }
 }

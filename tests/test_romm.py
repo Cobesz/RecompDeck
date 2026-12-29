@@ -653,6 +653,8 @@ class ServiceRommTests(unittest.TestCase):
                 "romm_allow_insecure_ssl",
                 "romm_download_dir",
                 "romm_saves_auto_download",
+                "local_rom_dirs",
+                "setup_wizard_completed",
             },
         )
         settings_path = self.settings_dir / "settings.json"
@@ -679,7 +681,7 @@ class ServiceRommTests(unittest.TestCase):
         job = service.start_install("newgame", candidate["selected_path"], add_to_steam=False)
         done = self.wait_job(service, job["id"])
         self.assertEqual(done["state"], "done", done)
-        downloaded = self.rom_dirs / "New Game (USA).sfc"
+        downloaded = self.rom_dirs / "snes" / "New Game (USA).sfc"
         self.assertEqual(downloaded.read_bytes(), b"rom-data-new")
         lib = json.loads((self.data_dir / "library.json").read_text())
         entry = lib["installed"]["newgame"]
@@ -690,6 +692,28 @@ class ServiceRommTests(unittest.TestCase):
         # Library remains valid and the installed candidate is gone after refresh.
         after = service.refresh()
         self.assertNotIn("newgame", {c["id"] for c in after["candidates"]})
+
+    def test_install_from_romm_downloads_into_local_esde_library(self):
+        service = self.make_service()
+        self.sign_in(service)
+        local_root = self.root / "local-library"
+        snap = service.save_settings({"local_rom_dirs": [str(local_root)]})
+        self.assertEqual(snap["settings"]["local_rom_dirs"], [str(local_root)])
+        candidate = next(c for c in snap["candidates"] if c["id"] == "newgame")
+        job = service.start_install("newgame", candidate["selected_path"], add_to_steam=False)
+        done = self.wait_job(service, job["id"])
+        self.assertEqual(done["state"], "done", done)
+        downloaded = local_root / "snes" / "New Game (USA).sfc"
+        self.assertEqual(downloaded.read_bytes(), b"rom-data-new")
+        after = service.get_snapshot()
+        self.assertEqual(after["local_roms"]["count"], 1)
+        self.assertEqual(after["local_roms"]["scan"][0]["games"], 1)
+        self.assertEqual(after["local_roms"]["scan"][0]["systems"].get("snes"), 1)
+        listing = service.list_install_games()
+        # The installed candidate is filtered from Install, but the downloaded
+        # file is now part of the local library.
+        self.assertEqual(after["local_roms"]["dirs"], [str(local_root)])
+        self.assertEqual(listing["local_rom_dirs"], [str(local_root)])
 
     def test_install_uses_selected_romm_match_and_custom_download_dir(self):
         service = self.make_service()
@@ -706,7 +730,7 @@ class ServiceRommTests(unittest.TestCase):
         done = self.wait_job(service, job["id"])
         self.assertEqual(done["state"], "done", done)
         self.assertEqual((custom / "New Game (Europe).sfc").read_bytes(), b"rom-data-new-eu")
-        self.assertFalse((self.rom_dirs / "New Game (Europe).sfc").exists())
+        self.assertFalse((self.rom_dirs / "snes" / "New Game (Europe).sfc").exists())
         lib = json.loads((self.data_dir / "library.json").read_text())
         self.assertEqual(
             lib["installed"]["newgame"]["setup_inputs"]["game"],
@@ -779,17 +803,17 @@ class ServiceRommTests(unittest.TestCase):
         )
         done = self.wait_job(service, job["id"])
         self.assertEqual(done["state"], "done", done)
-        self.assertEqual((self.rom_dirs / "New Game (USA).sfc").read_bytes(), b"rom-data-new")
-        self.assertEqual((self.rom_dirs / "New Game [DLC].sfc").read_bytes(), b"dlc-data")
-        self.assertEqual((self.rom_dirs / "New Game (Update).sfc").read_bytes(), b"update-data")
+        self.assertEqual((self.rom_dirs / "snes" / "New Game (USA).sfc").read_bytes(), b"rom-data-new")
+        self.assertEqual((self.rom_dirs / "snes" / "New Game [DLC].sfc").read_bytes(), b"dlc-data")
+        self.assertEqual((self.rom_dirs / "snes" / "New Game (Update).sfc").read_bytes(), b"update-data")
         lib = json.loads((self.data_dir / "library.json").read_text())
         entry = lib["installed"]["extra"]
         self.assertEqual(
             entry["setup_inputs"],
             {
-                "game": str(self.rom_dirs / "New Game (USA).sfc"),
-                "dlc": str(self.rom_dirs / "New Game [DLC].sfc"),
-                "update": str(self.rom_dirs / "New Game (Update).sfc"),
+                "game": str(self.rom_dirs / "snes" / "New Game (USA).sfc"),
+                "dlc": str(self.rom_dirs / "snes" / "New Game [DLC].sfc"),
+                "update": str(self.rom_dirs / "snes" / "New Game (Update).sfc"),
             },
         )
         self.assertEqual((Path(entry["path"]) / "built.txt").read_bytes(), b"rom-data-new")

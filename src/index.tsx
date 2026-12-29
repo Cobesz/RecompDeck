@@ -223,6 +223,8 @@ type RommInfo = {
   url: string;
   allow_insecure_ssl: boolean;
   download_dir: string;
+  download_dir_is_override?: boolean;
+  download_dir_uses_local_root?: boolean;
   user: string;
   server_version: string | null;
   error: string | null;
@@ -277,6 +279,9 @@ type InstallGame = {
   emulator_available: boolean;
   emulator_reason: string;
   emulator_label: string;
+  has_local?: boolean;
+  has_romm?: boolean;
+  sources?: string[];
 };
 
 type InstallList = {
@@ -289,8 +294,44 @@ type InstallList = {
   romm_configured: boolean;
   romm_error: string | null;
   romm_games: number;
+  local_rom_dirs?: string[];
+  local_games?: number;
+  local_warnings?: string[];
   platforms: number;
   non_easy_total: number;
+};
+
+type LocalDirScan = {
+  path: string;
+  exists: boolean;
+  is_dir: boolean;
+  writable: boolean;
+  network: boolean;
+  games: number;
+  systems: Record<string, number>;
+  warnings: string[];
+};
+
+type LocalRomsInfo = {
+  dirs: string[];
+  primary: string | null;
+  suggested_dir: string;
+  count: number;
+  scan: LocalDirScan[];
+  warnings: string[];
+};
+
+type RomDirCheck = {
+  path: string;
+  exists: boolean;
+  created: boolean;
+  is_dir: boolean;
+  writable: boolean;
+  network: boolean;
+  games: number;
+  systems: Record<string, number>;
+  warnings: string[];
+  error: string | null;
 };
 
 type EmulationShortcut = {
@@ -317,8 +358,11 @@ type Snapshot = {
     romm_allow_insecure_ssl?: boolean;
     romm_download_dir?: string;
     romm_saves_auto_download?: boolean;
+    local_rom_dirs?: string[];
+    setup_wizard_completed?: boolean;
   };
   romm?: RommInfo;
+  local_roms?: LocalRomsInfo;
   retrodeck?: RetroDeckInfo;
   emulation?: {
     available: boolean;
@@ -355,18 +399,18 @@ const installRecompLauncher = callable<[], Job>("install_recomp_launcher");
 const openRecompLauncher = callable<[], { launched: boolean; path: string; kind: string }>(
   "open_recomp_launcher",
 );
-const saveSettings = callable<
-  [
-    {
-      data_dir?: string;
-      romm_url?: string;
-      romm_allow_insecure_ssl?: boolean;
-      romm_download_dir?: string;
-      romm_saves_auto_download?: boolean;
-    },
-  ],
-  Snapshot
->("save_settings");
+type SettingsPatch = {
+  data_dir?: string;
+  romm_url?: string;
+  romm_allow_insecure_ssl?: boolean;
+  romm_download_dir?: string;
+  romm_saves_auto_download?: boolean;
+  local_rom_dirs?: string[];
+  setup_wizard_completed?: boolean;
+};
+const saveSettings = callable<[SettingsPatch], Snapshot>("save_settings");
+const checkSetup = callable<[], Snapshot>("check_setup");
+const checkRomDir = callable<[string, boolean], RomDirCheck>("check_rom_dir");
 const rommSignInPassword = callable<
   [string, string, string, boolean],
   Snapshot
@@ -404,6 +448,7 @@ const startFirmwareDownload = callable<[number], Job>("start_firmware_download")
 type Tab = "updates" | "install" | "settings";
 const TAB_ORDER: Tab[] = ["updates", "install", "settings"];
 type SettingsSectionId =
+  | "roms"
   | "connections"
   | "saves"
   | "firmware"
@@ -466,6 +511,7 @@ function romSourceText(source: string | undefined): string {
     "recomp-launcher": "RecompLauncher scan",
     "plugin-scan": "plugin scan",
     retrodeck: "RetroDECK scan",
+    "local-folder": "local ROM folders",
     romm: "RomM",
   };
   return source
@@ -1448,6 +1494,686 @@ function SettingsNavRow({
   );
 }
 
+function RomFolderModal({
+  currentDirs,
+  initialPath = "",
+  onSnapshot,
+  closeModal,
+}: {
+  currentDirs: string[];
+  initialPath?: string;
+  onSnapshot: (next: Snapshot) => void;
+  closeModal?: () => void;
+}) {
+  const [path, setPath] = useState(initialPath);
+  const [create, setCreate] = useState(true);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const submit = async () => {
+    if (busy) return;
+    if (!path.trim()) {
+      setError("Enter a ROM folder path.");
+      return;
+    }
+    setBusy(true);
+    setError(null);
+    try {
+      const checked = await checkRomDir(path.trim(), create);
+      if (checked.error) throw new Error(checked.error);
+      if (!checked.exists) {
+        throw new Error("This folder does not exist. Enable “Create folder” or enter another path.");
+      }
+      if (!checked.is_dir) throw new Error("This path is not a folder.");
+      if (!checked.writable) throw new Error("This folder is not writable.");
+      if (checked.network) {
+        throw new Error("Network shares are skipped by the local ROM scanner. Choose a local folder.");
+      }
+      const nextDirs = [...currentDirs];
+      if (!nextDirs.includes(checked.path)) nextDirs.push(checked.path);
+      const snapshot = await saveSettings({ local_rom_dirs: nextDirs });
+      onSnapshot(snapshot);
+      closeModal?.();
+    } catch (err) {
+      setError(errorText(err));
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <ModalShell
+      title="Add ROM folder"
+      error={error}
+      busy={busy}
+      submitLabel="Add folder"
+      submitDisabled={!path.trim()}
+      onSubmit={() => void submit()}
+      closeModal={closeModal}
+      note="Use ES-DE system folders such as snes, psx, n3ds, gc or switch. Existing other structures are scanned with extension detection."
+    >
+      <TextField
+        focusOnMount={true}
+        label="ROM folder"
+        description="Example: ~/ROMs"
+        placeholder="~/ROMs"
+        value={path}
+        onChange={(e) => setPath(e.currentTarget.value)}
+      />
+      <ToggleField
+        label="Create this folder if it does not exist"
+        checked={create}
+        onChange={setCreate}
+      />
+    </ModalShell>
+  );
+}
+
+const WIZARD_STEPS = [
+  "Welcome",
+  "RecompLauncher",
+  "RetroDECK",
+  "RomM",
+  "Finish",
+] as const;
+const WIZARD_STEP_KEY = "recompdeck.wizardStep";
+
+function readWizardStep(): number {
+  try {
+    const raw = window.sessionStorage.getItem(WIZARD_STEP_KEY);
+    if (raw !== null) {
+      const value = Number(raw);
+      if (Number.isInteger(value) && value >= 0 && value < WIZARD_STEPS.length) {
+        return value;
+      }
+    }
+  } catch {
+    /* session storage is optional */
+  }
+  return 0;
+}
+
+function SetupWizard({
+  snapshot,
+  onSnapshot,
+  onCancelJob,
+  onOpenRommUrl,
+  onOpenRommSignIn,
+}: {
+  snapshot: Snapshot;
+  onSnapshot: (next: Snapshot) => void;
+  onCancelJob: (id: string) => void;
+  onOpenRommUrl: () => void;
+  onOpenRommSignIn: () => void;
+}) {
+  const [step, setStep] = useState<number>(() => readWizardStep());
+  const [localBusy, setLocalBusy] = useState(false);
+  const [localError, setLocalError] = useState<string | null>(null);
+  const launcherReady = Boolean(snapshot.launcher?.ready);
+  const retrodeck = snapshot.retrodeck;
+  const retrodeckInstalled = Boolean(retrodeck?.installed);
+  const retrodeckReady = Boolean(retrodeck?.ready);
+  const romm = snapshot.romm;
+  const signedIn = Boolean(romm?.signed_in);
+  const launcherRomDirs = snapshot.launcher?.rom_dirs ?? [];
+  const activeJobs = (snapshot.jobs ?? []).filter(
+    (job) => job.state === "queued" || job.state === "running",
+  );
+  const failedJobs = (snapshot.jobs ?? [])
+    .filter((job) => job.state === "error" || job.state === "cancelled")
+    .slice(-2);
+
+  useEffect(() => {
+    try {
+      window.sessionStorage.setItem(WIZARD_STEP_KEY, String(step));
+    } catch {
+      /* session storage is optional */
+    }
+  }, [step]);
+
+  const refreshSetup = async () => {
+    const next = await checkSetup();
+    onSnapshot(next);
+  };
+
+  useEffect(() => {
+    if (step !== 1 && step !== 2) return;
+    if (step === 1 && launcherReady) return;
+    if (step === 2 && retrodeckReady) return;
+    let cancelled = false;
+    const timer = window.setInterval(() => {
+      checkSetup()
+        .then((next) => {
+          if (!cancelled) onSnapshot(next);
+        })
+        .catch(() => {
+          /* next poll tries again */
+        });
+    }, 2500);
+    return () => {
+      cancelled = true;
+      window.clearInterval(timer);
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [step, launcherReady, retrodeckReady, retrodeckInstalled]);
+
+  const run = async (fn: () => Promise<void>) => {
+    if (localBusy) return;
+    setLocalBusy(true);
+    setLocalError(null);
+    try {
+      await fn();
+    } catch (err) {
+      setLocalError(errorText(err));
+    } finally {
+      setLocalBusy(false);
+    }
+  };
+
+  const installLauncher = () =>
+    run(async () => {
+      await installRecompLauncher();
+      await refreshSetup();
+    });
+  const openLauncher = () =>
+    run(async () => {
+      await openRecompLauncher();
+      await refreshSetup();
+    });
+  const installRetrodeckAction = async () => {
+    const confirmed = await confirmInstallRetrodeck();
+    if (!confirmed) return;
+    await run(async () => {
+      await installRetrodeck();
+      await refreshSetup();
+    });
+  };
+  const openRetrodeckAction = () =>
+    run(async () => {
+      await openRetrodeck();
+      await refreshSetup();
+    });
+
+  const finishWizard = () =>
+    run(async () => {
+      const next = await saveSettings({ setup_wizard_completed: true });
+      try {
+        window.sessionStorage.removeItem(WIZARD_STEP_KEY);
+      } catch {
+        /* session storage is optional */
+      }
+      onSnapshot(next);
+    });
+
+  const next = () => setStep((current) => Math.min(WIZARD_STEPS.length - 1, current + 1));
+  const back = () => setStep((current) => Math.max(0, current - 1));
+  const canContinue = step === 1 ? launcherReady : true;
+  const isOptionalStep = step === 2 || step === 3;
+
+  const jobsView = (activeJobs.length > 0 || failedJobs.length > 0) && (
+    <PanelSection title="Activity">
+      {activeJobs.map((job) => (
+        <div key={job.id} style={cardStyle}>
+          <b>
+            {job.kind === "launcher"
+              ? "RecompLauncher"
+              : job.kind === "retrodeck-install"
+                ? "RetroDECK"
+                : job.kind}
+          </b>
+          <div style={muted}>
+            {job.phase || job.message || "Working..."} · {Math.round(job.progress * 100)}%
+          </div>
+          <div style={{ margin: "5px 0" }}>
+            <ProgressBar nProgress={job.progress} focusable={false} />
+          </div>
+          <Focusable
+            role="button"
+            className="recompdeck-focus-ring"
+            onClick={() => onCancelJob(job.id)}
+            onActivate={() => onCancelJob(job.id)}
+            style={{ ...destructiveButtonStyle, opacity: job.cancel_requested ? 0.5 : 1 }}
+          >
+            {job.cancel_requested ? "Cancelling..." : "Cancel"}
+          </Focusable>
+        </div>
+      ))}
+      {activeJobs.length === 0 &&
+        failedJobs.map((job) => (
+          <div key={job.id} style={cardStyle}>
+            <b>{job.kind === "retrodeck-install" ? "RetroDECK" : job.kind}</b>
+            <div style={errorStyle}>{job.error || "The job did not finish."}</div>
+          </div>
+        ))}
+    </PanelSection>
+  );
+
+  let content: ReactNode;
+  if (step === 0) {
+    content = (
+      <PanelSection title="Welcome">
+        <PanelSectionRow>
+          <div style={{ fontSize: 13, color: "#f0f6fa", fontWeight: 600 }}>
+            Let&apos;s set up RecompDeck
+          </div>
+          <div style={{ ...muted, marginTop: 4 }}>
+            RecompLauncher is required: RecompDeck uses it to install, update and launch native
+            recomps, and your RecompLauncher ROM folder is used automatically as the local ROM
+            library. RetroDECK and RomM are optional. You can change everything later in
+            Settings.
+          </div>
+        </PanelSectionRow>
+        <PanelSectionRow>
+          <div style={{ ...muted, lineHeight: 1.55 }}>
+            <div>
+              <b style={{ color: "#dce8f2" }}>RecompLauncher</b> · required
+            </div>
+            <div>
+              <b style={{ color: "#dce8f2" }}>Local ROMs</b> · automatic from your RecompLauncher
+              ROM folder
+            </div>
+            <div>
+              <b style={{ color: "#dce8f2" }}>RetroDECK</b> · optional, for emulation
+            </div>
+            <div>
+              <b style={{ color: "#dce8f2" }}>RomM</b> · optional, for your RomM library and
+              downloads
+            </div>
+          </div>
+        </PanelSectionRow>
+        <PanelSectionRow>
+          <div style={muted}>
+            Current status: RecompLauncher{" "}
+            {launcherReady
+              ? "ready"
+              : snapshot.launcher?.installed
+                ? "installed, welcome setup unfinished"
+                : "not installed"}{" "}
+            · RetroDECK {retrodeckReady ? "ready" : retrodeckInstalled ? "setup unfinished" : "not installed"} · RomM{" "}
+            {signedIn ? "connected" : "not connected"} · local ROM folders{" "}
+            {launcherRomDirs.length}
+          </div>
+        </PanelSectionRow>
+        {launcherReady && (
+          <PanelSectionRow>
+            <div style={muted}>
+              RecompLauncher is already set up. Review the optional steps and select Finish setup
+              to complete the wizard.
+            </div>
+          </PanelSectionRow>
+        )}
+      </PanelSection>
+    );
+  } else if (step === 1) {
+    const launcher = snapshot.launcher;
+    content = (
+      <PanelSection title="RecompLauncher">
+        <PanelSectionRow>
+          <div style={{ fontSize: 13, color: "#f0f6fa", fontWeight: 600 }}>
+            {launcherReady
+              ? "RecompLauncher is ready"
+              : launcher?.installed
+                ? "Finish RecompLauncher setup"
+                : "Install RecompLauncher"}
+          </div>
+          <div style={{ ...muted, marginTop: 4 }}>
+            {launcherReady
+              ? "RecompLauncher is installed and its welcome setup is complete."
+              : launcher?.installed
+                ? "RecompLauncher is installed. Open it once and finish its welcome screens (language, ROM folders and library folder). RecompDeck detects when setup is done."
+                : "RecompDeck downloads the official Linux AppImage to ~/Applications and verifies its SHA-256. No root needed."}
+          </div>
+        </PanelSectionRow>
+        {localError && (
+          <PanelSectionRow>
+            <div role="alert" style={errorStyle}>{localError}</div>
+          </PanelSectionRow>
+        )}
+        {!launcherReady && (
+          <PanelSectionRow>
+            {!launcher?.installed ? (
+              <ButtonItem
+                layout="below"
+                disabled={localBusy || activeJobs.length > 0}
+                onClick={() => void installLauncher()}
+              >
+                <span style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
+                  <FaDownload size={12} aria-hidden="true" />
+                  {activeJobs.some((j) => j.kind === "launcher")
+                    ? "Installing RecompLauncher..."
+                    : "Install RecompLauncher"}
+                </span>
+              </ButtonItem>
+            ) : (
+              <ButtonItem
+                layout="below"
+                disabled={localBusy || activeJobs.length > 0}
+                onClick={() => void openLauncher()}
+              >
+                Open RecompLauncher to finish setup
+              </ButtonItem>
+            )}
+          </PanelSectionRow>
+        )}
+        <PanelSectionRow>
+          <ButtonItem
+            layout="below"
+            disabled={localBusy}
+            onClick={() => void run(async () => { await refreshSetup(); })}
+          >
+            Check again
+          </ButtonItem>
+        </PanelSectionRow>
+        {!launcherReady && (
+          <PanelSectionRow>
+            <div style={muted}>
+              This step is required. Complete RecompLauncher&apos;s welcome setup to continue.
+              {launcher?.installed && launcher.launcher_path
+                ? ` Installed: ${baseName(launcher.launcher_path)}`
+                : ""}
+            </div>
+          </PanelSectionRow>
+        )}
+        {launcher?.error && (
+          <PanelSectionRow>
+            <div style={warningStyle}>{launcher.error}</div>
+          </PanelSectionRow>
+        )}
+      </PanelSection>
+    );
+  } else if (step === 2) {
+    content = (
+      <PanelSection title="RetroDECK">
+        <PanelSectionRow>
+          <div style={{ display: "flex", alignItems: "center", gap: 6, flexWrap: "wrap" }}>
+            <span style={{ fontSize: 13, color: "#f0f6fa", fontWeight: 600 }}>
+              RetroDECK
+            </span>
+            <span style={pillStyle}>Optional · emulation</span>
+          </div>
+          <div style={{ ...muted, marginTop: 4 }}>
+            {retrodeckReady
+              ? `RetroDECK is ready with ${retrodeck?.system_count ?? 0} systems. Games can use RetroDECK emulation when their emulator is installed.`
+              : retrodeckInstalled
+                ? "RetroDECK is installed. Open it once to finish its first-run setup; RecompDeck detects when it is ready."
+                : "RetroDECK is only needed for emulation. You can skip it and install it later from Settings → RetroDECK."}
+          </div>
+        </PanelSectionRow>
+        {localError && (
+          <PanelSectionRow>
+            <div role="alert" style={errorStyle}>{localError}</div>
+          </PanelSectionRow>
+        )}
+        {retrodeck?.error && (
+          <PanelSectionRow>
+            <div style={warningStyle}>{retrodeck.error}</div>
+          </PanelSectionRow>
+        )}
+        {!retrodeckInstalled ? (
+          <>
+            <PanelSectionRow>
+              <ButtonItem
+                layout="below"
+                disabled={localBusy || activeJobs.length > 0 || !retrodeck?.flatpak_available}
+                onClick={() => void installRetrodeckAction()}
+              >
+                <span style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
+                  <FaDownload size={12} aria-hidden="true" />
+                  {activeJobs.some((j) => j.kind === "retrodeck-install")
+                    ? "Installing RetroDECK..."
+                    : "Install RetroDECK from Flathub"}
+                </span>
+              </ButtonItem>
+            </PanelSectionRow>
+            {!retrodeck?.flatpak_available && (
+              <PanelSectionRow>
+                <div style={warningStyle}>
+                  Flatpak was not found. On Bazzite you can install RetroDECK from Discover or
+                  Bazaar, then select Check again.
+                </div>
+              </PanelSectionRow>
+            )}
+          </>
+        ) : (
+          <PanelSectionRow>
+            <ButtonItem
+              layout="below"
+              disabled={localBusy || activeJobs.length > 0}
+              onClick={() => void openRetrodeckAction()}
+            >
+              {retrodeckReady ? "Open RetroDECK" : "Open RetroDECK to finish setup"}
+            </ButtonItem>
+          </PanelSectionRow>
+        )}
+        <PanelSectionRow>
+          <ButtonItem
+            layout="below"
+            disabled={localBusy}
+            onClick={() => void run(async () => { await refreshSetup(); })}
+          >
+            Check again
+          </ButtonItem>
+        </PanelSectionRow>
+        <PanelSectionRow>
+          <div style={muted}>
+            RetroDECK downloads several gigabytes and needs an internet connection. After
+            installing, open it once to finish its first-run setup.
+          </div>
+        </PanelSectionRow>
+      </PanelSection>
+    );
+  } else if (step === 3) {
+    content = (
+      <PanelSection title="RomM">
+        <PanelSectionRow>
+          <div style={{ display: "flex", alignItems: "center", gap: 6, flexWrap: "wrap" }}>
+            <span style={{ fontSize: 13, color: "#f0f6fa", fontWeight: 600 }}>
+              RomM connection
+            </span>
+            <span style={pillStyle}>Optional</span>
+          </div>
+          <div style={{ ...muted, marginTop: 4 }}>
+            Connect RomM for its game library, downloads, saves and firmware. Without RomM,
+            RecompDeck still works with your local ROM folder and RecompLauncher. RomM
+            downloads are stored in your local ES-DE library folder.
+          </div>
+        </PanelSectionRow>
+        <PanelSectionRow>
+          <div style={muted}>
+            {signedIn
+              ? `Signed in${romm?.user ? ` as ${romm.user}` : ""}${romm?.server_version ? ` · RomM ${romm.server_version}` : ""} · ${romm?.platforms ?? 0} platforms, ${romm?.roms ?? 0} ROMs`
+              : romm?.configured
+                ? `Server configured: ${romm.url}. Sign in to load the RomM library.`
+                : "No RomM server configured yet."}
+          </div>
+        </PanelSectionRow>
+        {localError && (
+          <PanelSectionRow>
+            <div role="alert" style={errorStyle}>{localError}</div>
+          </PanelSectionRow>
+        )}
+        {romm?.error && (
+          <PanelSectionRow>
+            <div style={warningStyle}>{romm.error}</div>
+          </PanelSectionRow>
+        )}
+        <PanelSectionRow>
+          <Focusable flow-children="right" style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
+            <Focusable
+              role="button"
+              className="recompdeck-focus-ring"
+              onClick={onOpenRommUrl}
+              onActivate={onOpenRommUrl}
+              style={{ ...smallButtonStyle, marginTop: 0 }}
+            >
+              {romm?.configured ? "Edit RomM URL" : "Set RomM URL"}
+            </Focusable>
+            <Focusable
+              role="button"
+              className="recompdeck-focus-ring"
+              onClick={onOpenRommSignIn}
+              onActivate={onOpenRommSignIn}
+              style={{
+                ...smallButtonStyle,
+                marginTop: 0,
+                opacity: romm?.configured ? (localBusy ? 0.45 : 1) : 0.45,
+              }}
+            >
+              {signedIn ? "Sign in again" : "Sign in to RomM"}
+            </Focusable>
+          </Focusable>
+        </PanelSectionRow>
+        {signedIn && (
+          <PanelSectionRow>
+            <ButtonItem
+              layout="below"
+              disabled={localBusy}
+              onClick={() => void run(async () => { await refreshSetup(); })}
+            >
+              Refresh RomM status
+            </ButtonItem>
+          </PanelSectionRow>
+        )}
+      </PanelSection>
+    );
+  } else {
+    content = (
+      <PanelSection title="Setup complete">
+        <PanelSectionRow>
+          <div style={{ fontSize: 13, color: "#f0f6fa", fontWeight: 600 }}>
+            RecompDeck is ready
+          </div>
+          <div style={{ ...muted, marginTop: 4 }}>
+            You can change these options at any time in Settings. The wizard can be opened
+            again from Settings → Advanced & library.
+          </div>
+        </PanelSectionRow>
+        <div style={cardStyle}>
+          <b>RecompLauncher</b>
+          <div style={muted}>Ready</div>
+        </div>
+        <div style={cardStyle}>
+          <b>Local ROMs</b>
+          <div style={{ ...muted, overflowWrap: "anywhere" }}>
+            {launcherRomDirs.length > 0
+              ? `Using RecompLauncher ROM folder${launcherRomDirs.length === 1 ? "" : "s"}: ${launcherRomDirs.join(", ")} · ${snapshot.launcher?.roms_count ?? 0} ROMs`
+              : "RecompLauncher has no ROM folder configured; add one in RecompLauncher or Settings → ROM folders."}
+          </div>
+        </div>
+        <div style={cardStyle}>
+          <b>RetroDECK</b>
+          <div style={muted}>
+            {retrodeckReady
+              ? `Ready · ${retrodeck?.system_count ?? 0} systems`
+              : "Skipped — optional, install later from Settings → RetroDECK"}
+          </div>
+        </div>
+        <div style={cardStyle}>
+          <b>RomM</b>
+          <div style={muted}>
+            {signedIn
+              ? `Connected${romm?.user ? ` as ${romm.user}` : ""}`
+              : "Skipped — optional, connect later in Settings → RomM connection"}
+          </div>
+        </div>
+        {localError && (
+          <PanelSectionRow>
+            <div role="alert" style={errorStyle}>{localError}</div>
+          </PanelSectionRow>
+        )}
+      </PanelSection>
+    );
+  }
+
+  return (
+    <Focusable flow-children="down">
+      <PanelSection title="RecompDeck setup">
+        <PanelSectionRow>
+          <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8 }}>
+            <span style={{ fontSize: 11, color: "#9fb0be", fontWeight: 600 }}>
+              Step {step + 1} of {WIZARD_STEPS.length} · {WIZARD_STEPS[step]}
+            </span>
+            <span style={{ fontSize: 10, color: "#8fa4b5" }}>
+              {step + 1}/{WIZARD_STEPS.length}
+            </span>
+          </div>
+          <div style={{ marginTop: 6 }}>
+            <ProgressBar nProgress={(step + 1) / WIZARD_STEPS.length} focusable={false} />
+          </div>
+        </PanelSectionRow>
+        {step > 0 && (
+          <PanelSectionRow>
+            <Focusable
+              role="button"
+              aria-label="Previous setup step"
+              className="recompdeck-focus-ring"
+              onClick={back}
+              onActivate={back}
+              style={{ ...smallButtonStyle, marginTop: 0 }}
+            >
+              <FaChevronLeft size={9} aria-hidden="true" /> Back
+            </Focusable>
+          </PanelSectionRow>
+        )}
+      </PanelSection>
+      {jobsView}
+      {content}
+      <PanelSection title="Continue">
+        {step < WIZARD_STEPS.length - 1 ? (
+          <>
+            <PanelSectionRow>
+              <ButtonItem
+                layout="below"
+                disabled={!canContinue || localBusy}
+                onClick={next}
+              >
+                {step === 0 ? "Get started" : "Next"}
+              </ButtonItem>
+            </PanelSectionRow>
+            {!canContinue && (
+              <PanelSectionRow>
+                <div style={warningStyle}>
+                  Complete RecompLauncher setup first. This step is required for RecompDeck.
+                </div>
+              </PanelSectionRow>
+            )}
+            {isOptionalStep && (
+              <PanelSectionRow>
+                <div style={muted}>
+                  This step is optional. Select Skip for now to leave it for later in Settings.
+                </div>
+              </PanelSectionRow>
+            )}
+            <PanelSectionRow>
+              <Focusable flow-children="right" style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
+                {isOptionalStep && (
+                  <Focusable
+                    role="button"
+                    className="recompdeck-focus-ring"
+                    onClick={next}
+                    onActivate={next}
+                    style={{ ...smallButtonStyle, marginTop: 0 }}
+                  >
+                    Skip for now
+                  </Focusable>
+                )}
+              </Focusable>
+            </PanelSectionRow>
+          </>
+        ) : (
+          <PanelSectionRow>
+            <ButtonItem
+              layout="below"
+              disabled={!launcherReady || localBusy}
+              onClick={() => void finishWizard()}
+            >
+              Finish setup
+            </ButtonItem>
+          </PanelSectionRow>
+        )}
+      </PanelSection>
+    </Focusable>
+  );
+}
+
 type SteamFocusableHandle = {
   TakeFocus: (button?: GamepadButton) => boolean;
 };
@@ -1934,6 +2660,9 @@ function Content() {
   const [installTotal, setInstallTotal] = useState(0);
   const [installMeta, setInstallMeta] = useState<{
     romm_games: number;
+    local_games: number;
+    local_rom_dirs: string[];
+    local_warnings: string[];
     platforms: number;
     non_easy_total: number;
     romm_error: string | null;
@@ -1958,7 +2687,7 @@ function Content() {
   const launcherReady = Boolean(snapshot?.launcher?.installed && snapshot?.launcher?.onboarded);
   const retrodeckReady = Boolean(snapshot?.retrodeck?.ready);
   const retrodeckInstalled = Boolean(snapshot?.retrodeck?.installed);
-  const hasAnyMode = launcherReady || retrodeckReady;
+  const localDirsKey = (snapshot?.local_roms?.dirs ?? snapshot?.settings?.local_rom_dirs ?? []).join("|");
   const jobStatesKey = (snapshot?.jobs ?? [])
     .map((job) => `${job.id}:${job.state}`)
     .join("|");
@@ -2038,14 +2767,6 @@ function Content() {
 
   useEffect(() => {
     if (!snapshot) return;
-    if (!snapshot.romm?.signed_in) {
-      setInstallGames([]);
-      setInstallTotal(0);
-      setInstallMeta(null);
-      setInstallError(null);
-      setInstallLoading(false);
-      return;
-    }
     let cancelled = false;
     const onInstallTab = tab === "install";
     if (onInstallTab) {
@@ -2063,6 +2784,9 @@ function Content() {
         setInstallTotal(result.total);
         setInstallMeta({
           romm_games: result.romm_games,
+          local_games: result.local_games ?? 0,
+          local_rom_dirs: result.local_rom_dirs ?? [],
+          local_warnings: result.local_warnings ?? [],
           platforms: result.platforms,
           non_easy_total: result.non_easy_total,
           romm_error: result.romm_error,
@@ -2084,6 +2808,7 @@ function Content() {
     snapshot?.romm?.signed_in,
     snapshot?.romm?.url,
     snapshot?.romm?.last_refresh,
+    localDirsKey,
     installQuery,
     installLimit,
     showNonEasy,
@@ -2286,147 +3011,6 @@ function Content() {
     </PanelSection>
   );
 
-  const setupPanel = (
-    <Focusable flow-children="down">
-      <PanelSection title="Get started">
-        <PanelSectionRow>
-          <div style={muted}>
-            RecompDeck installs native recomps through RecompLauncher and plays games through
-            RetroDECK emulation. Set up one or both below; you can change this later in
-            Settings.
-          </div>
-        </PanelSectionRow>
-      </PanelSection>
-      <PanelSection title="RecompLauncher">
-        <PanelSectionRow>
-          <div style={{ fontSize: 13, color: "#f0f6fa", fontWeight: 600 }}>
-            {launcherReady
-              ? "RecompLauncher is ready"
-              : !launcher?.installed
-                ? "RecompLauncher is not installed"
-                : "Finish RecompLauncher setup"}
-          </div>
-          <div style={{ ...muted, marginTop: 4 }}>
-            {!launcher?.installed
-              ? "Needed to install and launch native recomp versions. RecompDeck downloads the official Linux AppImage to ~/Applications and verifies its SHA-256. No root needed."
-              : launcherReady
-                ? "Native recomp installs and updates are available in the Install and Updates tabs."
-                : "Open RecompLauncher and complete its welcome screens once (language, ROM folders and library folder). RecompDeck continues automatically when setup is done."}
-          </div>
-        </PanelSectionRow>
-        {!launcher?.installed ? (
-          <PanelSectionRow>
-            <ButtonItem
-              layout="below"
-              disabled={busy || activeJobs.length > 0}
-              onClick={() => void withAction(() => installRecompLauncher())}
-            >
-              <span style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
-                <FaDownload size={12} aria-hidden="true" />
-                {activeJobs.some((j) => j.kind === "launcher")
-                  ? "Downloading RecompLauncher..."
-                  : "Install RecompLauncher"}
-              </span>
-            </ButtonItem>
-          </PanelSectionRow>
-        ) : (
-          <PanelSectionRow>
-            <ButtonItem
-              layout="below"
-              disabled={busy || activeJobs.length > 0}
-              onClick={() => void withAction(() => openRecompLauncher())}
-            >
-              {launcherReady ? "Open RecompLauncher" : "Open RecompLauncher to finish setup"}
-            </ButtonItem>
-          </PanelSectionRow>
-        )}
-        <PanelSectionRow>
-          <ButtonItem layout="below" disabled={busy} onClick={() => void doRefresh(false)}>
-            Check again
-          </ButtonItem>
-        </PanelSectionRow>
-        {launcher?.installed && launcher.launcher_path && (
-          <PanelSectionRow>
-            <div style={{ ...muted, overflowWrap: "anywhere" }}>
-              Installed: {baseName(launcher.launcher_path)}
-            </div>
-          </PanelSectionRow>
-        )}
-      </PanelSection>
-      <PanelSection title="RetroDECK">
-        <PanelSectionRow>
-          <div style={{ fontSize: 13, color: "#f0f6fa", fontWeight: 600 }}>
-            {retrodeckReady
-              ? "RetroDECK is ready"
-              : retrodeckInstalled
-                ? "Finish RetroDECK setup"
-                : "RetroDECK is not installed"}
-          </div>
-          <div style={{ ...muted, marginTop: 4 }}>
-            {retrodeckReady
-              ? `Ready with ${retrodeck?.system_count ?? 0} systems. Games from RomM can be installed with RetroDECK emulation when their emulator is installed.`
-              : retrodeckInstalled
-                ? "RetroDECK is installed, but its first-run setup is not finished. Open RetroDECK once to let it create its configuration and ROM folders."
-                : "Needed for emulation. RecompDeck installs RetroDECK from Flathub as a per-user Flatpak. You can also install it from Discover or Bazaar, then check again."}
-          </div>
-        </PanelSectionRow>
-        {retrodeck?.error && (
-          <PanelSectionRow>
-            <div style={warningStyle}>{retrodeck.error}</div>
-          </PanelSectionRow>
-        )}
-        {!retrodeckInstalled ? (
-          <PanelSectionRow>
-            <ButtonItem
-              layout="below"
-              disabled={
-                busy || activeJobs.length > 0 || !retrodeck?.flatpak_available
-              }
-              onClick={() => void requestInstallRetrodeck()}
-            >
-              <span style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
-                <FaDownload size={12} aria-hidden="true" />
-                {activeJobs.some((j) => j.kind === "retrodeck-install")
-                  ? "Installing RetroDECK..."
-                  : "Install RetroDECK from Flathub"}
-              </span>
-            </ButtonItem>
-          </PanelSectionRow>
-        ) : (
-          <PanelSectionRow>
-            <ButtonItem
-              layout="below"
-              disabled={busy || activeJobs.length > 0}
-              onClick={() => void withAction(() => openRetrodeck())}
-            >
-              {retrodeckReady ? "Open RetroDECK" : "Open RetroDECK to finish setup"}
-            </ButtonItem>
-          </PanelSectionRow>
-        )}
-        {!retrodeckInstalled && !retrodeck?.flatpak_available && (
-          <PanelSectionRow>
-            <div style={warningStyle}>
-              Flatpak was not found. Install RetroDECK from Discover or Bazaar, or install
-              Flatpak first, then check again.
-            </div>
-          </PanelSectionRow>
-        )}
-        <PanelSectionRow>
-          <ButtonItem layout="below" disabled={busy} onClick={() => void doRefresh(false)}>
-            Check again
-          </ButtonItem>
-        </PanelSectionRow>
-        <PanelSectionRow>
-          <div style={muted}>
-            {retrodeckReady
-              ? "RecompDeck only reads RetroDECK and ES-DE settings; it never edits them."
-              : "RetroDECK downloads several gigabytes and needs an internet connection. After installing, open it once to finish its first-run setup."}
-          </div>
-        </PanelSectionRow>
-      </PanelSection>
-    </Focusable>
-  );
-
   const jobsPanel = (activeJobs.length > 0 || recentJobs.length > 0) && (
     <Focusable flow-children="down">
       <PanelSection title="Activity">
@@ -2616,16 +3200,24 @@ function Content() {
     </Focusable>
   );
 
+  const hasLocalRomDirs =
+    (installMeta?.local_rom_dirs ?? snapshot?.local_roms?.dirs ?? snapshot?.settings.local_rom_dirs ?? []).length > 0;
+  const hasLocalSource =
+    hasLocalRomDirs ||
+    (snapshot?.launcher?.rom_dirs?.length ?? 0) > 0 ||
+    (snapshot?.launcher?.roms_count ?? 0) > 0;
+  const hasGameSource = signedIn || hasLocalSource;
+
   const installTab = (
     <Focusable flow-children="down">
       <PanelSection title="Install games">
-        {!signedIn ? (
+        {!hasGameSource ? (
           <>
             <PanelSectionRow>
               <div style={muted}>
                 {romm?.configured
-                  ? "Connect your RomM account to see the games in your RomM library."
-                  : "Connect a RomM server to see your RomM games and choose between a native recomp or RetroDECK emulation for each game."}
+                  ? "Connect your RomM account or add a local ROM folder to see games here."
+                  : "Add a local ROM folder to play your own ROMs, or connect a RomM server to use your RomM library. You can use both."}
               </div>
             </PanelSectionRow>
             {romm?.error && (
@@ -2634,9 +3226,20 @@ function Content() {
               </PanelSectionRow>
             )}
             <PanelSectionRow>
-              <ButtonItem layout="below" onClick={() => goSettings("connections")}>
-                {romm?.configured ? "Open RomM connection" : "Connect RomM in Settings"}
+              <ButtonItem layout="below" onClick={() => goSettings("roms")}>
+                Add ROM folder
               </ButtonItem>
+            </PanelSectionRow>
+            <PanelSectionRow>
+              <ButtonItem layout="below" onClick={() => goSettings("connections")}>
+                {romm?.configured ? "Open RomM connection" : "Connect RomM"}
+              </ButtonItem>
+            </PanelSectionRow>
+            <PanelSectionRow>
+              <div style={muted}>
+                Local folders use the ES-DE per-system layout (for example snes/, psx/, switch/).
+                RetroDECK is optional and only needed for emulation.
+              </div>
             </PanelSectionRow>
           </>
         ) : (
@@ -2645,8 +3248,8 @@ function Content() {
               <Focusable flow-children="right" style={{ display: "flex", alignItems: "center", gap: 6 }}>
                 <div style={{ flex: 1, minWidth: 0 }}>
                   <TextField
-                    {...({ "aria-label": "Search RomM games" } as any)}
-                    placeholder="Search RomM games"
+                    {...({ "aria-label": "Search games" } as any)}
+                    placeholder="Search games"
                     value={installQuery}
                     onChange={(e) => {
                       setInstallQuery(e.currentTarget.value);
@@ -2672,15 +3275,44 @@ function Content() {
                   ? "Loading games..."
                   : `${installTotal} game${installTotal === 1 ? "" : "s"}${
                       installQuery.trim() ? ` matching “${installQuery.trim()}”` : ""
-                    }${installMeta?.platforms ? ` · ${installMeta.platforms} platforms` : ""} · installed games hidden`}
-                {romm?.offline ? " · offline cache" : ""}
+                    }${
+                      installMeta
+                        ? ` · ${installMeta.local_games} local${
+                            installMeta.romm_games ? ` · ${installMeta.romm_games} RomM` : ""
+                          }`
+                        : ""
+                    }${installMeta?.platforms ? ` · ${installMeta.platforms} platform${installMeta.platforms === 1 ? "" : "s"}` : ""} · installed games hidden`}
+                {signedIn && romm?.offline ? " · offline cache" : ""}
               </div>
             </PanelSectionRow>
+            {!signedIn && hasLocalSource && (
+              <PanelSectionRow>
+                <div style={muted}>
+                  RomM is not connected; showing your local ROM library.
+                  <div style={{ marginTop: 5 }}>
+                    <Focusable
+                      role="button"
+                      className="recompdeck-focus-ring"
+                      onClick={() => goSettings("connections")}
+                      onActivate={() => goSettings("connections")}
+                      style={smallButtonStyle}
+                    >
+                      Connect RomM
+                    </Focusable>
+                  </div>
+                </div>
+              </PanelSectionRow>
+            )}
             {installMeta?.romm_error && (
               <PanelSectionRow>
                 <div style={warningStyle}>{installMeta.romm_error}</div>
               </PanelSectionRow>
             )}
+            {(installMeta?.local_warnings ?? []).slice(0, 3).map((warning) => (
+              <PanelSectionRow key={warning}>
+                <div style={warningStyle}>{warning}</div>
+              </PanelSectionRow>
+            ))}
             <PanelSectionRow>
               <ToggleField
                 label={`Show non-Easy recomps${
@@ -2704,9 +3336,9 @@ function Content() {
                 <div style={muted}>
                   {installQuery.trim()
                     ? `No games match “${installQuery.trim()}”.`
-                    : installMeta?.romm_games
-                      ? "Every game in your RomM library is already installed or already has a Steam shortcut. Turn on non-Easy recomps if you hid recomp matches."
-                      : "No games were found in your RomM library."}
+                    : installTotal === 0 && (installMeta?.local_games ?? 0) + (installMeta?.romm_games ?? 0) > 0
+                      ? "Every game in your configured sources is already installed or already has a Steam shortcut. Turn on non-Easy recomps if you hid recomp matches."
+                      : "No games were found in your configured sources. Add a ROM folder or connect RomM in Settings."}
                 </div>
               </PanelSectionRow>
             )}
@@ -2797,6 +3429,13 @@ function Content() {
                           {game.name}
                         </span>
                         <span style={pillStyle}>{platformText}</span>
+                        <span style={pillStyle}>
+                          {game.has_local && game.has_romm
+                            ? "Local + RomM"
+                            : game.has_local
+                              ? "Local"
+                              : "RomM"}
+                        </span>
                         {game.has_easy_recomp && <span style={easyPillStyle}>Easy Install</span>}
                         {!game.has_easy_recomp &&
                           game.recomps.length + game.hidden_non_easy_recomps > 0 && (
@@ -2819,7 +3458,7 @@ function Content() {
                         }}
                       >
                         {gameMatch?.name || baseName(gamePath)}
-                        {gameMatch?.source === "romm" ? " · RomM" : ""}
+                        {gameMatch?.source === "romm" ? " · RomM" : " · Local"}
                         {game.recomps.length > 0
                           ? ` · ${game.recomps.length} recomp${game.recomps.length === 1 ? "" : "s"}`
                           : game.hidden_non_easy_recomps > 0 && !showNonEasy
@@ -3076,7 +3715,7 @@ function Content() {
                                           <div style={{ ...muted, marginTop: 2 }}>
                                             {chosenMatch.downloadable === false
                                               ? "This multi-file RomM entry cannot be downloaded yet."
-                                              : "Will be downloaded from RomM when installing."}
+                                              : "Will be downloaded from RomM into your local ES-DE library folder when installing."}
                                           </div>
                                         )}
                                         {input.matches.length > 1 && (
@@ -3384,7 +4023,7 @@ function Content() {
       <TextInputModal
         title="ROM download folder"
         label="Folder for downloaded ROM files"
-        description="Leave empty to use RecompLauncher's first ROM folder or the RetroDECK folder for emulation."
+        description="Leave empty to download into your primary local ROM folder's ES-DE system subfolder (or ~/ROMs until a local folder is configured)."
         initial={settings.romm_download_dir ?? ""}
         placeholder="Automatic"
         allowEmpty={true}
@@ -3412,6 +4051,17 @@ function Content() {
         onSave={async (value) => {
           await applySettings({ data_dir: value });
         }}
+      />,
+      undefined,
+      { bNeverPopOut: true },
+    );
+
+  const openAddRomFolder = () =>
+    showModal(
+      <RomFolderModal
+        currentDirs={snapshot?.local_roms?.dirs ?? snapshot?.settings.local_rom_dirs ?? []}
+        initialPath={snapshot?.local_roms?.suggested_dir ?? ""}
+        onSnapshot={installSnapshot}
       />,
       undefined,
       { bNeverPopOut: true },
@@ -3448,11 +4098,18 @@ function Content() {
       firmwareBiosDir || retrodeck?.bios_dir
         ? `BIOS folder: ${firmwareBiosDir || retrodeck?.bios_dir}`
         : "BIOS folder not configured";
+    const localDirsOverview = snapshot?.local_roms?.dirs ?? snapshot?.settings.local_rom_dirs ?? [];
+    const launcherRomDirsOverview = snapshot?.launcher?.rom_dirs ?? [];
+    const localSummary = localDirsOverview.length > 0
+      ? `${localDirsOverview.length} extra folder${localDirsOverview.length === 1 ? "" : "s"} · primary download folder`
+      : launcherRomDirsOverview.length > 0
+        ? `RecompLauncher: ${launcherRomDirsOverview.length} folder${launcherRomDirsOverview.length === 1 ? "" : "s"} · ${snapshot?.launcher?.roms_count ?? 0} ROMs`
+        : "Automatic (~/ROMs)";
     const retrodeckSummary = retrodeckReady
       ? `Ready · ${retrodeck?.system_count ?? 0} systems`
       : retrodeckInstalled
-        ? "Installed · finish setup"
-        : "Not installed";
+        ? "Optional · Installed · finish setup"
+        : "Optional · Not installed";
     const launcherSummary = launcherReady
       ? `Ready · ${installed.length} installed recomp${installed.length === 1 ? "" : "s"}`
       : launcher?.installed
@@ -3468,12 +4125,151 @@ function Content() {
             Choose a section to view and change settings. Changes are saved on this device.
           </div>
         </PanelSectionRow>
+        {settingsNavRow("roms", "ROM folders", localSummary)}
         {settingsNavRow("connections", "RomM connection", rommSummary)}
         {settingsNavRow("saves", "Save Sync", savesSummary)}
         {settingsNavRow("firmware", "Firmware & BIOS", firmwareSummary)}
         {settingsNavRow("retrodeck", "RetroDECK", retrodeckSummary)}
         {settingsNavRow("launcher", "RecompLauncher", launcherSummary)}
         {settingsNavRow("advanced", "Advanced & library", advancedSummary)}
+      </PanelSection>
+    );
+  } else if (settingsSection === "roms") {
+    const localInfo = snapshot?.local_roms;
+    const dirs = localInfo?.dirs ?? snapshot?.settings.local_rom_dirs ?? [];
+    const scans = localInfo?.scan ?? [];
+    settingsContent = (
+      <PanelSection title="ROM folders">
+        {sectionBackRow}
+        <PanelSectionRow>
+          <div style={muted}>
+            Your RecompLauncher ROM folder is used automatically as the local ROM library next
+            to optional RomM. Downloads use ES-DE system folders such as <code>snes/</code>,{" "}
+            <code>psx/</code>, <code>n3ds/</code>, <code>gc/</code> and <code>switch/</code>.
+            Extra local folders can be added below; the first extra folder becomes the primary
+            download folder. Existing other layouts are scanned with extension detection.
+          </div>
+        </PanelSectionRow>
+        {(snapshot?.launcher?.rom_dirs ?? []).length > 0 && (
+          <PanelSectionRow>
+            <div style={{ ...muted, overflowWrap: "anywhere" }}>
+              {snapshot?.launcher?.rom_dirs.map((dir) => (
+                <div key={dir}>RecompLauncher ROM folder: {dir}</div>
+              ))}
+            </div>
+          </PanelSectionRow>
+        )}
+        {localInfo?.suggested_dir && (
+          <PanelSectionRow>
+            <div style={muted}>
+              Suggested folder: <span style={{ color: "#dce8f2" }}>{localInfo.suggested_dir}</span>
+            </div>
+          </PanelSectionRow>
+        )}
+        {(localInfo?.warnings ?? []).map((warning) => (
+          <PanelSectionRow key={warning}>
+            <div style={warningStyle}>{warning}</div>
+          </PanelSectionRow>
+        ))}
+        <PanelSectionRow>
+          <ButtonItem layout="below" disabled={busy} onClick={openAddRomFolder}>
+            Add ROM folder
+          </ButtonItem>
+        </PanelSectionRow>
+        {dirs.length === 0 ? (
+          <PanelSectionRow>
+            <div style={muted}>
+              No extra local ROM folders configured. RecompLauncher&apos;s ROM folder(s) are used
+              automatically; add an extra folder if you want a different primary download
+              location.
+            </div>
+          </PanelSectionRow>
+        ) : (
+          dirs.map((dir, index) => {
+            const info = scans.find((item) => item.path === dir);
+            const systems = info?.systems ? Object.keys(info.systems) : [];
+            return (
+              <div key={dir} style={cardStyle}>
+                <div style={{ display: "flex", alignItems: "center", gap: 6, flexWrap: "wrap" }}>
+                  <b style={{ overflowWrap: "anywhere" }}>{dir}</b>
+                  {index === 0 && <span style={pillStyle}>Primary</span>}
+                </div>
+                <div style={muted}>
+                  {info
+                    ? `${info.games} game${info.games === 1 ? "" : "s"} · ${systems.length} system${systems.length === 1 ? "" : "s"}${systems.length ? ` (${systems.slice(0, 4).join(", ")}${systems.length > 4 ? "…" : ""})` : ""}`
+                    : "Scan details unavailable."}
+                </div>
+                {info?.warnings?.map((warning) => (
+                  <div key={warning} style={warningStyle}>{warning}</div>
+                ))}
+                <Focusable flow-children="right" style={actionRowStyle}>
+                  {index > 0 && (
+                    <Focusable
+                      role="button"
+                      aria-label={`Make ${dir} primary ROM folder`}
+                      className="recompdeck-focus-ring"
+                      onClick={() =>
+                        void withAction(async () => {
+                          const next = [dir, ...dirs.filter((item) => item !== dir)];
+                          await saveSettings({ local_rom_dirs: next });
+                        })
+                      }
+                      onActivate={() =>
+                        void withAction(async () => {
+                          const next = [dir, ...dirs.filter((item) => item !== dir)];
+                          await saveSettings({ local_rom_dirs: next });
+                        })
+                      }
+                      style={{ ...inlineButtonStyle, opacity: busy ? 0.45 : 1 }}
+                    >
+                      Make primary
+                    </Focusable>
+                  )}
+                  <Focusable
+                    role="button"
+                    aria-label={`Remove ${dir}`}
+                    className="recompdeck-focus-ring recompdeck-danger-focus"
+                    onClick={() =>
+                      void withAction(async () => {
+                        await saveSettings({ local_rom_dirs: dirs.filter((item) => item !== dir) });
+                      })
+                    }
+                    onActivate={() =>
+                      void withAction(async () => {
+                        await saveSettings({ local_rom_dirs: dirs.filter((item) => item !== dir) });
+                      })
+                    }
+                    style={{ ...destructiveButtonStyle, marginTop: 0, opacity: busy ? 0.45 : 1 }}
+                  >
+                    <FaTrashAlt size={10} aria-hidden="true" /> Remove
+                  </Focusable>
+                </Focusable>
+              </div>
+            );
+          })
+        )}
+        <PanelSectionRow>
+          <ButtonItem
+            layout="below"
+            disabled={busy}
+            onClick={() => void withAction(() => checkSetup())}
+          >
+            Rescan local ROM folders
+          </ButtonItem>
+        </PanelSectionRow>
+        <PanelSectionRow>
+          <div style={muted}>
+            RomM downloads are saved into{" "}
+            {settings.romm_download_dir
+              ? settings.romm_download_dir
+              : dirs.length > 0
+                ? `${dirs[0]}/<system folder>`
+                : (snapshot?.launcher?.rom_dirs?.length ?? 0) > 0
+                  ? `${snapshot?.launcher?.rom_dirs?.[0]}/<system folder>`
+                  : `~/ROMs/<system folder>`}
+            . RetroDECK emulation downloads go to RetroDECK&apos;s ES-DE system folder.
+          </div>
+        </PanelSectionRow>
       </PanelSection>
     );
   } else if (settingsSection === "connections") {
@@ -3553,8 +4349,9 @@ function Content() {
           <Field
             label="ROM download folder"
             description={
-              settings.romm_download_dir ||
-              `Automatic${romm?.download_dir ? `: ${romm.download_dir}` : ""}`
+              settings.romm_download_dir
+                ? `${settings.romm_download_dir} (override)`
+                : `Automatic: ${romm?.download_dir ?? "~/ROMs"}/<system folder>`
             }
           >
             <DialogButton
@@ -4022,6 +4819,24 @@ function Content() {
           </PanelSectionRow>
         )}
         <PanelSectionRow>
+          <ButtonItem
+            layout="below"
+            disabled={busy}
+            onClick={() =>
+              void withAction(async () => {
+                try {
+                  window.sessionStorage.removeItem("recompdeck.wizardStep");
+                } catch {
+                  /* session storage is optional */
+                }
+                await saveSettings({ setup_wizard_completed: false });
+              })
+            }
+          >
+            Restart setup wizard
+          </ButtonItem>
+        </PanelSectionRow>
+        <PanelSectionRow>
           <div style={muted}>
             RecompLauncher must be closed while updating or installing recomps. RecompDeck
             writes to the RecompLauncher library and library.json, adds Steam shortcuts, and
@@ -4033,15 +4848,48 @@ function Content() {
   }
 
   const settingsTab = <Focusable flow-children="down">{settingsContent}</Focusable>;
+  if (!snapshot) {
+    return (
+      <PanelSection title="RecompDeck">
+        <PanelSectionRow>
+          <div role="alert" style={errorStyle}>
+            {actionError || "RecompDeck could not load its status. Try again."}
+          </div>
+        </PanelSectionRow>
+      </PanelSection>
+    );
+  }
+  const wizardActive = !launcherReady || !Boolean(snapshot.settings.setup_wizard_completed);
 
   return (
     <Focusable flow-children="down" onButtonDown={onGamepadButtonDown}>
       <style>{keyboardFocusCss}</style>
-      {statusBanner}
-      {jobsPanel}
-      {tab === "updates" && (launcherReady ? updatesTab : setupPanel)}
-      {tab === "install" && (hasAnyMode ? installTab : setupPanel)}
-      {tab === "settings" && settingsTab}
+      {wizardActive ? (
+        <>
+          {actionError && (
+            <PanelSection title="RecompDeck">
+              <PanelSectionRow>
+                <div role="alert" style={errorStyle}>{actionError}</div>
+              </PanelSectionRow>
+            </PanelSection>
+          )}
+          <SetupWizard
+            snapshot={snapshot}
+            onSnapshot={installSnapshot}
+            onCancelJob={(id) => void withAction(() => cancelJob(id))}
+            onOpenRommUrl={editRommUrl}
+            onOpenRommSignIn={openConnectModal}
+          />
+        </>
+      ) : (
+        <>
+          {statusBanner}
+          {jobsPanel}
+          {tab === "updates" && updatesTab}
+          {tab === "install" && installTab}
+          {tab === "settings" && settingsTab}
+        </>
+      )}
     </Focusable>
   );
 }

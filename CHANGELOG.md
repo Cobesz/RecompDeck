@@ -1,5 +1,42 @@
 # Changelog
 
+## v0.5.0 — First-run setup wizard and local ES-DE ROM library
+
+- Add a five-step first-run setup wizard (Welcome, RecompLauncher, RetroDECK,
+  RomM, Finish) with a progress bar, Back/Next, honest optional **Skip for now**
+  actions on RetroDECK/RomM, inline errors, active job progress/cancel and
+  resumable step state. The wizard itself cannot be skipped; RecompLauncher is
+  required and cannot be skipped, and the normal tabs stay locked until the
+  wizard is finished. Settings → Advanced can restart the wizard.
+- Use the RecompLauncher ROM folder automatically as the local ROM source next
+  to optional RomM; no separate local-folders wizard step is needed. Local
+  folders use the ES-DE per-system layout (system names, relative folders and
+  extensions come from RetroDECK's ES-DE declarations when available, with a
+  built-in ES-DE-compatible fallback). Existing other layouts are scanned with
+  extension fallback. Extra local folders can be added in Settings (optional);
+  network shares are skipped with a warning and the first extra folder becomes
+  the primary download destination.
+- Add Settings → ROM folders with add/create validation modal, remove, make
+  primary and rescan. RecompLauncher's own ROM folders and `library.json` stay a
+  local source too. Snapshot exposes local ROM status, scan stats and warnings.
+- Unify `build_install_games` across local and RomM entries: group by system and
+  title, prefer local matches, keep both source labels, match recomp candidates
+  by local paths or RomM ids, preserve Easy Install/Manual/Unsupported labels,
+  emulator availability and installer filters. The Install tab now works with
+  local ROMs alone, RomM alone, or both, with source badges and empty-source
+  actions.
+- Save RomM recomp downloads into the ES-DE system subfolder of the local ROM
+  library (primary extra folder in Settings, otherwise the RecompLauncher ROM
+  folder, or `romm_download_dir` override), reusing an existing system folder
+  alias such as `switch-2`; rescan afterwards so the download is a local ROM.
+  RetroDECK emulation downloads still target RetroDECK's ES-DE folder.
+- Add backend callables `check_setup` and `check_rom_dir`; Settings/folder edits
+  rebuild matching state without a full network refresh. Preserve existing
+  installations during migration while fresh installs always show the wizard.
+- Add tests for local layout scanning, folder validation/creation, local/RomM
+  mixed grouping, download destinations, settings migration and plugin
+  forwarding; update documentation and UX research notes.
+
 ## v0.4.1 — Open RecompLauncher and RetroDECK from Decky
 
 - Pass the active desktop or Steam Game Mode session environment (`DISPLAY`,

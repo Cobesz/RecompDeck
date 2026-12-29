@@ -39,7 +39,8 @@ with the required top-level `RecompDeck/` folder in `release/`.
 | `recompdeck/romm_library.py` | RomM platform mapping, ROM conversion, pagination and library cache |
 | `recompdeck/romm_downloads.py` | Safe single-file RomM downloads with size/hash verification and conflict protection |
 | `recompdeck/retrodeck.py` | Read-only RetroDECK/ES-DE detection, emulator availability, ROM scanning, safe launcher wrappers and Flathub install/open |
-| `recompdeck/emulation.py` | RomM install-game grouping, recomp/emulator choices and the owner-only RetroDECK shortcut registry |
+| `recompdeck/local_library.py` | Local ROM folder layout, ES-DE folder mapping, scanning and download targets |
+| `recompdeck/emulation.py` | Local/RomM install-game grouping, recomp/emulator choices and the owner-only RetroDECK shortcut registry |
 | `recompdeck/saves.py` | Backup-first local/remote save detection, upload and verified download helpers |
 | `recompdeck/firmware.py` | Checksum-verified firmware/BIOS downloads into RetroDECK's BIOS folder |
 | `recompdeck/checksums.py` | Streaming MD5/SHA-1/CRC32 helpers used by save and firmware transfers |
@@ -116,11 +117,12 @@ address. `RommClient` therefore:
 - sends credentials only to `/api/client-tokens` (Basic, one request) or as a
   bearer token on same-origin API calls, never in query strings or logs.
 
-`SettingsStore` keeps `romm_url`, `romm_allow_insecure_ssl` and
-`romm_download_dir` public in snapshots, while `romm_api_token`,
-`romm_api_token_origin` and user/version metadata stay private in owner-only
-`settings.json`. Signing out or changing the server origin clears the token and
-the cached library; a changed token also drops the previous cache.
+`SettingsStore` keeps `romm_url`, `romm_allow_insecure_ssl`,
+`romm_download_dir`, `local_rom_dirs` and `setup_wizard_completed` public in
+snapshots, while `romm_api_token`, `romm_api_token_origin` and user/version
+metadata stay private in owner-only `settings.json`. Signing out or changing the
+server origin clears the token and the cached library; a changed token also drops
+the previous cache.
 
 `romm_library.fetch_library` asks `/api/platforms`, maps known platform slugs or
 names to RecompLauncher systems, pages `/api/roms` per mapped platform in `id`
@@ -139,6 +141,46 @@ and renames atomically into place; it reuses an already matching file and
 refuses to overwrite a different one. The existing serial `JobManager` reports
 the `download` phase and cancellation; downloaded file paths replace virtual
 paths before the existing validation and setup steps.
+
+### Local ROM library and setup flow
+
+`local_library.layout_for(info)` builds the folder layout for the local ROM
+source. When RetroDECK is installed, ES-DE's declared systems and relative
+folders/extensions are authoritative (read-only from `es_systems.xml`); a
+built-in ES-DE-compatible mapping fills gaps such as Switch 2 or a machine
+without RetroDECK. `scan_local_dirs()` walks configured `local_rom_dirs` in
+order, skips network mounts and hidden/system folders, detects systems from the
+ES-DE relative folder first and falls back to extension detection for existing
+other layouts, and returns entries with `source: "local"`. `check_rom_dir()`
+validates a directory (optionally creating it) and returns a scan preview for
+the wizard and Settings modal. `download_target()` maps a canonical Recomp
+system to its ES-DE folder under the primary local root.
+
+`RecompService._collect_roms()` merges RecompLauncher ROMs, configured local
+ROMS, RetroDECK-scanned ROMs and RomM entries (deduplicating by path and linking
+a local file to a matching RomM id by system + filename). `emulation.build_install_games()`
+groups all local and RomM entries by canonical system and normalized title,
+prefers local matches for the default selection, matches recomp candidates by
+any local path or RomM id, reports `sources`/`has_local`/`has_romm`, and keeps
+the existing Easy Install/Manual/Unsupported and emulator availability rules.
+For a recomp install with a `romm://` input, `start_install()` downloads into
+the primary local folder's ES-DE system subfolder (or `romm_download_dir`
+override; legacy RecompLauncher ROM folders keep their old direct target until
+a local library folder is added) and rescans the local library afterwards.
+RetroDECK emulation downloads still go to RetroDECK's own ES-DE system folder.
+
+The setup wizard is driven by `settings.setup_wizard_completed` plus live
+detection. Every fresh or legacy install without an explicit completion flag
+starts the wizard, and the wizard cannot be skipped as a whole: the normal tabs
+render only after the final **Finish setup** step, and Settings → Advanced can
+restart it at any time. RecompLauncher is a required step with no skip; optional
+steps (RetroDECK, RomM) can be skipped individually and remain available in
+Settings; optional extra local ROM folders are managed in Settings rather than a
+wizard step because RecompLauncher's chosen ROM folder is used automatically.
+`check_setup` re-detects RecompLauncher, RetroDECK, local folders and Steam
+cheaply without the public catalog refresh; `check_rom_dir` powers the folder
+modal. The wizard polls `check_setup` while waiting for external apps and uses
+the existing background jobs for RecompLauncher and RetroDECK installation.
 
 ### RetroDECK emulation flow
 
@@ -179,9 +221,9 @@ shortcut whose launch options hold a unique
 `remove_emulation()` can remove only RecompDeck's own entry and wrapper. Tender
 shortcuts are detected by their `/bin/tender-rom-launcher` executable suffix and
 are never edited or removed; a matching Tender display name blocks adding a
-duplicate. `refresh()` also has an emulation-only path when no RecompLauncher
-`library.json` exists, so RetroDECK-only use works without onboarding
-RecompLauncher.
+duplicate. The backend keeps an emulation-only refresh path, but the current
+frontend requires RecompLauncher as a mandatory wizard step before normal tabs
+are shown.
 
 ### Saves, firmware and native recomp saves
 
@@ -242,31 +284,72 @@ they render Steam Input glyphs from `/steaminputglyphs/`, with text fallbacks
 when no controller or glyph asset is available.
 Custom Focusables use `.recompdeck-focus-ring` / `.recompdeck-row-focus` for a
 bright blue focus ring and background highlight; destructive buttons use
-`.recompdeck-danger-focus` and a red style. When RecompLauncher is missing or
-`setup_done` is false, the QAM renders the setup panel instead of the tabs.
+`.recompdeck-danger-focus` and a red style.
 
-The Install tab is RomM-game-centric. `list_install_games` returns grouped
-games with platform metadata, matching recomps filtered by Easy Install vs
-non-Easy, hidden installed games/shortcuts and per-system emulator status. The
-QAM shows compact game rows that expand into a Recomp choice list (each option
-labelled **Easy Install**, **Manual** or **Unsupported**) and a RetroDECK
-emulation choice that is disabled with **Emulator not installed** when
-`emulator_available` is false. It keeps progressive **Show more** batches, ROM
-switching, `prepare.options` toggles and a confirmation dialog before
-`Install & add to Steam` or `Add to Steam with RetroDECK`; Steam restarts after
-the shortcut is added.
+The setup wizard (`SetupWizard` in `src/index.tsx`) renders whenever
+RecompLauncher is not ready or `setup_wizard_completed` is false. It has five
+steps — Welcome, RecompLauncher (required, no skip), RetroDECK (optional),
+RomM (optional), Finish — with a progress bar, Back/Next,
+honest **Skip for now** labels on optional steps, inline errors, active job
+progress/cancel and a step persisted in session storage across modal/QAM
+remounts. `RomFolderModal` validates/creates a folder through `check_rom_dir`
+and saves extra `local_rom_dirs`; Settings → ROM folders reuses it and shows the
+RecompLauncher ROM folder plus extend/add remove, make-primary and rescan
+actions.
+
+The Install tab combines local and RomM games: `list_install_games` returns
+grouped games with source labels (`Local`, `RomM`, or both), platform metadata,
+matching recomps filtered by Easy Install vs non-Easy, hidden installed
+games/shortcuts and per-system emulator status. The QAM shows compact game rows
+that expand into a Recomp choice list (each option labelled **Easy Install**,
+**Manual** or **Unsupported**) and a RetroDECK emulation choice that is disabled
+with **Emulator not installed** when `emulator_available` is false. It keeps
+progressive **Show more** batches, ROM switching, `prepare.options` toggles and a
+confirmation dialog before `Install & add to Steam` or `Add to Steam with
+RetroDECK`; Steam restarts after the shortcut is added. With no local folders
+and no RomM connection the tab shows Add ROM folder / Connect RomM actions.
 
 The Settings tab follows RomM-Tender's section overview and edit-modal patterns:
-an overview of RomM connection, Save Sync, Firmware & BIOS, RetroDECK,
-RecompLauncher and Advanced & library, each opening a focused section with a
-back row. URL, download-folder and data-folder fields use a shared text-input
-modal; RomM sign-in uses a modal with pairing-code, password and API-token modes
-and inline errors; confirmations use `ConfirmModal`. Save Sync opens a
-per-shortcut save-manager modal that lists local/server saves, uploads backup
-versions and confirms backup-first downloads. The setup panel installs or opens
-RecompLauncher and installs/opens RetroDECK from Flathub, with read-only status
-and shortcut removal in Settings. The Emulation tab from earlier releases is
-removed; emulation lives in the Install tab and shortcut management in Settings.
+an overview of ROM folders, RomM connection, Save Sync, Firmware & BIOS,
+RetroDECK, RecompLauncher and Advanced & library, each opening a focused section
+with a back row. URL, download-folder and data-folder fields use a shared
+text-input modal; RomM sign-in uses a modal with pairing-code, password and
+API-token modes and inline errors; confirmations use `ConfirmModal`. Save Sync
+opens a per-shortcut save-manager modal that lists local/server saves, uploads
+backup versions and confirms backup-first downloads. Advanced & library can
+restart the setup wizard. The Emulation tab from earlier releases is removed;
+emulation lives in the Install tab and shortcut management in Settings.
+
+### UX/UI research for the wizard
+
+Before building the wizard the design was checked against general setup-wizard
+guidance and Decky/Steam QAM patterns:
+
+- NN/g's wizard guidance and common wizard-pattern references favour short,
+  focused linear steps, a visible progress indicator, a clear way back and not
+  making users guess what is required. The wizard uses five steps, one decision
+  per step and a **Step X of 5** label plus progress bar.
+- Setup-wizard UX guidance stresses honest interruption handling and optional
+  integrations: label actions **Skip for now** rather than implying completion,
+  let users return later through contextual settings, and preserve progress
+  across interruptions. Optional steps are labelled **Optional**, skipping them
+  produces a clear "Skipped — optional" summary, and the step index is stored in
+  session storage so a QAM remount does not lose the user's place.
+- Decky/Steam QAM guidance (including Tender's QAM architecture notes and
+  Decky UI iteration notes) highlights the narrow panel, focus-driven
+  scrolling, modal patterns and the need to keep a single continuous surface
+  with explicit focusable controls. The wizard reuses the same compact rows,
+  focus ring, modals and `ConfirmModal` conventions as Settings, and shows job
+  progress inline instead of opening a second workflow.
+- Tender's connection/save-sync UI informed the existing Settings overview and
+  modal language; the wizard reuses those controls so settings learned in the
+  wizard match Settings later.
+
+External references consulted: [NN/g: Wizards](https://www.nngroup.com/articles/wizards/),
+[UI Patterns: Wizard](https://ui-patterns.com/patterns/Wizard),
+[Eleken: Wizard UI pattern](https://www.eleken.co/blog-posts/wizard-ui-pattern-explained),
+[Tender QAM architecture](https://github.com/danielcopper/romm-tender/blob/main/docs/architecture/qam-panel.md),
+and [Decky UI learnings](https://github.com/mdeguzis/decky-proton-pulse/wiki/Decky-UI-Learnings).
 
 ## Manifest and profile support
 
@@ -299,7 +382,10 @@ The default suite uses synthetic data only:
 - `tests/test_disc_extract.py` covers XDVDFS and builds a synthetic ISO9660 image
   for real `7z` extraction when `7z` is installed;
 - `tests/test_plugin.py` covers the Decky callables, `prepare_opts` forwarding,
-  Steam actions and RomM auth forwarding;
+  Steam actions, RomM auth and setup/folder checks;
+- `tests/test_local_library.py` covers ES-DE layout fallback, local folder
+  scanning/network skipping, folder validation/creation, local/RomM mixed
+  grouping, local download targets and wizard/settings migration;
 - `tests/test_romm.py` and `tests/fake_romm.py` cover URL/origin security,
   redirect refusal, token/pairing/password auth, version gate, pagination,
   mapping, cache/offline fallback, safe downloads (hash/size/cancel/conflict),
