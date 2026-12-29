@@ -1,0 +1,1810 @@
+import { callable, definePlugin } from "@decky/api";
+import {
+  ButtonItem,
+  ConfirmModal,
+  Focusable,
+  GamepadButton,
+  NavEntryPositionPreferences,
+  PanelSection,
+  PanelSectionRow,
+  ProgressBar,
+  TextField,
+  ToggleField,
+  showModal,
+} from "@decky/ui";
+import type { GamepadEvent } from "@decky/ui";
+import {
+  createRef,
+  useEffect,
+  useRef,
+  useState,
+  type ComponentProps,
+  type ComponentType,
+  type RefObject,
+} from "react";
+import { FaCheck, FaChevronDown, FaChevronUp, FaDownload, FaSyncAlt, FaTrashAlt } from "react-icons/fa";
+
+
+type Job = {
+  id: string;
+  kind: string;
+  target_id: string;
+  name: string;
+  state: "queued" | "running" | "done" | "error" | "cancelled";
+  phase: string;
+  progress: number;
+  message: string;
+  error: string | null;
+  cancel_requested: boolean;
+  log_tail: string[];
+  result: Record<string, unknown>;
+};
+
+type Installed = {
+  id: string;
+  name: string;
+  game: string;
+  version: string;
+  tag: string;
+  path: string;
+  pinned: boolean;
+  local: boolean;
+  proton: boolean;
+  set_up: string;
+  build_cut: boolean;
+  prepare_opts?: Record<string, boolean>;
+  update_available: boolean;
+  update_status: string;
+  target_tag: string | null;
+  asset_name: string | null;
+  update_size: number | null;
+  update_notes: string | null;
+  update_error: string | null;
+  update_offline: boolean;
+  can_update: boolean;
+  in_steam: boolean;
+};
+
+type RomMatch = {
+  path: string;
+  name: string;
+  title: string;
+  system: string;
+  region: string;
+  size: number;
+};
+
+type CandidateInput = {
+  id: string;
+  label: string;
+  role: string;
+  required: boolean;
+  optional: boolean;
+  selected_path: string;
+  matches: RomMatch[];
+};
+
+type PrepareOption = {
+  id: string;
+  label: string;
+  note: string;
+  default: boolean;
+  license: { name?: string; url?: string } | null;
+  gpu: string;
+  os: string[];
+  required: boolean;
+};
+
+type Candidate = {
+  id: string;
+  name: string;
+  game: string;
+  origin: string;
+  repo: string;
+  author: string;
+  tag: string;
+  version: string;
+  blurb: string;
+  supported: boolean;
+  unsupported_reason: string | null;
+  manifest_known: boolean;
+  easy_install: boolean;
+  input_id: string;
+  input_label: string;
+  input_hint: string;
+  selected_path: string;
+  matches: RomMatch[];
+  inputs?: CandidateInput[];
+  prepare_options?: PrepareOption[];
+};
+
+type LauncherInfo = {
+  found: boolean;
+  data_dir: string | null;
+  library_path: string | null;
+  source: string;
+  launcher_running: boolean;
+  format: number | null;
+  read_only: boolean;
+  read_only_reason: string | null;
+  error: string | null;
+  library_dir: string | null;
+  library_dirs: string[];
+  rom_dirs: string[];
+  roms_source: string;
+  roms_count: number;
+  offline: boolean;
+  catalog_source: string | null;
+  last_refresh: number | null;
+  refresh_error: string | null;
+  installed: boolean;
+  launcher_path: string | null;
+  launcher_kind: string;
+  onboarded: boolean;
+  ready: boolean;
+  setup_done: boolean | null;
+};
+
+type Snapshot = {
+  version: string;
+  launcher: LauncherInfo;
+  installed: Installed[];
+  candidates: Candidate[];
+  jobs: Job[];
+  settings: { data_dir?: string };
+  summary: {
+    installed: number;
+    updates: number;
+    candidates: number;
+    candidates_supported: number;
+    jobs_active: number;
+  };
+};
+
+const getSnapshot = callable<[], Snapshot>("get_snapshot");
+const refreshAll = callable<[boolean], Snapshot>("refresh");
+const rescanRoms = callable<[], Snapshot>("rescan_roms");
+const startUpdate = callable<[string, string | null], Job>("start_update");
+const startInstall = callable<
+  [
+    string,
+    string | null,
+    Record<string, string> | null,
+    Record<string, boolean> | null,
+    boolean,
+  ],
+  Job
+>("start_install");
+const cancelJob = callable<[string], Job | null>("cancel_job");
+const addInstalledToSteam = callable<[string], Job>("add_installed_to_steam");
+const deleteInstalled = callable<[string], Job>("delete_installed");
+const installRecompLauncher = callable<[], Job>("install_recomp_launcher");
+const openRecompLauncher = callable<[], { launched: boolean; path: string; kind: string }>(
+  "open_recomp_launcher",
+);
+const saveSettings = callable<[{ data_dir: string }], Snapshot>("save_settings");
+
+type Tab = "updates" | "install" | "settings";
+const TAB_ORDER: Tab[] = ["updates", "install", "settings"];
+const INSTALL_PAGE_SIZE = 8;
+const PLATFORM_LABELS: Record<string, string> = {
+  snes: "SNES",
+  nes: "NES",
+  n64: "N64",
+  gb: "Game Boy",
+  gbc: "Game Boy Color",
+  gba: "GBA",
+  nds: "DS",
+  "3ds": "3DS",
+  gc: "GameCube",
+  wii: "Wii",
+  wiiu: "Wii U",
+  switch: "Switch",
+  switch2: "Switch 2",
+  ps1: "PlayStation",
+  ps2: "PS2",
+  ps3: "PS3",
+  ps4: "PS4",
+  psp: "PSP",
+  xbox: "Xbox",
+  x360: "Xbox 360",
+  genesis: "Genesis",
+  dc: "Dreamcast",
+  saturn: "Saturn",
+  arcade: "Arcade",
+  pc: "PC",
+};
+
+function platformLabel(origin: string): string {
+  const key = (origin || "").toLowerCase();
+  return PLATFORM_LABELS[key] ?? (key ? key.toUpperCase() : "Other");
+}
+
+function truncate(text: string, max: number): string {
+  const clean = text.replace(/\s+/g, " ").trim();
+  return clean.length > max ? `${clean.slice(0, max).trimEnd()}…` : clean;
+}
+
+function candidateHaystack(candidate: Candidate): string {
+  const parts = [candidate.name, candidate.game, candidate.author, candidate.origin, candidate.blurb || ""];
+  for (const input of candidate.inputs ?? []) {
+    parts.push(input.label, input.id, baseName(input.selected_path || ""));
+    for (const match of input.matches ?? []) {
+      parts.push(match.name, match.title, baseName(match.path || ""));
+    }
+  }
+  parts.push(candidate.input_label || "", baseName(candidate.selected_path || ""));
+  return parts.join(" ").toLowerCase();
+}
+
+function errorText(err: unknown): string {
+  if (err instanceof Error) return err.message;
+  if (typeof err === "string") return err;
+  try {
+    return JSON.stringify(err);
+  } catch {
+    return String(err);
+  }
+}
+
+function baseName(path: string): string {
+  const parts = path.replace(/\\/g, "/").split("/");
+  return parts[parts.length - 1] || path;
+}
+
+function humanSize(bytes: number | null | undefined): string {
+  if (!bytes || bytes <= 0) return "";
+  let value = bytes;
+  const units = ["B", "KB", "MB", "GB"];
+  let i = 0;
+  while (value >= 1024 && i < units.length - 1) {
+    value /= 1024;
+    i += 1;
+  }
+  return i === 0 ? `${Math.round(value)} ${units[i]}` : `${value.toFixed(1)} ${units[i]}`;
+}
+
+function timeText(ts: number | null): string {
+  if (!ts) return "not yet";
+  try {
+    return new Date(ts * 1000).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+  } catch {
+    return "unknown";
+  }
+}
+
+function previewText(text: string, max = 240): string {
+  const plain = text
+    .replace(/```[\s\S]*?```/g, " ")
+    .replace(/!\[[^\]]*\]\([^)]*\)/g, " ")
+    .replace(/\[([^\]]+)\]\([^)]*\)/g, "$1")
+    .replace(/^#{1,6}\s*/gm, "")
+    .replace(/(\*\*|__|`)/g, "")
+    .replace(/^[ \t]*[-*+]\s+/gm, "• ")
+    .replace(/\r/g, "")
+    .replace(/[ \t]+/g, " ")
+    .replace(/\n{3,}/g, "\n\n")
+    .trim();
+  return plain.length > max ? `${plain.slice(0, max).trimEnd()}…` : plain;
+}
+
+const cardStyle = {
+  padding: "8px 12px",
+  borderBottom: "1px solid rgba(255,255,255,0.08)",
+};
+
+const muted = { fontSize: "12px", opacity: 0.75 };
+const errorStyle = { fontSize: "12px", color: "#ffb4ab", overflowWrap: "anywhere" as const };
+const warningStyle = { fontSize: "12px", color: "#ffd27f", overflowWrap: "anywhere" as const };
+const pillStyle = {
+  flexShrink: 0,
+  padding: "1px 5px",
+  borderRadius: 999,
+  background: "rgba(255,255,255,0.11)",
+  color: "#b9c8d5",
+  fontSize: 9,
+  fontWeight: 700,
+  letterSpacing: "0.03em",
+  textTransform: "uppercase" as const,
+};
+const smallButtonStyle = {
+  display: "inline-flex",
+  alignItems: "center",
+  justifyContent: "center",
+  gap: 6,
+  marginTop: 5,
+  padding: "5px 9px",
+  border: "1px solid rgba(255,255,255,0.14)",
+  borderRadius: 4,
+  background: "rgba(255,255,255,0.07)",
+  color: "#dce8f2",
+  fontSize: 11,
+  cursor: "pointer",
+};
+const inlineButtonStyle = { ...smallButtonStyle, marginTop: 0 };
+const destructiveButtonStyle = {
+  ...inlineButtonStyle,
+  border: "1px solid rgba(255,112,112,0.55)",
+  background: "rgba(178,42,42,0.35)",
+  color: "#ffd9d9",
+};
+const actionRowStyle = {
+  display: "flex",
+  alignItems: "center",
+  flexWrap: "wrap" as const,
+  gap: 6,
+  marginTop: 6,
+};
+const easyPillStyle = {
+  ...pillStyle,
+  background: "rgba(72,199,116,0.18)",
+  color: "#90e5b2",
+};
+const manualPillStyle = {
+  ...pillStyle,
+  background: "rgba(255,178,83,0.16)",
+  color: "#ffd08a",
+};
+const unsupportedPillStyle = {
+  ...pillStyle,
+  background: "rgba(255,107,107,0.16)",
+  color: "#ffb4ab",
+};
+const inSteamStyle = {
+  ...inlineButtonStyle,
+  cursor: "default",
+  border: "1px solid rgba(72,199,116,0.32)",
+  background: "rgba(40,120,76,0.22)",
+  color: "#9be6bb",
+};
+const keyboardFocusCss = `
+.recompdeck-focus-ring:focus,
+.recompdeck-focus-ring:focus-visible,
+.recompdeck-focus-ring.gpfocus,
+.recompdeck-focus-ring:has(.gpfocus) {
+  outline: none !important;
+  box-shadow: 0 0 0 2px #66c0f4, 0 0 0 4px rgba(102,192,244,0.20) !important;
+  filter: brightness(1.14);
+  position: relative;
+  z-index: 2;
+}
+.recompdeck-row-focus:focus,
+.recompdeck-row-focus:focus-visible,
+.recompdeck-row-focus.gpfocus,
+.recompdeck-row-focus:has(.gpfocus) {
+  background-color: rgba(102,192,244,0.14) !important;
+  background-image: linear-gradient(90deg, rgba(102,192,244,0.22), rgba(102,192,244,0.10)) !important;
+}
+.recompdeck-danger-focus:focus,
+.recompdeck-danger-focus:focus-visible,
+.recompdeck-danger-focus.gpfocus {
+  box-shadow: 0 0 0 2px #ff8b8b, 0 0 0 4px rgba(255,107,107,0.25) !important;
+  filter: brightness(1.16);
+  position: relative;
+  z-index: 2;
+}
+`;
+
+function confirmInstallSteam(name: string): Promise<boolean> {
+  return new Promise((resolve) => {
+    let settled = false;
+    const finish = (value: boolean) => {
+      if (!settled) {
+        settled = true;
+        resolve(value);
+      }
+    };
+    const modal = showModal(
+      <ConfirmModal
+        strTitle={`Install ${name}?`}
+        strDescription={
+          <div style={{ textAlign: "left" }}>
+            <p style={{ marginTop: 0 }}>
+              RecompDeck will download, verify and install <b>{name}</b>.
+            </p>
+            <p style={{ marginBottom: 0 }}>
+              It will then be added to Steam&apos;s <b>Non-Steam Games</b> tab.{" "}
+              <b>Steam will restart</b> to load the new shortcut.
+            </p>
+          </div>
+        }
+        strOKButtonText="Install & restart Steam"
+        strCancelButtonText="Cancel"
+        onOK={() => finish(true)}
+        onCancel={() => finish(false)}
+        onEscKeypress={() => finish(false)}
+      />,
+      undefined,
+      { bNeverPopOut: true },
+    );
+    modal.ClosedPromise.then(() => finish(false));
+  });
+}
+
+function confirmAddToSteam(name: string): Promise<boolean> {
+  return new Promise((resolve) => {
+    let settled = false;
+    const finish = (value: boolean) => {
+      if (!settled) {
+        settled = true;
+        resolve(value);
+      }
+    };
+    const modal = showModal(
+      <ConfirmModal
+        strTitle={`Add ${name} to Steam?`}
+        strDescription={
+          <div style={{ textAlign: "left" }}>
+            <p style={{ marginTop: 0, marginBottom: 0 }}>
+              RecompDeck will add <b>{name}</b> to Steam&apos;s <b>Non-Steam Games</b> tab.{" "}
+              <b>Steam will restart</b> to load the new shortcut.
+            </p>
+          </div>
+        }
+        strOKButtonText="Add & restart Steam"
+        strCancelButtonText="Cancel"
+        onOK={() => finish(true)}
+        onCancel={() => finish(false)}
+        onEscKeypress={() => finish(false)}
+      />,
+      undefined,
+      { bNeverPopOut: true },
+    );
+    modal.ClosedPromise.then(() => finish(false));
+  });
+}
+
+function confirmDelete(name: string, inSteam: boolean, local: boolean): Promise<boolean> {
+  return new Promise((resolve) => {
+    let settled = false;
+    const finish = (value: boolean) => {
+      if (!settled) {
+        settled = true;
+        resolve(value);
+      }
+    };
+    const modal = showModal(
+      <ConfirmModal
+        bDestructiveWarning
+        strTitle={`Delete ${name}?`}
+        strDescription={
+          <div style={{ textAlign: "left" }}>
+            <p style={{ marginTop: 0 }}>
+              {local
+                ? "This removes the local build from RecompLauncher's library. Its folder is kept."
+                : "This removes the recomp from RecompLauncher's library and deletes its installed files."}{" "}
+              Your ROMs and other games are not touched.
+            </p>
+            {inSteam && (
+              <p>
+                Its Steam shortcut will also be removed; Steam restarts if it is running.
+              </p>
+            )}
+            <p style={{ marginBottom: 0 }}>
+              <b>Are you sure?</b> This cannot be undone.
+            </p>
+          </div>
+        }
+        strOKButtonText="Delete"
+        strCancelButtonText="Cancel"
+        onOK={() => finish(true)}
+        onCancel={() => finish(false)}
+        onEscKeypress={() => finish(false)}
+      />,
+      undefined,
+      { bNeverPopOut: true },
+    );
+    modal.ClosedPromise.then(() => finish(false));
+  });
+}
+
+type SteamFocusableHandle = {
+  TakeFocus: (button?: GamepadButton) => boolean;
+};
+
+type SteamFocusableProps = ComponentProps<typeof Focusable> & {
+  navRef?: RefObject<SteamFocusableHandle | null>;
+  resetNavOnEntry?: boolean;
+};
+
+const SteamFocusable = Focusable as unknown as ComponentType<SteamFocusableProps>;
+
+type ControllerGlyphSet = {
+  leftSrc: string;
+  rightSrc: string;
+  leftLabel: string;
+  rightLabel: string;
+};
+
+type ControllerPrompt = ControllerGlyphSet & { connected: boolean };
+
+const CONTROLLER_GLYPHS: Record<string, ControllerGlyphSet> = {
+  xbox: {
+    leftSrc: "/steaminputglyphs/xbox_lb.svg",
+    rightSrc: "/steaminputglyphs/xbox_rb.svg",
+    leftLabel: "LB",
+    rightLabel: "RB",
+  },
+  ps4: {
+    leftSrc: "/steaminputglyphs/ps4_l1.svg",
+    rightSrc: "/steaminputglyphs/ps4_r1.svg",
+    leftLabel: "L1",
+    rightLabel: "R1",
+  },
+  ps5: {
+    leftSrc: "/steaminputglyphs/ps5_l1.svg",
+    rightSrc: "/steaminputglyphs/ps5_r1.svg",
+    leftLabel: "L1",
+    rightLabel: "R1",
+  },
+  switch: {
+    leftSrc: "/steaminputglyphs/switchpro_l.svg",
+    rightSrc: "/steaminputglyphs/switchpro_r.svg",
+    leftLabel: "L",
+    rightLabel: "R",
+  },
+  switchJoycon: {
+    leftSrc: "/steaminputglyphs/switchpro_sl.svg",
+    rightSrc: "/steaminputglyphs/switchpro_sr.svg",
+    leftLabel: "SL",
+    rightLabel: "SR",
+  },
+  steam: {
+    leftSrc: "/steaminputglyphs/sc_lb.svg",
+    rightSrc: "/steaminputglyphs/sc_rb.svg",
+    leftLabel: "LB",
+    rightLabel: "RB",
+  },
+  triton: {
+    leftSrc: "/steaminputglyphs/sc_l1.svg",
+    rightSrc: "/steaminputglyphs/sc_r1.svg",
+    leftLabel: "L1",
+    rightLabel: "R1",
+  },
+  deck: {
+    leftSrc: "/steaminputglyphs/sd_l1.svg",
+    rightSrc: "/steaminputglyphs/sd_r1.svg",
+    leftLabel: "L1",
+    rightLabel: "R1",
+  },
+};
+
+function controllerGlyphSet(controllerType: number): ControllerGlyphSet {
+  switch (controllerType) {
+    case 33:
+    case 34:
+    case 47:
+      return CONTROLLER_GLYPHS.ps4;
+    case 45:
+    case 48:
+      return CONTROLLER_GLYPHS.ps5;
+    case 38:
+    case 41:
+    case 44:
+    case 51:
+      return CONTROLLER_GLYPHS.switch;
+    case 39:
+    case 40:
+      return CONTROLLER_GLYPHS.switchJoycon;
+    case 2:
+    case 21:
+      return CONTROLLER_GLYPHS.steam;
+    case 10:
+      return CONTROLLER_GLYPHS.triton;
+    case 4:
+    case 49:
+    case 100:
+    case 101:
+    case 102:
+    case 120:
+    case 130:
+      return CONTROLLER_GLYPHS.deck;
+    default:
+      return CONTROLLER_GLYPHS.xbox;
+  }
+}
+
+type ControllerStoreSnapshot = {
+  GetControllers?: () => Array<{ eControllerType?: number; nControllerIndex?: number }>;
+};
+
+type SteamUIStoreSnapshot = {
+  ActiveControllerIndex?: number;
+  MostRecentlyActiveController?: { eControllerType?: number; nControllerIndex?: number } | null;
+};
+
+function readControllerPrompt(): { connected: boolean; controllerType: number } {
+  const steamUI = (window as unknown as { SteamUIStore?: SteamUIStoreSnapshot }).SteamUIStore;
+  const store = (window as unknown as { ControllerStore?: ControllerStoreSnapshot }).ControllerStore;
+  let controllers: Array<{ eControllerType?: number; nControllerIndex?: number }> = [];
+  try {
+    controllers = store?.GetControllers?.() ?? [];
+  } catch {
+    controllers = [];
+  }
+  const recent = steamUI?.MostRecentlyActiveController;
+  const activeIndex = steamUI?.ActiveControllerIndex ?? recent?.nControllerIndex ?? -1;
+  const active =
+    (activeIndex >= 0
+      ? controllers.find((controller) => controller.nControllerIndex === activeIndex)
+      : undefined) ??
+    controllers.find(
+      (controller) =>
+        recent?.eControllerType !== undefined &&
+        controller.eControllerType === recent.eControllerType,
+    ) ??
+    controllers.find((controller) => (controller.eControllerType ?? 0) > 0) ??
+    controllers[0];
+  const controllerType = active?.eControllerType ?? recent?.eControllerType ?? 0;
+  return { connected: controllers.length > 0 || controllerType > 0, controllerType };
+}
+
+function useControllerPrompt(): ControllerPrompt {
+  const [state, setState] = useState(() => readControllerPrompt());
+  useEffect(() => {
+    const update = () => {
+      const next = readControllerPrompt();
+      setState((current) =>
+        current.connected === next.connected && current.controllerType === next.controllerType
+          ? current
+          : next,
+      );
+    };
+    update();
+    const timer = window.setInterval(update, 1000);
+    window.addEventListener("focus", update);
+    return () => {
+      window.clearInterval(timer);
+      window.removeEventListener("focus", update);
+    };
+  }, []);
+  return { connected: state.connected, ...controllerGlyphSet(state.controllerType) };
+}
+
+function ControllerButtonGlyph({
+  src,
+  label,
+}: {
+  src: string;
+  label: string;
+}) {
+  const [failed, setFailed] = useState(false);
+  if (failed) {
+    return (
+      <span
+        role="img"
+        aria-label={label}
+        style={{
+          display: "inline-flex",
+          alignItems: "center",
+          justifyContent: "center",
+          minWidth: 20,
+          height: 16,
+          padding: "0 4px",
+          boxSizing: "border-box",
+          borderRadius: 4,
+          background: "rgba(255,255,255,0.14)",
+          color: "#e4edf4",
+          fontSize: 9,
+          fontWeight: 700,
+          lineHeight: 1,
+        }}
+      >
+        {label}
+      </span>
+    );
+  }
+  return (
+    <img
+      src={src}
+      alt={label}
+      draggable={false}
+      onError={() => setFailed(true)}
+      style={{ display: "block", width: 16, height: 16, flexShrink: 0 }}
+    />
+  );
+}
+
+function PluginTabs({
+  active,
+  onChange,
+  updateCount,
+  installCount,
+  tabNavRefs,
+}: {
+  active: Tab;
+  onChange: (tab: Tab) => void;
+  updateCount: number;
+  installCount: number;
+  tabNavRefs: Record<Tab, RefObject<SteamFocusableHandle | null>>;
+}) {
+  const controllerPrompt = useControllerPrompt();
+  const items: { id: Tab; label: string; badge?: number }[] = [
+    { id: "updates", label: "Updates", badge: updateCount },
+    { id: "install", label: "Install", badge: installCount },
+    { id: "settings", label: "Settings" },
+  ];
+  const showBumpers = controllerPrompt.connected;
+  return (
+    <PanelSectionRow>
+      <Focusable
+        className="recompdeck-tabs"
+        role="tablist"
+        aria-label="RecompDeck sections"
+        flow-children="right"
+        style={{
+          display: "grid",
+          gridTemplateColumns: showBumpers
+            ? "18px repeat(3, minmax(0, 1fr)) 18px"
+            : "repeat(3, minmax(0, 1fr))",
+          alignItems: "stretch",
+          gap: 3,
+          padding: 3,
+          borderRadius: 10,
+          border: "1px solid rgba(255,255,255,0.08)",
+          background: "rgba(0,0,0,0.22)",
+          boxSizing: "border-box",
+          width: "100%",
+        }}
+      >
+        {showBumpers && (
+          <span
+            className="recompdeck-bumper-hint"
+            title="Previous tab"
+            style={{
+              display: "inline-flex",
+              alignItems: "center",
+              justifyContent: "center",
+              alignSelf: "center",
+              width: 18,
+              height: 36,
+            }}
+          >
+            <ControllerButtonGlyph
+              key={controllerPrompt.leftSrc}
+              src={controllerPrompt.leftSrc}
+              label={controllerPrompt.leftLabel}
+            />
+          </span>
+        )}
+        {items.map((item) => {
+          const isActive = active === item.id;
+          return (
+            <SteamFocusable
+              key={item.id}
+              data-tab={item.id}
+              role="tab"
+              aria-selected={isActive}
+              aria-label={item.label}
+              flow-children="right"
+              navRef={tabNavRefs[item.id]}
+              onClick={() => onChange(item.id)}
+              onActivate={() => onChange(item.id)}
+              className="recompdeck-focus-ring"
+              style={{
+                display: "flex",
+                alignItems: "center",
+                justifyContent: "center",
+                gap: 3,
+                minWidth: 0,
+                height: 36,
+                padding: "0 3px",
+                borderRadius: 6,
+                border: isActive
+                  ? "1px solid rgba(102,192,244,0.72)"
+                  : "1px solid transparent",
+                background: isActive
+                  ? "linear-gradient(180deg, rgba(38,111,158,0.78), rgba(25,73,107,0.86))"
+                  : "transparent",
+                color: isActive ? "#ffffff" : "#a7b7c5",
+                fontSize: 11,
+                fontWeight: 600,
+                cursor: "pointer",
+                boxSizing: "border-box",
+              }}
+            >
+              <span
+                style={{
+                  overflow: "hidden",
+                  textOverflow: "ellipsis",
+                  whiteSpace: "nowrap",
+                }}
+              >
+                {item.label}
+              </span>
+              {item.badge !== undefined && item.badge > 0 && (
+                <span
+                  style={{
+                    minWidth: 15,
+                    height: 15,
+                    padding: "0 3px",
+                    boxSizing: "border-box",
+                    borderRadius: 999,
+                    background: isActive ? "rgba(255,255,255,0.24)" : "rgba(255,255,255,0.12)",
+                    color: isActive ? "#ffffff" : "#c7d4df",
+                    fontSize: 8,
+                    lineHeight: "15px",
+                    textAlign: "center",
+                    flexShrink: 0,
+                  }}
+                >
+                  {item.badge}
+                </span>
+              )}
+            </SteamFocusable>
+          );
+        })}
+        {showBumpers && (
+          <span
+            className="recompdeck-bumper-hint"
+            title="Next tab"
+            style={{
+              display: "inline-flex",
+              alignItems: "center",
+              justifyContent: "center",
+              alignSelf: "center",
+              width: 18,
+              height: 36,
+            }}
+          >
+            <ControllerButtonGlyph
+              key={controllerPrompt.rightSrc}
+              src={controllerPrompt.rightSrc}
+              label={controllerPrompt.rightLabel}
+            />
+          </span>
+        )}
+      </Focusable>
+    </PanelSectionRow>
+  );
+}
+
+function JobView({
+  job,
+  onCancel,
+}: {
+  job: Job;
+  onCancel: (id: string) => void;
+}) {
+  const active = job.state === "queued" || job.state === "running";
+  const steamError =
+    job.result && typeof job.result.steam_error === "string" ? job.result.steam_error : null;
+  return (
+    <div style={cardStyle}>
+      <div>
+        <b>
+          {job.kind === "update"
+            ? "Update"
+            : job.kind === "steam"
+              ? "Add to Steam"
+              : job.kind === "delete"
+                ? "Delete"
+                : job.kind === "launcher"
+                  ? "RecompLauncher"
+                  : "Install"}
+          : {job.name}
+        </b>
+      </div>
+      <div style={muted}>
+        {job.state === "queued"
+          ? "Queued"
+          : job.state === "running"
+            ? `${job.phase || "running"} · ${Math.round(job.progress * 100)}%`
+            : job.state === "done"
+              ? "Done"
+              : job.state === "cancelled"
+                ? "Cancelled"
+                : "Error"}
+        {job.message ? ` — ${job.message}` : ""}
+      </div>
+      {active && (
+        <div style={{ margin: "6px 0" }}>
+          <ProgressBar nProgress={job.progress} focusable={false} />
+        </div>
+      )}
+      {job.error && <div style={errorStyle}>{job.error}</div>}
+      {steamError && (
+        <div style={warningStyle}>
+          {job.kind === "delete" ? "Steam cleanup failed: " : "Steam shortcut was not added: "}
+          {steamError}
+        </div>
+      )}
+      {active && (
+        <ButtonItem layout="below" onClick={() => onCancel(job.id)} disabled={job.cancel_requested}>
+          {job.cancel_requested ? "Cancelling..." : "Cancel"}
+        </ButtonItem>
+      )}
+    </div>
+  );
+}
+
+function Content() {
+  const [snapshot, setSnapshot] = useState<Snapshot | null>(null);
+  const [tab, setTab] = useState<Tab>("updates");
+  const [loading, setLoading] = useState(true);
+  const [busy, setBusy] = useState(false);
+  const [actionError, setActionError] = useState<string | null>(null);
+  const [settingsText, setSettingsText] = useState("");
+  const [settingsTouched, setSettingsTouched] = useState(false);
+  const [showAllRecomps, setShowAllRecomps] = useState(false);
+  const [searchQuery, setSearchQuery] = useState("");
+  const [installLimit, setInstallLimit] = useState(INSTALL_PAGE_SIZE);
+  const [expandedId, setExpandedId] = useState<string | null>(null);
+  const [expandedNotesId, setExpandedNotesId] = useState<string | null>(null);
+  const [selectedMatches, setSelectedMatches] = useState<Record<string, string>>({});
+  const [prepareChoices, setPrepareChoices] = useState<Record<string, boolean>>({});
+  const activeRef = useRef(0);
+  const pollingRef = useRef(false);
+  const tabNavRefs = useRef<Record<Tab, RefObject<SteamFocusableHandle | null>>>({
+    updates: createRef<SteamFocusableHandle>(),
+    install: createRef<SteamFocusableHandle>(),
+    settings: createRef<SteamFocusableHandle>(),
+  });
+  const pendingTabFocus = useRef<GamepadButton | null>(null);
+
+  const installSnapshot = (next: Snapshot) => {
+    setSnapshot(next);
+    if (!settingsTouched) {
+      setSettingsText(next.settings.data_dir ?? "");
+    }
+    const active = next.jobs.filter((j) => j.state === "queued" || j.state === "running").length;
+    if (activeRef.current > 0 && active === 0) {
+      void doRefresh(false, true);
+    }
+    activeRef.current = active;
+  };
+
+  useEffect(() => {
+    let cancelled = false;
+    const load = async () => {
+      try {
+        const first = await getSnapshot();
+        if (!cancelled) {
+          setLoading(false);
+          installSnapshot(first);
+          void doRefresh(false, true);
+        }
+      } catch (err) {
+        if (!cancelled) {
+          setLoading(false);
+          setActionError(errorText(err));
+        }
+      }
+    };
+    void load();
+    const timer = window.setInterval(async () => {
+      if (pollingRef.current || cancelled) return;
+      pollingRef.current = true;
+      try {
+        const next = await getSnapshot();
+        if (!cancelled) installSnapshot(next);
+      } catch {
+        /* next poll tries again */
+      } finally {
+        pollingRef.current = false;
+      }
+    }, 1500);
+    return () => {
+      cancelled = true;
+      window.clearInterval(timer);
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  useEffect(() => {
+    const button = pendingTabFocus.current;
+    if (button === null) return;
+    pendingTabFocus.current = null;
+    tabNavRefs.current[tab].current?.TakeFocus(button);
+  }, [tab]);
+
+  const stepTab = (direction: number, button: GamepadButton) => {
+    pendingTabFocus.current = button;
+    setTab((current) => {
+      const index = TAB_ORDER.indexOf(current);
+      return TAB_ORDER[(index + direction + TAB_ORDER.length) % TAB_ORDER.length];
+    });
+  };
+
+  const onGamepadButtonDown = (event: GamepadEvent) => {
+    const button = event.detail.button;
+    if (button !== GamepadButton.BUMPER_LEFT && button !== GamepadButton.BUMPER_RIGHT) return;
+    event.preventDefault();
+    event.stopPropagation();
+    if (event.detail.is_repeat) return;
+    stepTab(button === GamepadButton.BUMPER_LEFT ? -1 : 1, button);
+  };
+
+  async function doRefresh(force: boolean, silent = false) {
+    if (!silent) {
+      setBusy(true);
+      setActionError(null);
+    }
+    try {
+      const next = await refreshAll(force);
+      installSnapshot(next);
+      if (!silent) setActionError(next.launcher.refresh_error ?? null);
+    } catch (err) {
+      if (!silent) setActionError(errorText(err));
+    } finally {
+      if (!silent) setBusy(false);
+    }
+  }
+
+  async function withAction(fn: () => Promise<unknown>) {
+    setBusy(true);
+    setActionError(null);
+    try {
+      await fn();
+      const next = await getSnapshot();
+      installSnapshot(next);
+    } catch (err) {
+      setActionError(errorText(err));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  const launcher = snapshot?.launcher;
+  const launcherBlocked = Boolean(launcher?.launcher_running || launcher?.read_only);
+  const jobs = snapshot?.jobs ?? [];
+  const activeJobs = jobs.filter((j) => j.state === "queued" || j.state === "running");
+  const recentJobs = jobs
+    .filter(
+      (j) =>
+        !activeJobs.includes(j) &&
+        (j.state === "error" ||
+          j.state === "cancelled" ||
+          (j.state === "done" && j.result && typeof j.result.steam_error === "string")),
+    )
+    .slice(0, 2);
+  const installed = snapshot?.installed ?? [];
+  const updates = installed.filter((i) => i.update_available);
+  const candidates = snapshot?.candidates ?? [];
+  const supportedCandidates = candidates.filter((c) => c.supported);
+  const easyCandidates = candidates.filter((c) => c.supported && c.easy_install);
+  const otherCandidates = candidates.filter((c) => !(c.supported && c.easy_install));
+  const visibleCandidates = showAllRecomps ? candidates : easyCandidates;
+  const launcherReady = Boolean(launcher?.installed && launcher?.onboarded);
+  const installCount = showAllRecomps ? supportedCandidates.length : easyCandidates.length;
+  const normalizedQuery = searchQuery.trim().toLowerCase();
+  const queryTokens = normalizedQuery ? normalizedQuery.split(/\s+/).filter(Boolean) : [];
+  const filteredCandidates = queryTokens.length
+    ? visibleCandidates.filter((candidate) => {
+        const haystack = candidateHaystack(candidate);
+        return queryTokens.every((token) => haystack.includes(token));
+      })
+    : visibleCandidates;
+  const limitedCandidates = filteredCandidates.slice(0, installLimit);
+
+  if (loading && !snapshot) {
+    return (
+      <PanelSection title="RecompDeck">
+        <PanelSectionRow>
+          <div style={muted}>Loading RecompLauncher data...</div>
+        </PanelSectionRow>
+      </PanelSection>
+    );
+  }
+
+  const statusBanner = (
+    <PanelSection title="RecompDeck">
+      {launcher?.found && launcher.launcher_running && (
+        <PanelSectionRow>
+          <div style={warningStyle}>
+            RecompLauncher is running. Close it before updating or installing recomps.
+          </div>
+        </PanelSectionRow>
+      )}
+      {launcher?.read_only && (
+        <PanelSectionRow>
+          <div style={warningStyle}>{launcher.read_only_reason || "Read-only mode."}</div>
+        </PanelSectionRow>
+      )}
+      {launcher?.found && launcher.offline && (
+        <PanelSectionRow>
+          <div style={warningStyle}>Offline: using the last cached catalog and release information.</div>
+        </PanelSectionRow>
+      )}
+      {launcher?.refresh_error && (
+        <PanelSectionRow>
+          <div style={errorStyle}>Refresh failed: {launcher.refresh_error}</div>
+        </PanelSectionRow>
+      )}
+      {actionError && (
+        <PanelSectionRow>
+          <div role="alert" style={errorStyle}>{actionError}</div>
+        </PanelSectionRow>
+      )}
+      {launcherReady && (
+        <PluginTabs
+          active={tab}
+          onChange={setTab}
+          updateCount={updates.length}
+          installCount={installCount}
+          tabNavRefs={tabNavRefs.current}
+        />
+      )}
+      {launcherReady && launcher?.found && (
+        <PanelSectionRow>
+          <div style={muted}>
+            {launcher.format !== null ? `library.json format ${launcher.format} · ` : ""}
+            {launcher.roms_count} ROM{launcher.roms_count === 1 ? "" : "s"} found · last checked:{" "}
+            {timeText(launcher.last_refresh)}
+          </div>
+        </PanelSectionRow>
+      )}
+    </PanelSection>
+  );
+
+  const launcherSetupPanel = !launcherReady && (
+    <Focusable flow-children="down">
+      <PanelSection title="RecompLauncher setup">
+        <PanelSectionRow>
+          <div style={{ fontSize: 13, color: "#f0f6fa", fontWeight: 600 }}>
+            {!launcher?.installed ? "RecompLauncher is not installed" : "Finish RecompLauncher setup"}
+          </div>
+          <div style={{ ...muted, marginTop: 4 }}>
+            {!launcher?.installed
+              ? "RecompDeck needs RecompLauncher to install recomps and launch games."
+              : "RecompLauncher is installed, but its one-time welcome setup is not finished yet."}
+          </div>
+        </PanelSectionRow>
+        {!launcher?.installed ? (
+          <PanelSectionRow>
+            <ButtonItem
+              layout="below"
+              disabled={busy || activeJobs.length > 0}
+              onClick={() => void withAction(() => installRecompLauncher())}
+            >
+              <span style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
+                <FaDownload size={12} aria-hidden="true" />
+                {activeJobs.some((j) => j.kind === "launcher")
+                  ? "Downloading RecompLauncher..."
+                  : "Install RecompLauncher"}
+              </span>
+            </ButtonItem>
+          </PanelSectionRow>
+        ) : (
+          <>
+            <PanelSectionRow>
+              <ButtonItem
+                layout="below"
+                disabled={busy || activeJobs.length > 0}
+                onClick={() => void withAction(() => openRecompLauncher())}
+              >
+                Open RecompLauncher
+              </ButtonItem>
+            </PanelSectionRow>
+            <PanelSectionRow>
+              <ButtonItem layout="below" disabled={busy} onClick={() => void withAction(() => getSnapshot())}>
+                Check again
+              </ButtonItem>
+            </PanelSectionRow>
+          </>
+        )}
+        <PanelSectionRow>
+          <div style={muted}>
+            {!launcher?.installed
+              ? "Downloads the official Linux AppImage to ~/Applications and verifies its SHA-256. No root needed. After installing, open it once to finish its welcome setup."
+              : "Open RecompLauncher and complete its welcome screens once (language, ROM folders and library folder). RecompDeck continues automatically when setup is done."}
+          </div>
+        </PanelSectionRow>
+        {launcher?.installed && launcher.launcher_path && (
+          <PanelSectionRow>
+            <div style={{ ...muted, overflowWrap: "anywhere" }}>
+              Installed: {baseName(launcher.launcher_path)}
+            </div>
+          </PanelSectionRow>
+        )}
+      </PanelSection>
+    </Focusable>
+  );
+
+  const jobsPanel = (activeJobs.length > 0 || recentJobs.length > 0) && (
+    <Focusable flow-children="down">
+      <PanelSection title="Activity">
+        {activeJobs.map((job) => (
+          <JobView
+            key={job.id}
+            job={job}
+            onCancel={(id) => void withAction(() => cancelJob(id))}
+          />
+        ))}
+        {activeJobs.length === 0 &&
+          recentJobs.map((job) => (
+            <JobView key={job.id} job={job} onCancel={(id) => void withAction(() => cancelJob(id))} />
+          ))}
+      </PanelSection>
+    </Focusable>
+  );
+
+  const updatesTab = (
+    <Focusable flow-children="down">
+      <PanelSection title="Updates">
+        <PanelSectionRow>
+          <ButtonItem layout="below" disabled={busy || !launcher?.found} onClick={() => void doRefresh(true)}>
+            {busy ? "Checking for updates..." : "Check for updates"}
+          </ButtonItem>
+        </PanelSectionRow>
+        {updates.length === 0 && (
+          <PanelSectionRow>
+            <div style={muted}>
+              {launcher?.last_refresh ? "All installed recomps are up to date." : "Not checked yet."}
+            </div>
+          </PanelSectionRow>
+        )}
+        {updates.map((item) => {
+          const disabled = busy || !item.can_update || launcherBlocked || activeJobs.length > 0;
+          const notesOpen = expandedNotesId === item.id;
+          return (
+            <Focusable key={item.id} flow-children="down" style={cardStyle}>
+              <div>
+                <b>{item.name}</b>
+              </div>
+              <div style={muted}>
+                {item.tag} → {item.target_tag}
+                {item.update_size ? ` · ${humanSize(item.update_size)}` : ""}
+                {item.update_offline ? " · offline" : ""}
+              </div>
+              {item.update_notes && (
+                <div style={{ marginTop: 5 }}>
+                  <Focusable
+                    role="button"
+                    aria-expanded={notesOpen}
+                    aria-label={`${notesOpen ? "Hide" : "Show"} release notes for ${item.name}`}
+                    className="recompdeck-focus-ring"
+                    onClick={() => setExpandedNotesId(notesOpen ? null : item.id)}
+                    onActivate={() => setExpandedNotesId(notesOpen ? null : item.id)}
+                    style={{
+                      ...inlineButtonStyle,
+                      padding: "3px 7px",
+                      fontSize: 10,
+                      color: "#b8c7d4",
+                    }}
+                  >
+                    <FaChevronDown
+                      size={9}
+                      aria-hidden="true"
+                      style={{
+                        transform: notesOpen ? "rotate(180deg)" : undefined,
+                        transition: "transform 120ms ease",
+                      }}
+                    />
+                    {notesOpen ? "Hide release notes" : "Release notes"}
+                  </Focusable>
+                  {notesOpen && (
+                    <div
+                      style={{
+                        ...muted,
+                        marginTop: 5,
+                        whiteSpace: "pre-wrap",
+                        overflowWrap: "anywhere",
+                      }}
+                    >
+                      {previewText(item.update_notes, 600)}
+                    </div>
+                  )}
+                </div>
+              )}
+              <ButtonItem
+                layout="below"
+                disabled={disabled}
+                onClick={() => void withAction(() => startUpdate(item.id, item.target_tag))}
+              >
+                {activeJobs.some((j) => j.target_id === item.id)
+                  ? "Working..."
+                  : `Update to ${item.target_tag}`}
+              </ButtonItem>
+            </Focusable>
+          );
+        })}
+      </PanelSection>
+      <PanelSection title="Installed">
+        {installed.length === 0 && (
+          <PanelSectionRow>
+            <div style={muted}>No recomps found in library.json.</div>
+          </PanelSectionRow>
+        )}
+        {installed.map((item) => {
+          let note = "";
+          if (item.local) note = "local build";
+          else if (item.proton) note = "Windows/Proton (updates not supported)";
+          else if (item.pinned) note = "pinned";
+          else if (item.update_status === "update") note = `update ${item.target_tag} available`;
+          else if (item.update_status === "up-to-date") note = "up-to-date";
+          else if (item.update_status === "error") note = item.update_error || "check failed";
+          else if (item.update_status === "unknown") note = "not checked yet";
+          else note = item.update_status;
+          const addingSteam = activeJobs.some((j) => j.kind === "steam" && j.target_id === item.id);
+          const deleting = activeJobs.some((j) => j.kind === "delete" && j.target_id === item.id);
+          const actionsDisabled = busy || launcherBlocked || activeJobs.length > 0;
+          const requestAddToSteam = () => {
+            if (actionsDisabled) return;
+            void confirmAddToSteam(item.name).then((ok) => {
+              if (ok) void withAction(() => addInstalledToSteam(item.id));
+            });
+          };
+          const requestDelete = () => {
+            if (actionsDisabled) return;
+            void confirmDelete(item.name, item.in_steam, item.local).then((ok) => {
+              if (ok) void withAction(() => deleteInstalled(item.id));
+            });
+          };
+          return (
+            <Focusable key={item.id} flow-children="down" style={cardStyle}>
+              <div>
+                <b>{item.name}</b> <span style={muted}>{item.tag}</span>
+              </div>
+              <div style={muted}>{note}</div>
+              {item.update_error && item.update_status === "error" && (
+                <div style={errorStyle}>{item.update_error}</div>
+              )}
+              {item.build_cut && (
+                <div style={warningStyle}>The last setup did not finish; RecompLauncher will rebuild on launch.</div>
+              )}
+              <SteamFocusable
+                flow-children="right"
+                navEntryPreferPosition={NavEntryPositionPreferences.FIRST}
+                resetNavOnEntry
+                style={actionRowStyle}
+              >
+                {item.in_steam ? (
+                  <span style={inSteamStyle}>
+                    <FaCheck size={10} aria-hidden="true" /> In Steam
+                  </span>
+                ) : (
+                  <Focusable
+                    role="button"
+                    aria-label={`Add ${item.name} to Steam`}
+                    className="recompdeck-focus-ring"
+                    onClick={requestAddToSteam}
+                    onActivate={requestAddToSteam}
+                    style={{
+                      ...inlineButtonStyle,
+                      opacity: actionsDisabled ? 0.45 : 1,
+                    }}
+                  >
+                    {addingSteam ? "Adding to Steam..." : "Add to Steam"}
+                  </Focusable>
+                )}
+                <Focusable
+                  role="button"
+                  aria-label={`Delete ${item.name}`}
+                  className="recompdeck-focus-ring recompdeck-danger-focus"
+                  onClick={requestDelete}
+                  onActivate={requestDelete}
+                  style={{
+                    ...destructiveButtonStyle,
+                    opacity: actionsDisabled ? 0.45 : 1,
+                  }}
+                >
+                  <FaTrashAlt size={10} aria-hidden="true" />
+                  {deleting ? "Deleting..." : "Delete"}
+                </Focusable>
+              </SteamFocusable>
+            </Focusable>
+          );
+        })}
+      </PanelSection>
+    </Focusable>
+  );
+
+  const installTab = (
+    <Focusable flow-children="down">
+      <PanelSection title="New recomps">
+        <PanelSectionRow>
+          <Focusable flow-children="right" style={{ display: "flex", alignItems: "center", gap: 6 }}>
+            <div style={{ flex: 1, minWidth: 0 }}>
+              <TextField
+                {...({ "aria-label": "Search recomps" } as any)}
+                placeholder="Search recomps"
+                value={searchQuery}
+                onChange={(e) => {
+                  setSearchQuery(e.currentTarget.value);
+                  setInstallLimit(INSTALL_PAGE_SIZE);
+                }}
+              />
+            </div>
+            <Focusable
+              role="button"
+              aria-label="Refresh list"
+              className="recompdeck-focus-ring"
+              onClick={() => void doRefresh(false)}
+              onActivate={() => void doRefresh(false)}
+              style={{ ...inlineButtonStyle, flexShrink: 0, height: 36 }}
+            >
+              <FaSyncAlt size={11} aria-hidden="true" /> Refresh
+            </Focusable>
+          </Focusable>
+        </PanelSectionRow>
+        {candidates.length === 0 && (
+          <PanelSectionRow>
+            <div style={muted}>
+              {launcher?.found
+                ? "No new recomps found for the ROMs RecompLauncher discovered on this machine."
+                : "No RecompLauncher data folder found."}
+            </div>
+          </PanelSectionRow>
+        )}
+        {candidates.length > 0 && (
+          <PanelSectionRow>
+            <div style={muted}>
+              {showAllRecomps
+                ? `${supportedCandidates.length} installable recomp${supportedCandidates.length === 1 ? "" : "s"}`
+                : `${easyCandidates.length} Easy Setup recomp${easyCandidates.length === 1 ? "" : "s"}`}
+              {queryTokens.length ? ` · ${filteredCandidates.length} matching` : ""}
+              {" · "}select to expand
+            </div>
+          </PanelSectionRow>
+        )}
+        {otherCandidates.length > 0 && (
+          <PanelSectionRow>
+            <ToggleField
+              label={`Show all recomps (${otherCandidates.length})`}
+              description="Include recomps without Easy Setup or with unsupported profile features."
+              checked={showAllRecomps}
+              onChange={(value) => {
+                setShowAllRecomps(value);
+                setInstallLimit(INSTALL_PAGE_SIZE);
+              }}
+            />
+          </PanelSectionRow>
+        )}
+        {!showAllRecomps && easyCandidates.length === 0 && otherCandidates.length > 0 && (
+          <PanelSectionRow>
+            <div style={muted}>
+              No Easy Setup recomps match your ROMs. Turn on Show all recomps to see {otherCandidates.length} more.
+            </div>
+          </PanelSectionRow>
+        )}
+        {visibleCandidates.length > 0 && filteredCandidates.length === 0 && queryTokens.length > 0 && (
+          <PanelSectionRow>
+            <div style={muted}>No recomps match “{searchQuery.trim()}”.</div>
+          </PanelSectionRow>
+        )}
+        {limitedCandidates.map((candidate) => {
+          const candidateInputs: CandidateInput[] =
+            candidate.inputs && candidate.inputs.length > 0
+              ? candidate.inputs
+              : [
+                  {
+                    id: candidate.input_id || "game",
+                    label: candidate.input_label,
+                    role: "game",
+                    required: true,
+                    optional: false,
+                    selected_path: candidate.selected_path,
+                    matches: candidate.matches,
+                  },
+                ];
+          const chosenFor = (input: CandidateInput) =>
+            selectedMatches[`${candidate.id}:${input.id}`] ?? input.selected_path;
+          const paths: Record<string, string> = {};
+          let missingRequired = false;
+          for (const input of candidateInputs) {
+            const path = chosenFor(input);
+            if (path) paths[input.id] = path;
+            else if (input.required) missingRequired = true;
+          }
+          const prepareOptions = candidate.prepare_options ?? [];
+          const prepareValue = (option: PrepareOption) =>
+            prepareChoices[`${candidate.id}:${option.id}`] ?? option.default;
+          const prepareOpts: Record<string, boolean> = {};
+          for (const option of prepareOptions) {
+            prepareOpts[option.id] = prepareValue(option);
+          }
+          const mainInput = candidateInputs[0];
+          const mainPath = mainInput ? chosenFor(mainInput) : candidate.selected_path;
+          const disabled =
+            busy ||
+            !candidate.supported ||
+            missingRequired ||
+            launcherBlocked ||
+            activeJobs.length > 0;
+          const expanded = expandedId === candidate.id;
+          const installing = activeJobs.some((j) => j.target_id === candidate.id);
+          const switchMatch = (input: CandidateInput) => {
+            if (input.matches.length < 2) return;
+            const current = chosenFor(input);
+            const idx = Math.max(0, input.matches.findIndex((m) => m.path === current));
+            const next = input.matches[(idx + 1) % input.matches.length];
+            setSelectedMatches((prev) => ({ ...prev, [`${candidate.id}:${input.id}`]: next.path }));
+          };
+          const installCandidate = async () => {
+            const confirmed = await confirmInstallSteam(candidate.name);
+            if (!confirmed) return;
+            await withAction(() =>
+              startInstall(
+                candidate.id,
+                mainPath || null,
+                Object.keys(paths).length ? paths : null,
+                prepareOptions.length ? prepareOpts : null,
+                true,
+              ),
+            );
+          };
+          const optionSummary = prepareOptions.length
+            ? ` · ${prepareOptions.length} option${prepareOptions.length === 1 ? "" : "s"}`
+            : "";
+          const inputSummary =
+            candidateInputs.length > 1 ? ` · ${candidateInputs.length} inputs` : "";
+          return (
+            <Focusable
+              key={candidate.id}
+              flow-children="down"
+              style={{ borderBottom: "1px solid rgba(255,255,255,0.08)" }}
+            >
+              <Focusable
+                role="button"
+                aria-expanded={expanded}
+                aria-label={`${candidate.name}${expanded ? ", collapse" : ", expand"}`}
+                className="recompdeck-focus-ring recompdeck-row-focus"
+                onClick={() => setExpandedId(expanded ? null : candidate.id)}
+                onActivate={() => setExpandedId(expanded ? null : candidate.id)}
+                style={{
+                  display: "flex",
+                  alignItems: "center",
+                  gap: 8,
+                  padding: "8px 4px",
+                  minHeight: 44,
+                  borderRadius: 6,
+                  cursor: "pointer",
+                }}
+              >
+                <div style={{ flex: 1, minWidth: 0 }}>
+                  <div style={{ display: "flex", alignItems: "center", gap: 5, minWidth: 0, flexWrap: "wrap" }}>
+                    <span
+                      style={{
+                        color: "#f0f6fa",
+                        fontSize: 13,
+                        fontWeight: 600,
+                        overflow: "hidden",
+                        textOverflow: "ellipsis",
+                        whiteSpace: "nowrap",
+                      }}
+                    >
+                      {candidate.name}
+                    </span>
+                    <span style={pillStyle}>{platformLabel(candidate.origin)}</span>
+                    {candidate.supported && candidate.easy_install && showAllRecomps && (
+                      <span style={easyPillStyle}>Easy</span>
+                    )}
+                    {candidate.supported && !candidate.easy_install && (
+                      <span style={manualPillStyle}>Manual</span>
+                    )}
+                    {!candidate.supported && <span style={unsupportedPillStyle}>Unsupported</span>}
+                  </div>
+                  <div
+                    style={{
+                      color: "#9fb0be",
+                      fontSize: 11,
+                      marginTop: 2,
+                      overflow: "hidden",
+                      textOverflow: "ellipsis",
+                      whiteSpace: "nowrap",
+                    }}
+                  >
+                    {mainPath ? baseName(mainPath) : "No ROM selected"}
+                    {candidate.author ? ` · ${candidate.author}` : ""}
+                    {optionSummary}
+                    {inputSummary}
+                  </div>
+                </div>
+                <span style={{ color: "#8fa4b5", flexShrink: 0 }} aria-hidden="true">
+                  {expanded ? <FaChevronUp size={11} /> : <FaChevronDown size={11} />}
+                </span>
+              </Focusable>
+              {expanded && (
+                <div style={{ padding: "0 2px 10px" }}>
+                  {candidate.blurb && (
+                    <div style={{ ...muted, marginBottom: 5 }}>{truncate(candidate.blurb, 220)}</div>
+                  )}
+                  <div style={{ ...muted, marginBottom: 2 }}>
+                    {candidate.game}
+                    {candidate.version ? ` · v${candidate.version}` : ""}
+                  </div>
+                  <div style={muted}>
+                    {!candidate.manifest_known
+                      ? "Manifest will be checked after download."
+                      : candidate.input_hint}
+                  </div>
+                  {candidateInputs.map((input) => {
+                    const chosen = chosenFor(input);
+                    const chosenMatch =
+                      input.matches.find((m) => m.path === chosen) ?? input.matches[0];
+                    const idx = Math.max(0, input.matches.findIndex((m) => m.path === chosen));
+                    return (
+                      <div key={input.id} style={{ marginTop: 7 }}>
+                        <div style={{ fontSize: 12, color: "#dce6ef" }}>
+                          {truncate(input.label, 140)}
+                        </div>
+                        <div
+                          style={{
+                            fontSize: 11,
+                            color: chosenMatch?.path
+                              ? "#a9bccd"
+                              : input.required
+                                ? "#ffb4ab"
+                                : "#9fb0be",
+                            overflowWrap: "anywhere",
+                          }}
+                        >
+                          {chosenMatch?.path
+                            ? `${baseName(chosenMatch.path)}${chosenMatch.size ? ` (${humanSize(chosenMatch.size)})` : ""}`
+                            : input.required
+                              ? "Missing required file"
+                              : "Optional file not selected"}
+                        </div>
+                        {input.matches.length > 1 && (
+                          <Focusable
+                            role="button"
+                            className="recompdeck-focus-ring"
+                            onClick={() => switchMatch(input)}
+                            onActivate={() => switchMatch(input)}
+                            style={smallButtonStyle}
+                          >
+                            Change ROM ({idx + 1}/{input.matches.length})
+                          </Focusable>
+                        )}
+                      </div>
+                    );
+                  })}
+                  {prepareOptions.map((option) => {
+                    const licenseText = option.license?.name
+                      ? `License: ${option.license.name}${option.license.url ? ` (${option.license.url})` : ""}`
+                      : "";
+                    const description = [option.note, licenseText].filter(Boolean).join(" ");
+                    return (
+                      <ToggleField
+                        key={option.id}
+                        label={option.label}
+                        description={description || undefined}
+                        checked={prepareValue(option)}
+                        onChange={(value) =>
+                          setPrepareChoices((prev) => ({
+                            ...prev,
+                            [`${candidate.id}:${option.id}`]: value,
+                          }))
+                        }
+                      />
+                    );
+                  })}
+                  {candidate.supported && !candidate.easy_install && (
+                    <div style={{ ...warningStyle, marginTop: 6 }}>
+                      Not Easy Setup: this recomp&apos;s own launcher may ask for files after installing.
+                    </div>
+                  )}
+                  {!candidate.supported && candidate.unsupported_reason && (
+                    <div style={{ ...warningStyle, marginTop: 6 }}>{candidate.unsupported_reason}</div>
+                  )}
+                  {candidate.supported && launcher?.launcher_running && (
+                    <div style={warningStyle}>Close RecompLauncher before installing.</div>
+                  )}
+                  {candidate.supported && launcher?.read_only && (
+                    <div style={warningStyle}>{launcher.read_only_reason || "Read-only mode."}</div>
+                  )}
+                  <ButtonItem
+                    layout="below"
+                    disabled={disabled}
+                    onClick={() => void installCandidate()}
+                  >
+                    {installing ? "Working..." : "Install & add to Steam"}
+                  </ButtonItem>
+                </div>
+              )}
+            </Focusable>
+          );
+        })}
+        {filteredCandidates.length > installLimit && (
+          <PanelSectionRow>
+            <ButtonItem
+              layout="below"
+              onClick={() => setInstallLimit((current) => current + INSTALL_PAGE_SIZE)}
+            >
+              Show more ({filteredCandidates.length - installLimit} remaining)
+            </ButtonItem>
+          </PanelSectionRow>
+        )}
+      </PanelSection>
+    </Focusable>
+  );
+
+  const settingsTab = (
+    <Focusable flow-children="down">
+      <PanelSection title="Settings">
+        <PanelSectionRow>
+          <TextField
+            label="RecompLauncher data folder"
+            description={
+              launcher?.data_dir
+                ? `Detected automatically: ${launcher.data_dir} (${launcher.source})`
+                : "Leave empty to detect automatically."
+            }
+            value={settingsText}
+            placeholder="Automatic"
+            onChange={(e) => {
+              setSettingsText(e.currentTarget.value);
+              setSettingsTouched(true);
+            }}
+          />
+        </PanelSectionRow>
+        <PanelSectionRow>
+          <ButtonItem
+            layout="below"
+            disabled={busy}
+            onClick={() =>
+              void withAction(async () => {
+                await saveSettings({ data_dir: settingsText });
+                setSettingsTouched(false);
+              })
+            }
+          >
+            Save data folder
+          </ButtonItem>
+        </PanelSectionRow>
+        <PanelSectionRow>
+          <ButtonItem layout="below" disabled={busy || !launcher?.found} onClick={() => void doRefresh(true)}>
+            {busy ? "Working..." : "Refresh everything"}
+          </ButtonItem>
+        </PanelSectionRow>
+        <PanelSectionRow>
+          <ButtonItem
+            layout="below"
+            disabled={busy || !launcher?.found}
+            onClick={() => void withAction(rescanRoms)}
+          >
+            Rescan ROM folders (plugin scan)
+          </ButtonItem>
+        </PanelSectionRow>
+        {launcher?.found && (
+          <PanelSectionRow>
+            <div style={{ ...muted, overflowWrap: "anywhere" }}>
+              <div>Source: {launcher.source}</div>
+              <div>Library: {launcher.library_dir || "unknown"}</div>
+              {launcher.library_dirs.length > 0 && (
+                <div>Additional library folders: {launcher.library_dirs.length}</div>
+              )}
+              <div>ROM folders: {launcher.rom_dirs.length}</div>
+              <div>
+                ROM source: {launcher.roms_source === "recomp-launcher" ? "RecompLauncher scan" : launcher.roms_source === "plugin-scan" ? "plugin scan" : "none"}
+              </div>
+              <div>Catalog: {launcher.catalog_source === "recomp-launcher" ? "RecompLauncher cache" : launcher.catalog_source === "plugin-cache" ? "plugin cache" : "not loaded"}</div>
+              <div>Version: {snapshot?.version}</div>
+            </div>
+          </PanelSectionRow>
+        )}
+        <PanelSectionRow>
+          <div style={muted}>
+            RecompLauncher must be closed while updating or installing. RecompDeck only writes to the
+            RecompLauncher library and library.json, and keeps its own caches in the Decky plugin folder.
+          </div>
+        </PanelSectionRow>
+      </PanelSection>
+    </Focusable>
+  );
+
+  return (
+    <Focusable flow-children="down" onButtonDown={onGamepadButtonDown}>
+      <style>{keyboardFocusCss}</style>
+      {statusBanner}
+      {jobsPanel}
+      {!launcherReady ? (
+        launcherSetupPanel
+      ) : (
+        <>
+          {tab === "updates" && updatesTab}
+          {tab === "install" && installTab}
+          {tab === "settings" && settingsTab}
+        </>
+      )}
+    </Focusable>
+  );
+}
+
+export default definePlugin(() => ({
+  name: "RecompDeck",
+  titleView: <>RecompDeck</>,
+  content: <Content />,
+  icon: <FaSyncAlt />,
+}));

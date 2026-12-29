@@ -1,0 +1,790 @@
+"""Add installed recomps to Steam's non-Steam games list and restart Steam."""
+
+from __future__ import annotations
+
+import os
+import pwd
+import re
+import shutil
+import struct
+import subprocess
+import time
+import zlib
+from pathlib import Path
+from typing import Any, Optional
+
+from .errors import SteamError
+from .launcher import find_recomp_launcher
+
+STEAM_TAG = "RecompDeck"
+PLAY_ID_RE = re.compile(r"(?:^|\s)--play\s+['\"]?([^\s'\"]+)")
+LAUNCHER_ENV_KEYS = (
+    "HOME",
+    "USER",
+    "LOGNAME",
+    "PATH",
+    "DISPLAY",
+    "WAYLAND_DISPLAY",
+    "XAUTHORITY",
+    "XDG_RUNTIME_DIR",
+    "XDG_SESSION_TYPE",
+    "XDG_CURRENT_DESKTOP",
+    "DBUS_SESSION_BUS_ADDRESS",
+    "PULSE_SERVER",
+    "PIPEWIRE_RUNTIME_DIR",
+    "SWAYSOCK",
+    "WAYLAND_SOCKET",
+    "STEAM_FRAME_FORCE_CLOSE",
+)
+
+
+class VdfU64(int):
+    """Marker for 64-bit unsigned VDF integers."""
+
+
+# ---------------------------------------------------------------------------
+# Binary VDF (shortcuts.vdf)
+
+
+def _read_cstr(data: bytes, pos: int) -> tuple[str, int]:
+    end = data.find(b"\x00", pos)
+    if end < 0:
+        raise SteamError("Steam's shortcuts.vdf contains an unterminated string.")
+    try:
+        value = data[pos:end].decode("utf-8")
+    except UnicodeDecodeError:
+        value = data[pos:end].decode("utf-8", "replace")
+    return value, end + 1
+
+
+def _read_map(data: bytes, pos: int) -> tuple[list[tuple[str, Any]], int]:
+    out: list[tuple[str, Any]] = []
+    while pos < len(data):
+        kind = data[pos]
+        pos += 1
+        if kind == 0x08:
+            return out, pos
+        key, pos = _read_cstr(data, pos)
+        if kind == 0x00:
+            value, pos = _read_map(data, pos)
+        elif kind == 0x01:
+            value, pos = _read_cstr(data, pos)
+        elif kind == 0x02:
+            if pos + 4 > len(data):
+                raise SteamError("Steam's shortcuts.vdf is truncated.")
+            value = struct.unpack_from("<i", data, pos)[0]
+            pos += 4
+        elif kind == 0x07:
+            if pos + 8 > len(data):
+                raise SteamError("Steam's shortcuts.vdf is truncated.")
+            value = VdfU64(struct.unpack_from("<Q", data, pos)[0])
+            pos += 8
+        else:
+            raise SteamError("Steam's shortcuts.vdf has an unsupported value type.")
+        out.append((key, value))
+    raise SteamError("Steam's shortcuts.vdf is truncated.")
+
+
+def parse_vdf(data: bytes) -> list[tuple[str, Any]]:
+    if not data:
+        return []
+    pos = 0
+    top: list[tuple[str, Any]] = []
+    while pos < len(data):
+        kind = data[pos]
+        pos += 1
+        if kind == 0x08:
+            break
+        if kind != 0x00:
+            raise SteamError("Steam's shortcuts.vdf has an unexpected format.")
+        key, pos = _read_cstr(data, pos)
+        value, pos = _read_map(data, pos)
+        top.append((key, value))
+    return top
+
+
+def _write_map(out: bytearray, entries: list[tuple[str, Any]]) -> None:
+    for key, value in entries:
+        key_bytes = key.encode("utf-8") + b"\x00"
+        if isinstance(value, list):
+            out.append(0x00)
+            out.extend(key_bytes)
+            _write_map(out, value)
+        elif isinstance(value, str):
+            out.append(0x01)
+            out.extend(key_bytes)
+            out.extend(value.encode("utf-8"))
+            out.append(0x00)
+        elif isinstance(value, VdfU64):
+            out.append(0x07)
+            out.extend(key_bytes)
+            out.extend(struct.pack("<Q", int(value)))
+        elif isinstance(value, int):
+            out.append(0x02)
+            out.extend(key_bytes)
+            out.extend(struct.pack("<i", int(value)))
+        else:
+            raise SteamError("Unsupported value in shortcuts.vdf.")
+    out.append(0x08)
+
+
+def write_vdf(top: list[tuple[str, Any]]) -> bytes:
+    out = bytearray()
+    _write_map(out, top)
+    return bytes(out)
+
+
+def _get(entries: list[tuple[str, Any]], key: str) -> Any:
+    for k, v in entries:
+        if k.lower() == key.lower():
+            return v
+    return None
+
+
+def steam_app_id(exe_quoted: str, name: str) -> int:
+    return (zlib.crc32(f"{exe_quoted}{name}".encode("utf-8")) & 0xFFFFFFFF) | 0x80000000
+
+
+def _signed32(value: int) -> int:
+    value &= 0xFFFFFFFF
+    return value - 0x100000000 if value >= 0x80000000 else value
+
+
+def played_id(launch_options: Any) -> Optional[str]:
+    if not isinstance(launch_options, str):
+        return None
+    match = PLAY_ID_RE.search(launch_options)
+    return match.group(1) if match else None
+
+
+def _unquote_path(value: Any) -> Optional[Path]:
+    if not isinstance(value, str):
+        return None
+    text = value.strip()
+    if len(text) >= 2 and text[0] == text[-1] and text[0] in ("\"", "'"):
+        text = text[1:-1]
+    return Path(text) if text else None
+
+
+def _script_play_id(path: Path, data_dir: Optional[Path] = None) -> Optional[str]:
+    """Read the --play id from a RecompLauncher launch script, never from arbitrary files."""
+    try:
+        if not path.is_file() or path.is_symlink() or path.suffix.lower() not in (".sh", ".desktop"):
+            return None
+        if path.stat().st_size > 16384:
+            return None
+        if data_dir is not None:
+            scripts = (Path(data_dir) / "steam-launch").resolve()
+            if path.resolve().parent != scripts:
+                return None
+        elif path.parent.name != "steam-launch":
+            return None
+        text = path.read_text(encoding="utf-8", errors="replace")
+    except (OSError, ValueError):
+        return None
+    match = PLAY_ID_RE.search(text)
+    return match.group(1) if match else None
+
+
+def _entry_recomp_id(entry: Any, data_dir: Optional[Path] = None) -> Optional[str]:
+    if not isinstance(entry, list):
+        return None
+    launch = played_id(_get(entry, "LaunchOptions"))
+    if launch:
+        return launch
+    path = _unquote_path(_get(entry, "Exe"))
+    if path is None:
+        return None
+    return _script_play_id(path, data_dir)
+
+
+def shortcut_ids_in_bytes(data: bytes, *, data_dir: Optional[Path] = None) -> set[str]:
+    try:
+        top = parse_vdf(data)
+    except SteamError:
+        return set()
+    ids: set[str] = set()
+    for key, value in top:
+        if key.lower() != "shortcuts" or not isinstance(value, list):
+            continue
+        for _slot, entry in value:
+            found = _entry_recomp_id(entry, data_dir)
+            if found:
+                ids.add(found)
+    return ids
+
+
+def steam_shortcut_ids(
+    steam_root: Optional[Path],
+    *,
+    data_dir: Optional[Path] = None,
+) -> set[str]:
+    """Return recomp ids that already have a Steam non-Steam shortcut."""
+    if steam_root is None:
+        return set()
+    ids: set[str] = set()
+    for account in steam_accounts(steam_root):
+        path = account / "config" / "shortcuts.vdf"
+        try:
+            data = path.read_bytes()
+        except OSError:
+            continue
+        ids.update(shortcut_ids_in_bytes(data, data_dir=data_dir))
+    return ids
+
+
+def remove_shortcut_bytes(
+    old: Optional[bytes],
+    *,
+    recomp_id: str,
+    data_dir: Optional[Path] = None,
+) -> tuple[bytes, int]:
+    """Remove shortcuts for one recomp, preserving every other entry."""
+    top = parse_vdf(old or b"")
+    removed = 0
+    changed = False
+    new_top: list[tuple[str, Any]] = []
+    for key, value in top:
+        if key.lower() == "shortcuts" and isinstance(value, list):
+            kept: list[tuple[str, Any]] = []
+            for slot, entry in value:
+                if _entry_recomp_id(entry, data_dir) == recomp_id:
+                    removed += 1
+                    changed = True
+                else:
+                    kept.append((slot, entry))
+            new_top.append((key, kept))
+        else:
+            new_top.append((key, value))
+    if not changed:
+        return old or b"", 0
+    return write_vdf(new_top), removed
+
+
+def remove_shortcuts(
+    steam_root: Path,
+    recomp_id: str,
+    *,
+    data_dir: Optional[Path] = None,
+) -> dict[str, Any]:
+    planned: list[tuple[Path, bytes, bytes, int]] = []
+    errors: list[str] = []
+    for account in steam_accounts(steam_root):
+        path = account / "config" / "shortcuts.vdf"
+        if not path.exists():
+            continue
+        try:
+            old = path.read_bytes()
+            new, removed = remove_shortcut_bytes(old, recomp_id=recomp_id, data_dir=data_dir)
+        except (OSError, SteamError) as exc:
+            errors.append(f"{account.name}: {exc}")
+            continue
+        if removed:
+            planned.append((path, old, new, removed))
+    for path, old, new, _removed in planned:
+        try:
+            backup = path.with_name(path.name + ".recompdeck-backup")
+            backup.write_bytes(old)
+        except OSError:
+            pass
+        _atomic_write(path, new)
+    return {
+        "accounts": len(planned),
+        "removed": sum(item[3] for item in planned),
+        "errors": errors,
+    }
+
+
+def _entry_is_ours(entry: Any, exe_quoted: str, name: str, launch: str, recomp_id: str) -> bool:
+    if not isinstance(entry, list):
+        return False
+    entry_exe = _get(entry, "Exe")
+    entry_launch = _get(entry, "LaunchOptions")
+    if entry_exe == exe_quoted and entry_launch == launch:
+        return True
+    if played_id(entry_launch) == recomp_id and isinstance(entry_exe, str):
+        if "recomplauncher" in entry_exe.lower():
+            return True
+        tags = _get(entry, "tags")
+        if isinstance(tags, list) and any(v == STEAM_TAG for _, v in tags):
+            return True
+    return False
+
+
+def add_shortcut_bytes(
+    old: Optional[bytes],
+    *,
+    recomp_id: str,
+    name: str,
+    exe: str,
+    start_dir: str,
+    launch: str,
+    icon: str = "",
+    tag: str = STEAM_TAG,
+) -> tuple[bytes, int]:
+    """Return new shortcuts.vdf bytes and the app id for one non-Steam game."""
+    top = parse_vdf(old or b"")
+    shortcuts_map: Optional[list[tuple[str, Any]]] = None
+    for idx, (key, value) in enumerate(top):
+        if key.lower() == "shortcuts" and isinstance(value, list):
+            shortcuts_map = value
+            break
+    if shortcuts_map is None:
+        shortcuts_map = []
+        top = [("shortcuts", shortcuts_map)]
+
+    quoted_exe = f'"{exe}"'
+    app_id = steam_app_id(quoted_exe, name)
+    entry: list[tuple[str, Any]] = [
+        ("appid", _signed32(app_id)),
+        ("AppName", name),
+        ("Exe", quoted_exe),
+        ("StartDir", f'"{start_dir}"'),
+        ("icon", icon),
+        ("ShortcutPath", ""),
+        ("LaunchOptions", launch),
+        ("IsHidden", 0),
+        ("AllowDesktopConfig", 1),
+        ("AllowOverlay", 1),
+        ("OpenVR", 0),
+        ("Devkit", 0),
+        ("DevkitGameID", ""),
+        ("DevkitOverrideAppID", 0),
+        ("LastPlayTime", 0),
+        ("FlatpakAppID", ""),
+        ("tags", [("0", tag)]),
+    ]
+
+    replaced = False
+    kept: list[tuple[str, Any]] = []
+    for key, value in shortcuts_map:
+        if isinstance(value, list) and _entry_is_ours(value, quoted_exe, name, launch, recomp_id):
+            if not replaced:
+                kept.append((key, entry))
+                replaced = True
+            continue
+        kept.append((key, value))
+    if not replaced:
+        next_key = 0
+        for key, _value in kept:
+            if key.isdigit():
+                next_key = max(next_key, int(key) + 1)
+        kept.append((str(next_key), entry))
+    shortcuts_map[:] = kept
+    return write_vdf(top), app_id
+
+
+# ---------------------------------------------------------------------------
+# Discovery and files
+
+
+def _home(env: Optional[dict[str, str]] = None) -> Path:
+    env = os.environ if env is None else env
+    if env.get("HOME"):
+        return Path(env["HOME"])
+    try:
+        return Path(pwd.getpwuid(os.getuid()).pw_dir)
+    except KeyError:
+        return Path.home()
+
+
+def steam_dir(env: Optional[dict[str, str]] = None) -> Optional[Path]:
+    env = os.environ if env is None else env
+    override = str(env.get("RECOMPDECK_STEAM_DIR") or "").strip()
+    if override:
+        path = Path(override)
+        return path if path.is_dir() else None
+    home = _home(env)
+    for candidate in (
+        home / ".steam" / "steam",
+        home / ".local" / "share" / "Steam",
+        home / ".var" / "app" / "com.valvesoftware.Steam" / "data" / "Steam",
+    ):
+        if (candidate / "userdata").is_dir():
+            return candidate
+    return None
+
+
+def steam_accounts(steam_root: Path) -> list[Path]:
+    userdata = steam_root / "userdata"
+    if not userdata.is_dir():
+        return []
+    accounts = []
+    for entry in userdata.iterdir():
+        if entry.is_dir() and entry.name.isdigit() and entry.name != "0":
+            accounts.append(entry)
+    return sorted(accounts)
+
+
+def _quote_arg(value: str) -> str:
+    if value and not any(c.isspace() or c in "\"'" for c in value):
+        return value
+    return '"' + value.replace('"', "") + '"'
+
+
+def _icon_for(entry: dict) -> str:
+    cover = entry.get("cover_file")
+    if isinstance(cover, str) and cover and Path(cover).is_file():
+        return cover
+    folder = entry.get("path")
+    if isinstance(folder, str) and Path(folder).is_dir():
+        root = Path(folder)
+        for candidate in (root / "icon.png", root / ".DirIcon"):
+            if candidate.is_file() and candidate.suffix.lower() in (".png", ".ico"):
+                return str(candidate)
+        try:
+            for candidate in sorted(root.glob("*.png")):
+                if candidate.is_file():
+                    return str(candidate)
+        except OSError:
+            pass
+    return ""
+
+
+def _atomic_write(path: Path, data: bytes) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    mode = None
+    try:
+        mode = path.stat().st_mode & 0o777
+    except OSError:
+        pass
+    temp = path.with_name(f".{path.name}.recompdeck-{os.getpid()}.tmp")
+    try:
+        with open(temp, "wb") as handle:
+            handle.write(data)
+            handle.flush()
+            os.fsync(handle.fileno())
+        if mode is not None:
+            try:
+                os.chmod(temp, mode)
+            except OSError:
+                pass
+        os.replace(temp, path)
+    except OSError as exc:
+        try:
+            temp.unlink()
+        except OSError:
+            pass
+        raise SteamError(f"Could not write Steam shortcuts.vdf: {exc}") from exc
+
+
+def write_shortcuts(
+    steam_root: Path,
+    *,
+    recomp_id: str,
+    name: str,
+    exe: str,
+    start_dir: str,
+    launch: str,
+    icon: str = "",
+) -> tuple[int, int]:
+    """Update every signed-in Steam account's shortcuts.vdf atomically."""
+    accounts = steam_accounts(steam_root)
+    if not accounts:
+        raise SteamError("Sign in to Steam once on this PC first.")
+    planned: list[tuple[Path, bytes, bytes | None]] = []
+    failures: list[str] = []
+    app_id = 0
+    for account in accounts:
+        config = account / "config"
+        path = config / "shortcuts.vdf"
+        try:
+            old = path.read_bytes() if path.exists() else None
+        except OSError as exc:
+            failures.append(f"{account.name}: {exc}")
+            continue
+        try:
+            new, app_id = add_shortcut_bytes(
+                old,
+                recomp_id=recomp_id,
+                name=name,
+                exe=exe,
+                start_dir=start_dir,
+                launch=launch,
+                icon=icon,
+            )
+        except SteamError as exc:
+            failures.append(f"{account.name}: {exc}")
+            continue
+        planned.append((path, new, old))
+    if not planned:
+        detail = failures[0] if failures else "no readable Steam account"
+        raise SteamError(
+            "Steam's list of non-Steam games could not be read, so it was left unchanged. "
+            f"Add the game from Steam instead ({detail})."
+        )
+    for path, new, old in planned:
+        if old is not None:
+            try:
+                backup = path.with_name(path.name + ".recompdeck-backup")
+                backup.write_bytes(old)
+            except OSError:
+                pass
+        _atomic_write(path, new)
+    return len(planned), app_id
+
+
+# ---------------------------------------------------------------------------
+# Steam process control
+
+
+def _process_state(pid: str) -> str:
+    try:
+        stat = Path(f"/proc/{pid}/stat").read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return ""
+    # pid (comm) state ...; comm can contain spaces/parentheses.
+    after = stat.rsplit(")", 1)
+    if len(after) != 2:
+        return ""
+    parts = after[1].split()
+    return parts[0] if parts else ""
+
+
+def _proc_process_is_steam(pid: str) -> bool:
+    if _process_state(pid) in ("", "Z", "X"):
+        return False
+    try:
+        comm = Path(f"/proc/{pid}/comm").read_text(encoding="utf-8", errors="replace").strip()
+        raw = Path(f"/proc/{pid}/cmdline").read_bytes()
+    except OSError:
+        return False
+    args = [a.decode("utf-8", "replace") for a in raw.split(b"\0") if a]
+    prog = args[0] if args else ""
+    if comm == "steam":
+        return True
+    if prog.endswith("/steam/steam") and "steam-runtime" not in prog:
+        return True
+    return False
+
+
+def steam_processes() -> list[tuple[int, str]]:
+    out: list[tuple[int, str]] = []
+    proc = Path("/proc")
+    try:
+        entries = list(proc.iterdir())
+    except OSError:
+        return out
+    for entry in entries:
+        if not entry.name.isdigit():
+            continue
+        if _proc_process_is_steam(entry.name):
+            try:
+                comm = (entry / "comm").read_text(encoding="utf-8", errors="replace").strip()
+            except OSError:
+                comm = "steam"
+            out.append((int(entry.name), comm))
+    return out
+
+
+def steam_running(env: Optional[dict[str, str]] = None) -> bool:
+    return bool(steam_processes())
+
+
+def _steam_env(env: Optional[dict[str, str]] = None) -> dict[str, str]:
+    base = dict(os.environ if env is None else env)
+    for pid, _comm in steam_processes():
+        try:
+            raw = Path(f"/proc/{pid}/environ").read_bytes()
+        except OSError:
+            continue
+        found: dict[str, str] = {}
+        for item in raw.split(b"\0"):
+            if b"=" not in item:
+                continue
+            key, value = item.split(b"=", 1)
+            name = key.decode("utf-8", "replace")
+            if name in LAUNCHER_ENV_KEYS:
+                found[name] = value.decode("utf-8", "replace")
+        for key, value in found.items():
+            if value:
+                base[key] = value
+        break
+    try:
+        pw = pwd.getpwuid(os.getuid())
+        base.setdefault("HOME", pw.pw_dir)
+        base.setdefault("USER", pw.pw_name)
+        base.setdefault("LOGNAME", pw.pw_name)
+    except KeyError:
+        base.setdefault("HOME", str(_home(base)))
+    runtime = base.get("XDG_RUNTIME_DIR") or f"/run/user/{os.getuid()}"
+    if Path(runtime).is_dir():
+        base.setdefault("XDG_RUNTIME_DIR", runtime)
+        bus = Path(runtime) / "bus"
+        if bus.exists():
+            base.setdefault("DBUS_SESSION_BUS_ADDRESS", f"unix:path={bus}")
+    base["PATH"] = base.get("PATH") or "/usr/local/bin:/usr/bin:/bin"
+    return base
+
+
+def _steam_command(steam_root: Optional[Path], env: dict[str, str]) -> tuple[str, list[str], str]:
+    """Return (kind, command, label) for the Steam client."""
+    flatpak = bool(
+        steam_root
+        and ".var/app/com.valvesoftware.Steam" in str(steam_root)
+    )
+    if flatpak:
+        flatpak_bin = shutil.which("flatpak", path=env.get("PATH")) or "/usr/bin/flatpak"
+        return "flatpak", flatpak_bin, "flatpak"
+    steam_bin = shutil.which("steam", path=env.get("PATH")) or (
+        "/usr/bin/steam" if Path("/usr/bin/steam").is_file() else ""
+    )
+    if not steam_bin:
+        return "", "", ""
+    return "steam", steam_bin, steam_bin
+
+
+def _scoped_start_command(command: str, env: dict[str, str]) -> Optional[list[str]]:
+    """Run Steam in its own user scope so portals see it as Steam and it survives plugin restarts."""
+    runtime = env.get("XDG_RUNTIME_DIR") or ""
+    if not runtime or not env.get("DBUS_SESSION_BUS_ADDRESS"):
+        return None
+    if not (Path(runtime) / "systemd" / "private").exists():
+        return None
+    systemd_run = shutil.which("systemd-run", path=env.get("PATH"))
+    if not systemd_run:
+        return None
+    unit = f"app-steam-{os.getpid()}-{time.time_ns():x}.scope"
+    return [systemd_run, "--user", "--scope", "--quiet", "--collect", f"--unit={unit}", command]
+
+
+def _spawn_detached(command: list[str], env: dict[str, str]) -> None:
+    try:
+        subprocess.Popen(
+            command,
+            env=env,
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            start_new_session=True,
+            close_fds=True,
+        )
+    except OSError as exc:
+        raise SteamError(f"Could not run {' '.join(command)}: {exc}") from exc
+
+
+def _wait_for(predicate, timeout: float, interval: float = 0.25) -> bool:
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        if predicate():
+            return True
+        time.sleep(interval)
+    return bool(predicate())
+
+
+def restart_steam(
+    *,
+    env: Optional[dict[str, str]] = None,
+    steam_root: Optional[Path] = None,
+    timeout: float = 60.0,
+    settle: float = 2.0,
+) -> dict:
+    """Close Steam if needed, then start it again so new shortcuts are loaded."""
+    env = _steam_env(env)
+    kind, command, _label = _steam_command(steam_root, env)
+    if not command:
+        raise SteamError("Steam is not installed or could not be found.")
+    was_running = steam_running(env)
+    if was_running:
+        if kind == "flatpak":
+            shutdown = [command, "run", "com.valvesoftware.Steam", "-shutdown"]
+        else:
+            shutdown = [command, "-shutdown"]
+        _spawn_detached(shutdown, env)
+        if not _wait_for(lambda: not steam_running(env), timeout):
+            raise SteamError("Steam did not close. Close it yourself and try again.")
+        if settle > 0:
+            time.sleep(settle)
+    if kind == "flatpak":
+        start = [command, "run", "com.valvesoftware.Steam"]
+    else:
+        start = [command]
+    scoped = _scoped_start_command(command, env) if kind == "steam" else None
+    if scoped:
+        _spawn_detached(scoped, env)
+        if not _wait_for(lambda: steam_running(env), min(timeout, 15.0)):
+            # The user manager may be unavailable or refuse a scope; fall back to a plain start.
+            _spawn_detached(start, env)
+    else:
+        _spawn_detached(start, env)
+    if not _wait_for(lambda: steam_running(env), timeout):
+        raise SteamError("Steam did not start again after adding the shortcut.")
+    return {"was_running": was_running}
+
+
+def add_game_to_steam(
+    recomp_id: str,
+    entry: dict,
+    *,
+    env: Optional[dict[str, str]] = None,
+    data_dir: Optional[Path] = None,
+    steam_root: Optional[Path] = None,
+    restart: bool = True,
+) -> dict[str, Any]:
+    """Add one installed recomp to Steam's Non-Steam Games and restart Steam."""
+    env = os.environ if env is None else env
+    launcher = find_recomp_launcher(env, data_dir)
+    if launcher is None:
+        raise SteamError(
+            "RecompLauncher could not be found. Open RecompLauncher once or install it in a standard location."
+        )
+    root = steam_root or steam_dir(env)
+    if root is None:
+        raise SteamError("Steam's userdata folder was not found. Sign in to Steam once on this PC first.")
+    name = str(entry.get("game") or entry.get("name") or recomp_id).strip() or recomp_id
+    launch_parts = list(launcher.prefix_args) + ["--play", recomp_id]
+    launch = " ".join(_quote_arg(part) for part in launch_parts)
+    exe_str = str(launcher.path)
+    start_dir = str(launcher.path.parent)
+    icon = _icon_for(entry)
+    accounts, app_id = write_shortcuts(
+        root,
+        recomp_id=recomp_id,
+        name=name,
+        exe=exe_str,
+        start_dir=start_dir,
+        launch=launch,
+        icon=icon,
+    )
+    restart_info: dict[str, Any] = {}
+    restart_error: Optional[str] = None
+    if restart:
+        try:
+            restart_info = restart_steam(env=env, steam_root=root)
+        except SteamError as exc:
+            restart_error = str(exc)
+    result: dict[str, Any] = {
+        "accounts": accounts,
+        "app_id": app_id,
+        "name": name,
+        "exe": exe_str,
+        "launch": launch,
+        "restarted": bool(restart_info),
+    }
+    if restart_error:
+        result["restart_error"] = restart_error
+    return result
+
+
+def remove_game_from_steam(
+    recomp_id: str,
+    *,
+    env: Optional[dict[str, str]] = None,
+    data_dir: Optional[Path] = None,
+    steam_root: Optional[Path] = None,
+    restart: bool = True,
+) -> dict[str, Any]:
+    """Remove one recomp's Steam shortcut and restart Steam if one was removed."""
+    env = os.environ if env is None else env
+    root = steam_root or steam_dir(env)
+    if root is None:
+        return {"accounts": 0, "removed": 0, "restarted": False, "errors": []}
+    result = remove_shortcuts(root, recomp_id, data_dir=data_dir)
+    result["restarted"] = False
+    if result["removed"] > 0 and restart and steam_running(env):
+        try:
+            info = restart_steam(env=env, steam_root=root)
+            result["restarted"] = bool(info)
+        except SteamError as exc:
+            result["restart_error"] = str(exc)
+    return result

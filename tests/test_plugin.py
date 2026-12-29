@@ -1,0 +1,132 @@
+import asyncio
+import json
+import os
+import tempfile
+import unittest
+from pathlib import Path
+
+from main import Plugin
+from recompdeck import plugin as plugin_module
+
+
+class PluginEntrypointTests(unittest.TestCase):
+    def test_plugin_main_snapshot_settings_and_unload(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            data = root / "data"
+            data.mkdir()
+            lib_dir = root / "library"
+            (data / "library.json").write_text(
+                json.dumps(
+                    {
+                        "format": 4,
+                        "installed": {},
+                        "settings": {"library_dir": str(lib_dir), "rom_dirs": []},
+                        "roms": [],
+                    }
+                )
+            )
+            env = {
+                "DECKY_PLUGIN_SETTINGS_DIR": str(root / "settings"),
+                "DECKY_PLUGIN_RUNTIME_DIR": str(root / "runtime"),
+                "RECOMPDECK_DATA_DIR": str(data),
+            }
+            old = {k: os.environ.get(k) for k in env}
+            os.environ.update(env)
+            plugin_module.Plugin._service = None
+            try:
+                plugin = Plugin()
+
+                async def flow():
+                    await plugin._main()
+                    snap = await plugin.get_snapshot()
+                    assert snap["launcher"]["found"] is True
+                    assert snap["launcher"]["data_dir"] == str(data)
+                    other = root / "other"
+                    other.mkdir()
+                    (other / "library.json").write_text(
+                        json.dumps({"format": 4, "installed": {}, "settings": {"library_dir": str(lib_dir)}})
+                    )
+                    snap2 = await plugin.save_settings({"data_dir": str(other)})
+                    assert snap2["launcher"]["data_dir"] == str(other)
+                    assert await plugin.get_job("missing") is None
+                    assert await plugin.cancel_job("missing") is None
+                    await plugin._unload()
+
+                asyncio.run(flow())
+            finally:
+                for k, v in old.items():
+                    if v is None:
+                        os.environ.pop(k, None)
+                    else:
+                        os.environ[k] = v
+                plugin_module.Plugin._service = None
+
+    def test_plugin_forwards_prepare_options(self):
+        calls = []
+
+        class FakeService:
+            def start_install(self, app_id, input_path=None, *, input_paths=None, prepare_opts=None, add_to_steam=False):
+                calls.append(("install", app_id, input_path, input_paths, prepare_opts, add_to_steam))
+                return {"id": "job1"}
+
+            def start_update(self, recomp_id, target_tag=None, *, prepare_opts=None):
+                calls.append(("update", recomp_id, target_tag, prepare_opts))
+                return {"id": "job2"}
+
+            def add_installed_to_steam(self, recomp_id):
+                calls.append(("steam", recomp_id))
+                return {"id": "job3"}
+
+            def delete_installed(self, recomp_id):
+                calls.append(("delete", recomp_id))
+                return {"id": "job4"}
+
+            def start_launcher_install(self):
+                calls.append(("launcher-install",))
+                return {"id": "job5"}
+
+            def open_recomp_launcher(self):
+                calls.append(("launcher-open",))
+                return {"launched": True}
+
+        old = plugin_module.Plugin._service
+        plugin_module.Plugin._service = FakeService()
+        try:
+            plugin = Plugin()
+
+            async def flow():
+                r1 = await plugin.start_install("app", "/rom", {"game": "/rom"}, {"sdk": True})
+                r2 = await plugin.start_update("app", "v2", {"sdk": False})
+                r3 = await plugin.start_install("app2", "/rom2", {"game": "/rom2"}, None, True)
+                r4 = await plugin.add_installed_to_steam("app")
+                r5 = await plugin.delete_installed("app2")
+                r6 = await plugin.install_recomp_launcher()
+                r7 = await plugin.open_recomp_launcher()
+                assert r1 == {"id": "job1"}
+                assert r2 == {"id": "job2"}
+                assert r3 == {"id": "job1"}
+                assert r4 == {"id": "job3"}
+                assert r5 == {"id": "job4"}
+                assert r6 == {"id": "job5"}
+                assert r7 == {"launched": True}
+
+            asyncio.run(flow())
+            self.assertEqual(
+                calls,
+                [
+                    ("install", "app", "/rom", {"game": "/rom"}, {"sdk": True}, False),
+                    ("update", "app", "v2", {"sdk": False}),
+                    ("install", "app2", "/rom2", {"game": "/rom2"}, None, True),
+                    ("steam", "app"),
+                    ("delete", "app2"),
+                    ("launcher-install",),
+                    ("launcher-open",),
+                ],
+            )
+        finally:
+            plugin_module.Plugin._service = old
+
+
+if __name__ == "__main__":
+    unittest.main()

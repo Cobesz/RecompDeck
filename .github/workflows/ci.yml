@@ -1,0 +1,90 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  backend:
+    name: Backend tests (Python ${{ matrix.python-version }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ["3.11", "3.12"]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+      - name: Run Python tests
+        run: python -m unittest discover -s tests -v
+
+  frontend:
+    name: Frontend, package and docs
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: Install frontend dependencies
+        run: npm ci --no-audit --no-fund
+      - name: Validate tag matches package version
+        if: startsWith(github.ref, 'refs/tags/')
+        run: |
+          set -euo pipefail
+          version="v$(python3 -c 'import json; print(json.load(open("package.json"))["version"])')"
+          test "$version" = "$GITHUB_REF_NAME" || { echo "Tag $GITHUB_REF_NAME != $version"; exit 1; }
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA" || { echo 'Tag checkout does not match the pushed commit'; exit 1; }
+      - name: Typecheck
+        run: npm run typecheck
+      - name: Build frontend
+        run: npm run build
+      - name: Package plugin
+        run: python3 scripts/package_plugin.py
+      - name: Validate package layout
+        run: |
+          python3 - <<'PY'
+          import json, zipfile
+          from pathlib import Path
+          archive = next(Path("release").glob("*.zip"))
+          with zipfile.ZipFile(archive) as zf:
+              names = zf.namelist()
+              assert names and all(n.startswith("RecompDeck/") for n in names), names[:5]
+              for required in (
+                  "RecompDeck/plugin.json",
+                  "RecompDeck/package.json",
+                  "RecompDeck/main.py",
+                  "RecompDeck/dist/index.js",
+                  "RecompDeck/README.md",
+                  "RecompDeck/docs/user-guide.md",
+                  "RecompDeck/docs/images/updates.png",
+                  "RecompDeck/docs/images/install-list.png",
+                  "RecompDeck/docs/images/install.png",
+                  "RecompDeck/docs/images/launcher-setup.png",
+              ):
+                  assert required in names, required
+              package = json.loads(zf.read("RecompDeck/package.json"))
+              plugin = json.loads(zf.read("RecompDeck/plugin.json"))
+          source = json.loads(Path("package.json").read_text())
+          assert package["version"] == source["version"], (package["version"], source["version"])
+          assert package.get("repository") == "https://github.com/Cobesz/RecompDeck", package.get("repository")
+          assert plugin["name"] == "RecompDeck", plugin["name"]
+          assert plugin["publish"]["description"].strip()
+          print(f"package ok: {archive} ({len(names)} files)")
+          PY
+      - name: Upload plugin artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: recompdeck-plugin
+          path: release/recompdeck-*.zip

@@ -1,0 +1,135 @@
+"""Decky Loader plugin backend entry point."""
+
+from __future__ import annotations
+
+import asyncio
+import functools
+import os
+import threading
+from typing import Any, Optional
+
+try:  # Decky's loader injects the `decky` module; tests run without it.
+    import decky  # type: ignore
+
+    _LOG = getattr(decky, "logger", None)
+except Exception:  # pragma: no cover - only in standalone use
+    import logging
+
+    decky = None
+    _LOG = logging.getLogger("recompdeck")
+
+from .errors import RecompDeckError
+from .service import RecompService
+
+
+def _log(level: str, message: str) -> None:
+    if _LOG is not None:
+        try:
+            getattr(_LOG, level)(f"[RecompDeck] {message}")
+            return
+        except Exception:
+            pass
+
+
+class Plugin:
+    _service: Optional[RecompService] = None
+    _service_lock = threading.Lock()
+
+    def _ensure_service(self) -> RecompService:
+        if Plugin._service is None:
+            with Plugin._service_lock:
+                if Plugin._service is None:
+                    settings_dir = os.environ.get("DECKY_PLUGIN_SETTINGS_DIR")
+                    runtime_dir = os.environ.get("DECKY_PLUGIN_RUNTIME_DIR")
+                    Plugin._service = RecompService(settings_dir=settings_dir, runtime_dir=runtime_dir)
+        return Plugin._service
+
+    async def _call(self, fn, *args, **kwargs):
+        loop = asyncio.get_running_loop()
+        return await loop.run_in_executor(None, functools.partial(fn, *args, **kwargs))
+
+    async def _main(self):
+        _log("info", "plugin loaded")
+        await self._call(self._ensure_service)
+        return None
+
+    async def _unload(self):
+        service = Plugin._service
+        if service is not None:
+            await self._call(service.close)
+        Plugin._service = None
+        _log("info", "plugin unloaded")
+        return None
+
+    async def get_snapshot(self) -> dict:
+        service = await self._call(self._ensure_service)
+        return await self._call(service.get_snapshot)
+
+    async def refresh(self, force: bool = False) -> dict:
+        service = await self._call(self._ensure_service)
+        try:
+            return await self._call(service.refresh, bool(force))
+        except RecompDeckError as exc:
+            _log("warning", f"refresh failed: {exc}")
+            raise
+
+    async def rescan_roms(self) -> dict:
+        service = await self._call(self._ensure_service)
+        return await self._call(service.rescan_roms)
+
+    async def start_update(
+        self,
+        recomp_id: str,
+        target_tag: Optional[str] = None,
+        prepare_opts: Optional[dict] = None,
+    ) -> dict:
+        service = await self._call(self._ensure_service)
+        return await self._call(
+            service.start_update, recomp_id, target_tag, prepare_opts=prepare_opts
+        )
+
+    async def start_install(
+        self,
+        app_id: str,
+        input_path: Optional[str] = None,
+        input_paths: Optional[dict] = None,
+        prepare_opts: Optional[dict] = None,
+        add_to_steam: bool = False,
+    ) -> dict:
+        service = await self._call(self._ensure_service)
+        return await self._call(
+            service.start_install,
+            app_id,
+            input_path,
+            input_paths=input_paths,
+            prepare_opts=prepare_opts,
+            add_to_steam=bool(add_to_steam),
+        )
+
+    async def add_installed_to_steam(self, recomp_id: str) -> dict:
+        service = await self._call(self._ensure_service)
+        return await self._call(service.add_installed_to_steam, recomp_id)
+
+    async def delete_installed(self, recomp_id: str) -> dict:
+        service = await self._call(self._ensure_service)
+        return await self._call(service.delete_installed, recomp_id)
+
+    async def install_recomp_launcher(self) -> dict:
+        service = await self._call(self._ensure_service)
+        return await self._call(service.start_launcher_install)
+
+    async def open_recomp_launcher(self) -> dict:
+        service = await self._call(self._ensure_service)
+        return await self._call(service.open_recomp_launcher)
+
+    async def cancel_job(self, job_id: str) -> Optional[dict]:
+        service = await self._call(self._ensure_service)
+        return await self._call(service.cancel_job, job_id)
+
+    async def get_job(self, job_id: str, include_log: bool = False) -> Optional[dict]:
+        service = await self._call(self._ensure_service)
+        return await self._call(service.get_job, job_id, bool(include_log))
+
+    async def save_settings(self, patch: dict) -> dict:
+        service = await self._call(self._ensure_service)
+        return await self._call(service.save_settings, patch)

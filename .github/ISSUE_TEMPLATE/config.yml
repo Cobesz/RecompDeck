@@ -1,0 +1,5 @@
+blank_issues_enabled: true
+contact_links:
+  - name: How to report a vulnerability privately
+    url: https://github.com/Cobesz/RecompDeck/security/policy
+    about: Read the security policy for private reporting options. Do not share vulnerability details in an issue.

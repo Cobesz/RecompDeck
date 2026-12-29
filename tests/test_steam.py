@@ -1,0 +1,294 @@
+import json
+import os
+import stat
+import tempfile
+import unittest
+from pathlib import Path
+from unittest import mock
+
+from recompdeck import steam
+from recompdeck.errors import SteamError
+
+
+class VdfShortcutTests(unittest.TestCase):
+    def test_roundtrip_preserves_other_shortcuts_and_replaces_same_game(self):
+        old, app_id = steam.add_shortcut_bytes(
+            None,
+            recomp_id="othergame",
+            name="Other Game",
+            exe="/usr/bin/other",
+            start_dir="/usr/bin",
+            launch="",
+            icon="/tmp/icon.png",
+            tag="Other",
+        )
+        parsed = steam.parse_vdf(old)
+        self.assertEqual(len(parsed), 1)
+        entries = dict(parsed[0][1])
+        self.assertEqual(dict(entries["0"])["AppName"], "Other Game")
+
+        new, new_id = steam.add_shortcut_bytes(
+            old,
+            recomp_id="belthasarproject",
+            name="Chrono Trigger (SNES)",
+            exe="/home/deck/Applications/recomplauncher.appimage",
+            start_dir="/home/deck/Applications",
+            launch="--play belthasarproject",
+            icon="/tmp/ct.png",
+        )
+        top = steam.parse_vdf(new)
+        shortcuts = dict(top[0][1])
+        self.assertEqual(set(shortcuts), {"0", "1"})
+        entry = dict(shortcuts["1"])
+        self.assertEqual(entry["AppName"], "Chrono Trigger (SNES)")
+        self.assertEqual(entry["Exe"], '"/home/deck/Applications/recomplauncher.appimage"')
+        self.assertEqual(entry["StartDir"], '"/home/deck/Applications"')
+        self.assertEqual(entry["LaunchOptions"], "--play belthasarproject")
+        self.assertEqual(entry["icon"], "/tmp/ct.png")
+        self.assertEqual(entry["tags"], [("0", "RecompDeck")])
+        signed = entry["appid"]
+        self.assertEqual(signed & 0xFFFFFFFF, new_id)
+        self.assertEqual(
+            new_id,
+            (steam.steam_app_id('"/home/deck/Applications/recomplauncher.appimage"', "Chrono Trigger (SNES)")),
+        )
+
+        updated, updated_id = steam.add_shortcut_bytes(
+            new,
+            recomp_id="belthasarproject",
+            name="Chrono Trigger",
+            exe="/home/deck/Applications/recomplauncher.appimage",
+            start_dir="/home/deck/Applications",
+            launch="--play belthasarproject",
+        )
+        top = steam.parse_vdf(updated)
+        shortcuts = dict(top[0][1])
+        self.assertEqual(len(shortcuts), 2)
+        entry = dict(shortcuts["1"])
+        self.assertEqual(entry["AppName"], "Chrono Trigger")
+        self.assertEqual(updated_id, steam.steam_app_id('"/home/deck/Applications/recomplauncher.appimage"', "Chrono Trigger"))
+        self.assertEqual(dict(top[0][1])["0"], dict(parsed[0][1])["0"])
+        self.assertNotEqual(updated, new)
+
+    def test_invalid_vdf_is_rejected_instead_of_overwritten(self):
+        with self.assertRaises(SteamError):
+            steam.parse_vdf(b"\x00shortcuts\x00\x00broken\x00")
+        with self.assertRaises(SteamError):
+            steam.add_shortcut_bytes(
+                b"not a vdf file",
+                recomp_id="x",
+                name="X",
+                exe="/bin/x",
+                start_dir="/",
+                launch="--play x",
+            )
+
+    def test_played_id_parses_launch_options(self):
+        self.assertEqual(steam.played_id("--play belthasarproject"), "belthasarproject")
+        self.assertEqual(steam.played_id('"run" "game" --play "belthasarproject"'), "belthasarproject")
+        self.assertIsNone(steam.played_id("--bigpicture"))
+
+
+class SteamShortcutFileTests(unittest.TestCase):
+    def setUp(self):
+        self.td = tempfile.TemporaryDirectory()
+        self.root = Path(self.td.name)
+        self.home = self.root / "home"
+        self.steam = self.home / ".local" / "share" / "Steam"
+        for account in ("111", "222"):
+            cfg = self.steam / "userdata" / account / "config"
+            cfg.mkdir(parents=True)
+            if account == "111":
+                old, _ = steam.add_shortcut_bytes(
+                    None,
+                    recomp_id="existing",
+                    name="Existing Game",
+                    exe="/usr/bin/existing",
+                    start_dir="/usr/bin",
+                    launch="",
+                    tag="Other",
+                )
+                (cfg / "shortcuts.vdf").write_bytes(old)
+
+    def tearDown(self):
+        self.td.cleanup()
+
+    def test_write_shortcuts_updates_all_accounts_with_backup(self):
+        accounts, app_id = steam.write_shortcuts(
+            self.steam,
+            recomp_id="belthasarproject",
+            name="Chrono Trigger",
+            exe="/home/deck/Applications/recomplauncher.appimage",
+            start_dir="/home/deck/Applications",
+            launch="--play belthasarproject",
+        )
+        self.assertEqual(accounts, 2)
+        # Account 111 keeps its old entry and gets a backup; 222 is new.
+        cfg111 = self.steam / "userdata" / "111" / "config"
+        cfg222 = self.steam / "userdata" / "222" / "config"
+        self.assertTrue((cfg111 / "shortcuts.vdf.recompdeck-backup").is_file())
+        self.assertFalse((cfg222 / "shortcuts.vdf.recompdeck-backup").exists())
+        entries111 = dict(steam.parse_vdf((cfg111 / "shortcuts.vdf").read_bytes())[0][1])
+        entries222 = dict(steam.parse_vdf((cfg222 / "shortcuts.vdf").read_bytes())[0][1])
+        self.assertEqual(len(entries111), 2)
+        self.assertEqual(len(entries222), 1)
+        self.assertEqual(dict(entries111["0"])["AppName"], "Existing Game")
+        self.assertEqual(dict(entries111["1"])["AppName"], "Chrono Trigger")
+        self.assertEqual(dict(entries222["0"])["AppName"], "Chrono Trigger")
+
+    def test_unreadable_file_is_skipped_when_another_account_works(self):
+        bad = self.steam / "userdata" / "111" / "config" / "shortcuts.vdf"
+        bad.write_bytes(b"broken vdf")
+        accounts, _ = steam.write_shortcuts(
+            self.steam,
+            recomp_id="game",
+            name="Game",
+            exe="/bin/launcher",
+            start_dir="/bin",
+            launch="--play game",
+        )
+        self.assertEqual(accounts, 1)
+        self.assertEqual(bad.read_bytes(), b"broken vdf")
+        self.assertEqual(len(steam.parse_vdf((self.steam / "userdata" / "222" / "config" / "shortcuts.vdf").read_bytes())[0][1]), 1)
+
+    def test_all_unreadable_files_raise_and_leave_files_alone(self):
+        for account in ("111", "222"):
+            (self.steam / "userdata" / account / "config" / "shortcuts.vdf").write_bytes(b"broken")
+        with self.assertRaises(SteamError):
+            steam.write_shortcuts(
+                self.steam,
+                recomp_id="game",
+                name="Game",
+                exe="/bin/launcher",
+                start_dir="/bin",
+                launch="--play game",
+            )
+
+    def test_shortcut_ids_include_launch_scripts_and_remove_only_target(self):
+        data_dir = self.home / ".local" / "share" / "com.recomplauncher.app"
+        scripts = data_dir / "steam-launch"
+        scripts.mkdir(parents=True)
+        script = scripts / "scriptgame.sh"
+        script.write_text(
+            "#!/bin/sh\nexec '/home/deck/Applications/RecompLauncher.AppImage' --play 'scriptgame' \"$@\"\n"
+        )
+        cfg = self.steam / "userdata" / "222" / "config"
+        data, _ = steam.add_shortcut_bytes(
+            None,
+            recomp_id="directgame",
+            name="Direct Game",
+            exe="/usr/bin/launcher",
+            start_dir="/usr/bin",
+            launch="--play directgame",
+        )
+        data, _ = steam.add_shortcut_bytes(
+            data,
+            recomp_id="scriptgame",
+            name="Script Game",
+            exe=str(script),
+            start_dir=str(scripts),
+            launch="",
+        )
+        (cfg / "shortcuts.vdf").write_bytes(data)
+        ids = steam.steam_shortcut_ids(self.steam, data_dir=data_dir)
+        self.assertIn("directgame", ids)
+        self.assertIn("scriptgame", ids)
+
+        new, removed = steam.remove_shortcut_bytes(data, recomp_id="scriptgame", data_dir=data_dir)
+        self.assertEqual(removed, 1)
+        entries = dict(steam.parse_vdf(new)[0][1])
+        names = [dict(v)["AppName"] for _k, v in entries.items()]
+        self.assertIn("Direct Game", names)
+        self.assertNotIn("Script Game", names)
+
+    def test_missing_accounts_raise(self):
+        empty = self.root / "empty-steam"
+        (empty / "userdata" / "0").mkdir(parents=True)
+        with self.assertRaises(SteamError):
+            steam.write_shortcuts(
+                empty,
+                recomp_id="game",
+                name="Game",
+                exe="/bin/launcher",
+                start_dir="/bin",
+                launch="--play game",
+            )
+
+    def test_find_launcher_and_add_game_to_steam_without_restart(self):
+        apps = self.home / "Applications"
+        apps.mkdir(parents=True)
+        launcher = apps / "RecompLauncher.AppImage"
+        launcher.write_bytes(b"fake appimage")
+        launcher.chmod(0o755)
+        env = {"HOME": str(self.home), "PATH": "/usr/bin:/bin"}
+        found = steam.find_recomp_launcher(env, self.home / ".local/share/com.recomplauncher.app")
+        self.assertIsNotNone(found)
+        self.assertEqual(found.path, launcher)
+
+        result = steam.add_game_to_steam(
+            "belthasarproject",
+            {"name": "Belthasar", "game": "Chrono Trigger (SNES)", "path": str(self.root / "game")},
+            env=env,
+            data_dir=self.home / ".local/share/com.recomplauncher.app",
+            steam_root=self.steam,
+            restart=False,
+        )
+        self.assertEqual(result["name"], "Chrono Trigger (SNES)")
+        self.assertEqual(result["accounts"], 2)
+        self.assertEqual(result["launch"], "--play belthasarproject")
+        self.assertFalse(result["restarted"])
+        entries = dict(steam.parse_vdf((self.steam / "userdata" / "222" / "config" / "shortcuts.vdf").read_bytes())[0][1])
+        entry = dict(entries["0"])
+        self.assertEqual(entry["Exe"], f'"{launcher}"')
+        self.assertEqual(entry["LaunchOptions"], "--play belthasarproject")
+
+    def test_path_override_is_used(self):
+        exe = self.root / "custom-launcher"
+        exe.write_bytes(b"#!/bin/sh\n")
+        exe.chmod(0o755)
+        env = {"HOME": str(self.home), "PATH": "/usr/bin:/bin", "RECOMPDECK_RECOMPLAUNCHER_PATH": str(exe)}
+        found = steam.find_recomp_launcher(env)
+        self.assertEqual(found.path, exe)
+        self.assertEqual(found.kind, "binary")
+
+    def test_missing_launcher_fails_clearly(self):
+        env = {"HOME": str(self.root / "nohome"), "PATH": "/usr/bin:/bin"}
+        with self.assertRaises(SteamError):
+            steam.add_game_to_steam("x", {"name": "X"}, env=env, steam_root=self.steam, restart=False)
+
+
+class SteamRestartTests(unittest.TestCase):
+    def test_zombie_steam_process_is_ignored(self):
+        with mock.patch("recompdeck.steam._process_state", return_value="Z"):
+            self.assertFalse(steam._proc_process_is_steam("12345"))
+
+    def test_restart_closes_waits_and_starts_steam(self):
+        spawned = []
+        states = iter([True, False, False, True])
+
+        def fake_running(env=None):
+            return next(states, True)
+
+        env = {"HOME": "/home/deck", "PATH": "/usr/bin:/bin"}
+        with mock.patch("recompdeck.steam._steam_env", return_value=env), \
+             mock.patch("recompdeck.steam._steam_command", return_value=("steam", "/usr/bin/steam", "/usr/bin/steam")), \
+             mock.patch("recompdeck.steam.steam_running", side_effect=fake_running), \
+             mock.patch("recompdeck.steam._spawn_detached", side_effect=lambda cmd, e: spawned.append(cmd)), \
+             mock.patch("recompdeck.steam.time.sleep"):
+            result = steam.restart_steam(env=env, steam_root=Path("/home/deck/.local/share/Steam"), timeout=2, settle=0)
+        self.assertTrue(result["was_running"])
+        self.assertEqual(spawned, [["/usr/bin/steam", "-shutdown"], ["/usr/bin/steam"]])
+
+    def test_restart_fails_when_steam_does_not_close(self):
+        env = {"HOME": "/home/deck", "PATH": "/usr/bin:/bin"}
+        with mock.patch("recompdeck.steam._steam_env", return_value=env), \
+             mock.patch("recompdeck.steam._steam_command", return_value=("steam", "/usr/bin/steam", "/usr/bin/steam")), \
+             mock.patch("recompdeck.steam.steam_running", return_value=True), \
+             mock.patch("recompdeck.steam._spawn_detached"), \
+             mock.patch("recompdeck.steam.time.sleep"):
+            with self.assertRaises(SteamError):
+                steam.restart_steam(env=env, steam_root=Path("/tmp/steam"), timeout=0, settle=0)
+
+
+if __name__ == "__main__":
+    unittest.main()
