@@ -28,7 +28,7 @@ with the required top-level `RecompDeck/` folder in `release/`.
 | `recompdeck/plugin.py` | Decky async callables: snapshot, refresh, update, install, jobs, settings |
 | `recompdeck/service.py` | High-level service: snapshots, refresh, candidate/update orchestration, jobs |
 | `recompdeck/discovery.py` | RecompLauncher data folder discovery and running-process check |
-| `recompdeck/launcher.py` | RecompLauncher command discovery, official AppImage download/verification and launching for onboarding |
+| `recompdeck/launcher.py` | RecompLauncher command discovery (including Gear Lever `~/AppImages` and desktop-entry custom folders), official AppImage download/verification and launching for onboarding |
 | `recompdeck/library.py` | `library.json` reading/writing, backups and format checks |
 | `recompdeck/catalog.py` | Catalog loading and normalization |
 | `recompdeck/releases.py` | Release lookup, update selection and asset selection |

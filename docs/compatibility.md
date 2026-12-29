@@ -10,8 +10,10 @@
   RecompLauncher must have been started at least once and completed its one-time
   onboarding (`settings.setup_done` true) so its data folder, catalog and ROM
   scan exist. The RecompLauncher AppImage or executable must be in a standard
-  location (for example `~/Applications`) or be set with
-  `RECOMPDECK_RECOMPLAUNCHER_PATH`; Flatpak installations are detected. If
+  location (for example `~/Applications` or Gear Lever's `~/AppImages`, or a
+  custom Gear Lever folder referenced by a desktop entry) or be set with
+  `RECOMPDECK_RECOMPLAUNCHER_PATH`; Flatpak installations and running AppImages
+  are detected. If
   RecompLauncher is missing, RecompDeck can download and verify the official
   Linux AppImage into `~/Applications`; the user must then open it once to finish
   onboarding. Headless onboarding is not supported by RecompLauncher.

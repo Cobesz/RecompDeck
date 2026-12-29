@@ -97,7 +97,8 @@ and features.
 - **RecompLauncher** (required) installed and set up once so its data folder,
   `library.json`, ROM scan and library folder exist. If it is missing, the setup
   wizard can download the official Linux AppImage for you; open it once to finish
-  its welcome setup once.
+  its welcome setup. Existing Gear Lever / AppImageLauncher installs are detected,
+  including `~/AppImages` and custom Gear Lever folders.
 - **RecompLauncher's ROM folder** is used automatically as the local ROM
   library; using ES-DE system subfolders (`snes/`, `psx/`, `switch/`, etc.) is
   recommended so downloads, RetroDECK and RecompLauncher stay compatible.

@@ -22,7 +22,9 @@ is not currently listed in the Decky Store.
 1. **RecompLauncher is required.** It must be installed and set up once so its
    data folder, `library.json`, ROM scan and library folder exist. If it is
    missing, the setup wizard can download the official Linux AppImage and verify
-   its SHA-256; you then finish RecompLauncher's own welcome setup once.
+   its SHA-256; you then finish RecompLauncher's own welcome setup once. Installed
+   AppImages are detected in `~/Applications`, Gear Lever's `~/AppImages` folder,
+   custom Gear Lever folders via desktop entries, PATH and Flatpak installs.
 2. **RecompLauncher's ROM folder** becomes your local ROM library automatically;
    using ES-DE system subfolders (for example `snes/`, `psx/`, `switch/`) is
    recommended so downloads, RetroDECK and RecompLauncher stay compatible.

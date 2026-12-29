@@ -108,6 +108,97 @@ class LauncherFilesTests(unittest.TestCase):
             self.assertEqual(calls[0][2]["expected_sha256"], digest)
             self.assertEqual(calls[0][2]["expected_size"], len(payload))
 
+    def test_find_launcher_in_gear_lever_default_appimages_folder(self):
+        with tempfile.TemporaryDirectory() as td:
+            home = Path(td)
+            app_dir = home / "AppImages"
+            app_dir.mkdir()
+            appimage = app_dir / "recomplauncher.appimage"
+            appimage.write_bytes(b"x")
+            appimage.chmod(0o755)
+            found = launcher.find_recomp_launcher({"HOME": str(home), "PATH": "/usr/bin:/bin"})
+            self.assertIsNotNone(found)
+            self.assertEqual(found.path, appimage)
+            self.assertEqual(found.kind, "appimage")
+
+    def test_find_launcher_from_gearlever_desktop_entry_custom_folder(self):
+        with tempfile.TemporaryDirectory() as td:
+            home = Path(td)
+            custom = home / "My Apps"
+            custom.mkdir()
+            appimage = custom / "recomplauncher.appimage"
+            appimage.write_bytes(b"x")
+            appimage.chmod(0o755)
+            desktop_dir = home / ".local" / "share" / "applications"
+            desktop_dir.mkdir(parents=True)
+            (desktop_dir / "recomplauncher.desktop").write_text(
+                "[Desktop Entry]\n"
+                "Type=Application\n"
+                "Name=RecompLauncher\n"
+                f'Exec="{appimage}" %u\n'
+                f"TryExec={appimage}\n",
+                encoding="utf-8",
+            )
+            found = launcher.find_recomp_launcher({"HOME": str(home), "PATH": "/usr/bin:/bin"})
+            self.assertIsNotNone(found)
+            self.assertEqual(found.path, appimage)
+
+    def test_gearlever_desktop_entry_uses_x_appimage_name_for_renamed_file(self):
+        with tempfile.TemporaryDirectory() as td:
+            home = Path(td)
+            folder = home / "CustomApps"
+            folder.mkdir()
+            appimage = folder / "custom_app.appimage"
+            appimage.write_bytes(b"x")
+            appimage.chmod(0o755)
+            xdg_data = home / "xdg-data"
+            desktop_dir = xdg_data / "applications"
+            desktop_dir.mkdir(parents=True)
+            (desktop_dir / "custom_app.desktop").write_text(
+                "[Desktop Entry]\n"
+                "Type=Application\n"
+                "Name=Custom App\n"
+                "X-AppImage-Name=RecompLauncher\n"
+                f"Exec={appimage} %U\n",
+                encoding="utf-8",
+            )
+            found = launcher.find_recomp_launcher(
+                {
+                    "HOME": str(home),
+                    "PATH": "/usr/bin:/bin",
+                    "XDG_DATA_HOME": str(xdg_data),
+                }
+            )
+            self.assertIsNotNone(found)
+            self.assertEqual(found.path, appimage)
+
+    def test_stale_or_unrelated_desktop_entries_are_skipped(self):
+        with tempfile.TemporaryDirectory() as td:
+            home = Path(td)
+            folder = home / "Apps"
+            folder.mkdir()
+            not_appimage = folder / "other-tool"
+            not_appimage.write_text("not an appimage", encoding="utf-8")
+            not_appimage.chmod(0o755)
+            desktop_dir = home / ".local" / "share" / "applications"
+            desktop_dir.mkdir(parents=True)
+            (desktop_dir / "stale.desktop").write_text(
+                "[Desktop Entry]\n"
+                "Name=RecompLauncher\n"
+                f"Exec={folder / 'missing.AppImage'}\n",
+                encoding="utf-8",
+            )
+            (desktop_dir / "wrong.desktop").write_text(
+                "[Desktop Entry]\n"
+                "Name=RecompLauncher\n"
+                "X-AppImage-Name=RecompLauncher\n"
+                f"Exec={not_appimage}\n",
+                encoding="utf-8",
+            )
+            with mock.patch("recompdeck.launcher._flatpak_command", return_value=None):
+                found = launcher.find_recomp_launcher({"HOME": str(home), "PATH": "/usr/bin:/bin"})
+            self.assertIsNone(found)
+
     def test_open_launcher_runs_installed_command(self):
         with tempfile.TemporaryDirectory() as td:
             home = Path(td)

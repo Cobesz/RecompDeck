@@ -1,16 +1,13 @@
-Automatic save sync between installed recomps and RomM.
+Improve RecompLauncher detection for Gear Lever installs.
 
 ## What's changed
 
-- Recomp saves now appear under **Settings → Save Sync → Recomps** with a
-  **Saves** modal for manual snapshot upload and backup-first restore.
-- With auto-sync enabled, RecompDeck downloads a newer RomM snapshot before a
-  recomp starts and uploads a fresh snapshot automatically as soon as the game
-  closes. Failed uploads stay pending and retry.
-- Save locations come from the recomp manifest, catalog or player folders.
-  Snapshots use a RecompLauncher-compatible zip format and a separate RomM
-  namespace, so RetroDECK saves stay separate.
-- Proton/Windows recomps and multi-game per-game saves are not supported yet.
+- RecompLauncher is now detected in Gear Lever's default `~/AppImages` folder,
+  including renamed or lower-case AppImages.
+- Gear Lever integrations in a custom folder are found through desktop entries
+  and their `Exec`/`TryExec` paths. Stale or unrelated entries are ignored.
+- Existing `~/Applications`, Flatpak, running-app and manual override detection
+  stays unchanged.
 
 Install or update the plugin ZIP from **Assets** (not **Source code**), through
 Decky Loader. See the [user guide](user-guide.md) for setup and usage.

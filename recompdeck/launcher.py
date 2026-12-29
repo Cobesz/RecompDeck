@@ -5,6 +5,7 @@ from __future__ import annotations
 import os
 import pwd
 import re
+import shlex
 import shutil
 import signal
 import subprocess
@@ -123,6 +124,7 @@ def find_recomp_launcher(
         return flatpak
 
     directories = [
+        home / "AppImages",
         home / "Applications",
         home / "Downloads",
         home / "Desktop",
@@ -132,30 +134,175 @@ def find_recomp_launcher(
         Path("/usr/local/bin"),
         Path("/usr/bin"),
     ]
-    found: list[Path] = []
+    found: dict[Path, None] = {}
+    seen_names: set[str] = set()
     for directory in directories:
         try:
             items = list(directory.iterdir())
         except OSError:
             continue
         for path in items:
+            try:
+                key = str(path.resolve(strict=False))
+            except OSError:
+                key = str(path)
+            if key in seen_names:
+                continue
+            seen_names.add(key)
             if _path_is_launcher(path):
-                found.append(path)
+                found[path] = None
+
+    # Gear Lever integrates AppImages in ~/.local/share/applications (or the
+    # XDG data home) with Exec/TryExec pointing at the managed AppImage. This
+    # also finds AppImages in a custom Gear Lever folder.
+    desktop_paths = _desktop_entry_launchers(home, env)
+    for path in desktop_paths:
+        try:
+            key = str(path.resolve(strict=False))
+        except OSError:
+            key = str(path)
+        if key in seen_names:
+            continue
+        seen_names.add(key)
+        found[path] = None
+
     if not found:
         return None
 
     def rank(path: Path) -> tuple:
         low = path.name.lower()
+        try:
+            mtime = path.stat().st_mtime
+        except OSError:
+            mtime = 0.0
         return (
+            0 if path in desktop_paths else 1,
             0 if low == "recomplauncher.appimage" else 1,
             0 if path.suffix.lower() == ".appimage" else 1,
+            -mtime,
             len(str(path)),
             str(path).lower(),
         )
 
-    found.sort(key=rank)
-    chosen = found[0]
+    chosen = sorted(found, key=rank)[0]
     return LauncherCommand(chosen, [], "appimage" if chosen.suffix.lower() == ".appimage" else "binary")
+
+
+def _desktop_app_dirs(home: Path, env: dict[str, str]) -> list[Path]:
+    dirs: list[Path] = []
+    xdg_data = str(env.get("XDG_DATA_HOME") or "").strip()
+    if xdg_data:
+        dirs.append(Path(xdg_data).expanduser() / "applications")
+    dirs.append(home / ".local" / "share" / "applications")
+    out: list[Path] = []
+    seen: set[str] = set()
+    for directory in dirs:
+        key = str(directory)
+        if key not in seen:
+            seen.add(key)
+            out.append(directory)
+    return out
+
+
+def _desktop_exec_paths(exec_line: str, home: Path) -> list[Path]:
+    """Extract executable path candidates from a desktop entry Exec/TryExec line."""
+    text = str(exec_line or "").strip()
+    if not text:
+        return []
+    try:
+        tokens = shlex.split(text, posix=True)
+    except ValueError:
+        tokens = text.split()
+    out: list[Path] = []
+    index = 0
+    while index < len(tokens):
+        token = tokens[index]
+        if token == "env":
+            index += 1
+            while index < len(tokens) and ("=" in tokens[index] and not tokens[index].startswith("/")):
+                index += 1
+            continue
+        if re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*=.*", token):
+            index += 1
+            continue
+        break
+    if index < len(tokens):
+        token = tokens[index]
+        if token.startswith("%"):
+            token = ""
+        if token:
+            path = Path(token).expanduser()
+            if not path.is_absolute():
+                path = home / path
+            out.append(path)
+    return out
+
+
+def _desktop_entry_launchers(home: Path, env: dict[str, str]) -> list[Path]:
+    """Find RecompLauncher AppImages referenced by Gear Lever/desktop entries."""
+    out: list[Path] = []
+    seen: set[str] = set()
+    for directory in _desktop_app_dirs(home, env):
+        try:
+            entries = sorted(directory.iterdir(), key=lambda p: p.name.casefold())
+        except OSError:
+            continue
+        for entry in entries:
+            if entry.suffix.lower() != ".desktop":
+                continue
+            try:
+                if not entry.is_file() or entry.stat().st_size > 256 * 1024:
+                    continue
+                text = entry.read_text(encoding="utf-8", errors="replace")
+            except OSError:
+                continue
+            fields: dict[str, str] = {}
+            in_main = False
+            for raw_line in text.splitlines():
+                line = raw_line.strip()
+                if not line or line.startswith("#"):
+                    continue
+                if line.startswith("["):
+                    if line == "[Desktop Entry]":
+                        in_main = True
+                        continue
+                    if in_main:
+                        break
+                    continue
+                if not in_main or "=" not in line:
+                    continue
+                key, value = line.split("=", 1)
+                fields[key.strip()] = value.strip()
+            if not fields:
+                continue
+            hints = " ".join(
+                fields.get(key, "")
+                for key in ("Name", "X-AppImage-Name", "StartupWMClass")
+            ).casefold()
+            hint_match = "recomplauncher" in re.sub(r"[^a-z0-9]+", "", hints) or "recomp-launcher" in hints
+            candidates: list[Path] = []
+            for key in ("TryExec", "Exec"):
+                candidates.extend(_desktop_exec_paths(fields.get(key, ""), home))
+            for path in candidates:
+                try:
+                    if path.is_symlink():
+                        resolved = path.resolve(strict=True)
+                    else:
+                        resolved = path
+                    if not resolved.is_file() or not os.access(resolved, os.X_OK):
+                        continue
+                except OSError:
+                    continue
+                if _path_is_launcher(resolved) or (
+                    hint_match
+                    and path.suffix.lower() == ".appimage"
+                    and os.access(resolved, os.X_OK)
+                ):
+                    key = str(resolved)
+                    if key not in seen:
+                        seen.add(key)
+                        out.append(path)
+    return out
 
 
 def _valid_sha256(value: object) -> Optional[str]:

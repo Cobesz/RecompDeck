@@ -1,5 +1,17 @@
 # Changelog
 
+## v0.6.1 — Detect Gear Lever RecompLauncher installs
+
+- Detect RecompLauncher AppImages managed by Gear Lever in its default
+  `~/AppImages` folder, including lower-case or versioned filenames.
+- Discover integrated AppImages in a custom Gear Lever folder by reading user
+  desktop entries (`~/.local/share/applications` or `$XDG_DATA_HOME/applications`)
+  and resolving their `Exec`/`TryExec` paths; `X-AppImage-Name`/desktop names
+  also recognise renamed appimages.
+- Keep manual overrides, running-process detection, Flatpak and existing
+  `~/Applications` installs working; stale or unrelated desktop entries are
+  ignored.
+
 ## v0.6.0 — Recomp save sync with RomM
 
 - Add RecompLauncher-compatible save snapshots for installed recomps: resolve save
