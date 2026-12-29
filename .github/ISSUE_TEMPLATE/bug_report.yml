@@ -1,0 +1,27 @@
+name: Bug report
+description: Report a setup, update, install or QAM problem.
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Search existing issues first. For vulnerabilities use the [security policy](https://github.com/Cobesz/RecompDeck/security/policy).
+        Do not share ROMs, keys, saves, account files, tokens, local paths or unsanitized logs.
+  - type: textarea
+    id: versions
+    attributes:
+      label: Plugin, Decky Loader, RecompLauncher and OS versions
+      description: Include the Linux distribution and whether you used QAM or desktop Steam.
+    validations:
+      required: true
+  - type: textarea
+    id: problem
+    attributes:
+      label: What happened, and what did you expect?
+      description: Give steps. Say whether the issue is checking updates, installing, setup, extraction, or the UI.
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: Optional sanitized diagnostics
+      description: Relevant excerpts only. Remove personal paths, ROM locations, keys, tokens, account data and saves.

@@ -1,0 +1,15 @@
+name: Feature request
+description: Suggest an improvement.
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Search existing requests first. RecompLauncher's profile format and release rules belong upstream.
+        Do not include ROMs, keys, saves, account data or personal paths.
+  - type: textarea
+    id: suggestion
+    attributes:
+      label: What problem would this solve?
+      description: Explain the use case and the improvement. Mention the RecompLauncher profile feature if relevant.
+    validations:
+      required: true

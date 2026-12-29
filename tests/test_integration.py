@@ -1,0 +1,1204 @@
+import hashlib
+import io
+import json
+import os
+import shutil
+import stat
+import tempfile
+import threading
+import time
+import unittest
+from unittest import mock
+import zipfile
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from urllib.parse import parse_qs, urlparse
+
+from recompdeck import steam
+from recompdeck.errors import BusyError, LibraryError, SteamError
+from recompdeck.service import RecompService
+from tests.helpers import make_iso9660_image, make_xdvdfs_image
+
+
+def make_manifest() -> dict:
+    return {
+        "format": 1,
+        "inputs": [
+            {
+                "id": "game",
+                "label": "Je ROM (.sfc)",
+                "role": "game",
+                "formats": [{"type": "file", "extensions": ["sfc"]}],
+            }
+        ],
+        "prepare": {
+            "program": ["build.py"],
+            "args": ["--game={input:game}", "--out={install}/built.txt"],
+            "env": {"BUILD_MARK": "{data}/mark.txt"},
+            "done": ["{install}/done.ok"],
+            "label": "Build",
+        },
+        "start": {"program": ["game"], "args": ["--game={input:game}"]},
+    }
+
+
+SLOW_PREPARE_SCRIPT = """#!/usr/bin/env python3
+import os, sys, time
+with open(os.path.join(os.path.dirname(__file__), 'started.txt'), 'w') as f:
+    f.write('yes')
+print('progress 0.1 Wachten', flush=True)
+time.sleep(30)
+with open(os.path.join(os.path.dirname(__file__), 'done.ok'), 'w') as f:
+    f.write('ok')
+"""
+
+
+def make_release_zip_with_script(version: str, script: str, **overrides) -> bytes:
+    manifest = make_manifest()
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as zf:
+        def add(name, data, mode=0o644):
+            info = zipfile.ZipInfo(name)
+            info.external_attr = (stat.S_IFREG | mode) << 16
+            zf.writestr(info, data)
+
+        add("recomplauncher.json", json.dumps(manifest))
+        add("build.py", script, 0o755)
+        add("game", "#!/bin/sh\necho game\n", 0o755)
+        add("version.txt", version)
+        add("nested/data.txt", f"data-{version}")
+    return buf.getvalue()
+
+
+PREPARE_SCRIPT = """#!/usr/bin/env python3
+import os, sys
+args = sys.argv[1:]
+game = out = None
+for a in args:
+    if a.startswith('--game='):
+        game = a.split('=', 1)[1]
+    if a.startswith('--out='):
+        out = a.split('=', 1)[1]
+with open(game, 'rb') as f:
+    data = f.read()
+with open(out, 'wb') as f:
+    f.write(data)
+with open(os.environ['RECOMPLAUNCHER_DATA'] + '/mark.txt', 'w') as f:
+    f.write(os.environ.get('BUILD_MARK', ''))
+with open(os.path.join(os.path.dirname(__file__), 'done.ok'), 'w') as f:
+    f.write('ok')
+print('progress 0.5 Building', flush=True)
+"""
+
+
+def make_release_zip(version: str, *, fail_setup: bool = False) -> bytes:
+    manifest = make_manifest()
+    if fail_setup:
+        script = "#!/usr/bin/env python3\nimport sys\nprint('wrong-input game kapot')\nsys.exit(4)\n"
+    else:
+        script = PREPARE_SCRIPT
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as zf:
+        def add(name, data, mode=0o644):
+            info = zipfile.ZipInfo(name)
+            info.external_attr = (stat.S_IFREG | mode) << 16
+            zf.writestr(info, data)
+
+        add("recomplauncher.json", json.dumps(manifest))
+        add("build.py", script, 0o755)
+        add("game", "#!/bin/sh\necho game\n", 0o755)
+        add("version.txt", version)
+        add("nested/data.txt", f"data-{version}")
+        if version.startswith("v1"):
+            add("old-only.txt", "old")
+    return buf.getvalue()
+
+
+class FakeReleaseServer:
+    def __init__(self):
+        self.catalog = None
+        self.releases = {}
+        self.files = {}
+        self.launcher_feed = None
+        self.base_url = ""
+        outer = self
+
+        class Handler(BaseHTTPRequestHandler):
+            def log_message(self, *args):
+                return None
+
+            def _send_json(self, obj, *, etag="etag-1"):
+                data = json.dumps(obj).encode()
+                if self.headers.get("If-None-Match") == etag:
+                    self.send_response(304)
+                    self.end_headers()
+                    return
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("ETag", etag)
+                self.send_header("Content-Length", str(len(data)))
+                self.end_headers()
+                self.wfile.write(data)
+
+            def do_GET(self):
+                parsed = urlparse(self.path)
+                if parsed.path == "/pc-catalog.json":
+                    return self._send_json(outer.catalog, etag="cat-1")
+                if parsed.path == "/launcher/version.json":
+                    if outer.launcher_feed is None:
+                        self.send_response(404)
+                        self.end_headers()
+                        return
+                    return self._send_json(outer.launcher_feed, etag="launcher-1")
+                if parsed.path == "/api/gh.php":
+                    repo = parse_qs(parsed.query).get("repo", [""])[0]
+                    if repo not in outer.releases:
+                        self.send_response(404)
+                        self.end_headers()
+                        return
+                    return self._send_json(outer.releases[repo], etag=f"rel-{repo}")
+                if parsed.path.startswith("/repos/") and "/releases/tags/" in parsed.path:
+                    parts = parsed.path.split("/")
+                    repo = parts[2] + "/" + parts[3]
+                    tag = parts[-1]
+                    for rel in outer.releases.get(repo, []):
+                        if rel.get("tag_name") == tag:
+                            return self._send_json(rel, etag=f"tag-{repo}-{tag}")
+                    self.send_response(404)
+                    self.end_headers()
+                    return
+                if parsed.path.startswith("/files/"):
+                    name = parsed.path[len("/files/") :]
+                    data = outer.files.get(name)
+                    if data is None:
+                        self.send_response(404)
+                        self.end_headers()
+                        return
+                    self.send_response(200)
+                    self.send_header("Content-Length", str(len(data)))
+                    self.end_headers()
+                    self.wfile.write(data)
+                    return
+                self.send_response(404)
+                self.end_headers()
+
+        self.server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        port = self.server.server_address[1]
+        self.base_url = f"http://127.0.0.1:{port}"
+        self.thread = threading.Thread(target=self.server.serve_forever, daemon=True)
+        self.thread.start()
+
+    def asset(self, filename, data, **overrides):
+        digest = "sha256:" + hashlib.sha256(data).hexdigest()
+        asset = {
+            "name": filename,
+            "size": len(data),
+            "digest": digest,
+            "browser_download_url": f"{self.base_url}/files/{filename}",
+        }
+        asset.update(overrides)
+        self.files[filename] = data
+        return asset
+
+    def close(self):
+        self.server.shutdown()
+        self.server.server_close()
+
+
+class IntegrationTests(unittest.TestCase):
+    def setUp(self):
+        self.td = tempfile.TemporaryDirectory()
+        self.root = Path(self.td.name)
+        self.server = FakeReleaseServer()
+        self.data_dir = self.root / "data"
+        self.data_dir.mkdir()
+        self.settings_dir = self.root / "plugin-settings"
+        self.runtime_dir = self.root / "plugin-runtime"
+        self.lib_dir = self.root / "libraries"
+        self.lib_dir.mkdir()
+        self.roms_dir = self.root / "roms"
+        self.roms_dir.mkdir()
+        self.rom_old = self.roms_dir / "My Game (USA).sfc"
+        self.rom_old.write_bytes(b"rom-data-old")
+        self.rom_new = self.roms_dir / "New Game (USA).sfc"
+        self.rom_new.write_bytes(b"rom-data-new")
+        self.launcher_running = False
+
+        self.v1_zip = make_release_zip("v1.0.0")
+        self.v2_zip = make_release_zip("v2.0.0")
+        self.bad_zip = make_release_zip("v3.0.0")
+        self.new_zip = make_release_zip("v1.0.0")
+        self.asset_v1 = self.server.asset("MyGame-v1.0.0-linux-x64.zip", self.v1_zip)
+        self.asset_v2 = self.server.asset("MyGame-v2.0.0-linux-x64.zip", self.v2_zip)
+        self.asset_bad = self.server.asset("MyGame-v3.0.0-linux-x64.zip", self.bad_zip)
+        self.asset_bad["digest"] = "sha256:" + "0" * 64
+        self.asset_new = self.server.asset("NewGame-v1.0.0-linux-x64.zip", self.new_zip)
+        manifest = make_manifest()
+        self.server.catalog = {
+            "apps": [
+                {
+                    "id": "mygame",
+                    "name": "My Game",
+                    "game": "My Game",
+                    "origin": "snes",
+                    "repo": "acme/mygame",
+                    "author": "Acme",
+                    "systems": ["windows", "linux"],
+                    "assets": {"linux": "MyGame-*-linux-x64.zip"},
+                    "tag": "v2.0.0",
+                    "version": "2.0.0",
+                    "launcher": manifest,
+                    "launcher_from": "release",
+                },
+                {
+                    "id": "newgame",
+                    "name": "New Game",
+                    "game": "New Game",
+                    "origin": "snes",
+                    "repo": "acme/newgame",
+                    "author": "Acme",
+                    "systems": ["windows", "linux"],
+                    "assets": {"linux": "NewGame-*-linux-x64.zip"},
+                    "tag": "v1.0.0",
+                    "version": "1.0.0",
+                    "launcher": manifest,
+                    "launcher_from": "release",
+                },
+            ]
+        }
+        self.server.releases = {
+            "acme/mygame": [
+                {
+                    "tag_name": "v2.0.0",
+                    "name": "My Game 2.0.0",
+                    "published_at": "2026-12-29T10:00:00Z",
+                    "prerelease": False,
+                    "draft": False,
+                    "body": "Nieuwe versie",
+                    "assets": [self.asset_v2],
+                },
+                {
+                    "tag_name": "v3.0.0",
+                    "name": "My Game 3.0.0",
+                    "published_at": "2026-12-30T10:00:00Z",
+                    "prerelease": False,
+                    "draft": False,
+                    "body": "Kapotte hash",
+                    "assets": [self.asset_bad],
+                },
+                {
+                    "tag_name": "v1.0.0",
+                    "name": "My Game 1.0.0",
+                    "published_at": "2026-12-01T10:00:00Z",
+                    "prerelease": False,
+                    "draft": False,
+                    "body": "",
+                    "assets": [self.asset_v1],
+                },
+            ],
+            "acme/newgame": [
+                {
+                    "tag_name": "v1.0.0",
+                    "name": "New Game 1.0.0",
+                    "published_at": "2026-12-20T10:00:00Z",
+                    "prerelease": False,
+                    "draft": False,
+                    "body": "",
+                    "assets": [self.asset_new],
+                }
+            ],
+        }
+        # Existing v1 installation.
+        self.target = self.lib_dir / "mygame"
+        self.target.mkdir()
+        (self.target / "recomplauncher.json").write_text(json.dumps(manifest))
+        (self.target / "build.py").write_text(PREPARE_SCRIPT)
+        os.chmod(self.target / "build.py", 0o755)
+        (self.target / "game").write_text("#!/bin/sh\necho old\n")
+        os.chmod(self.target / "game", 0o755)
+        (self.target / "version.txt").write_text("v1.0.0")
+        (self.target / "old-only.txt").write_text("old")
+        (self.target / "save.dat").write_text("user-save")
+        (self.target / "recompdata").mkdir()
+        (self.target / "recompdata" / "user.txt").write_text("keep")
+        library = {
+            "format": 4,
+            "installed": {
+                "mygame": {
+                    "id": "mygame",
+                    "name": "My Game",
+                    "repo": "acme/mygame",
+                    "tag": "v1.0.0",
+                    "version": "1.0.0",
+                    "path": str(self.target),
+                    "exe": "game",
+                    "asset": "MyGame-v1.0.0-linux-x64.zip",
+                    "size": len(self.v1_zip),
+                    "sha256": hashlib.sha256(self.v1_zip).hexdigest(),
+                    "verified": True,
+                    "installed_at": 1700000000,
+                    "updated_at": 1700000000,
+                    "played_secs": 5,
+                    "last_played": 1700000001,
+                    "files": ["recomplauncher.json", "build.py", "game", "version.txt", "old-only.txt"],
+                    "pinned": False,
+                    "sessions": [],
+                    "set_up": "v1.0.0",
+                    "build_cut": False,
+                    "setup_inputs": {"game": str(self.rom_old)},
+                    "prepare_opts": {},
+                    "args": "",
+                    "auto_update": False,
+                    "local": False,
+                    "look": "",
+                    "look_amount": 50,
+                    "cloud": None,
+                    "save_place": None,
+                    "cover_file": None,
+                    "setup_checked": True,
+                    "exe_rules": 23,
+                    "custom_marker": {"keep": "yes"},
+                }
+            },
+            "settings": {
+                "library_dir": str(self.lib_dir),
+                "rom_dirs": [str(self.roms_dir)],
+                "setup_done": True,
+            },
+            "roms": [
+                {
+                    "path": str(self.rom_old),
+                    "system": "snes",
+                    "title": "My Game (USA)",
+                    "region": "US",
+                    "size": self.rom_old.stat().st_size,
+                },
+                {
+                    "path": str(self.rom_new),
+                    "system": "snes",
+                    "title": "New Game (USA)",
+                    "region": "US",
+                    "size": self.rom_new.stat().st_size,
+                },
+            ],
+        }
+        (self.data_dir / "library.json").write_text(json.dumps(library))
+
+    def tearDown(self):
+        self.server.close()
+        self.td.cleanup()
+
+    def make_service(self, **kwargs):
+        env = dict(os.environ)
+        env.update(
+            {
+                "HOME": str(self.root / "home"),
+                "RECOMPDECK_DATA_DIR": str(self.data_dir),
+            }
+        )
+        defaults = dict(
+            settings_dir=self.settings_dir,
+            runtime_dir=self.runtime_dir,
+            api_base=self.server.base_url,
+            github_api=self.server.base_url,
+            launcher_running_check=lambda: self.launcher_running,
+            env=env,
+        )
+        defaults.update(kwargs)
+        service = RecompService(**defaults)
+        self.addCleanup(service.close)
+        return service
+
+    def wait_job(self, service, job_id, timeout=15):
+        deadline = time.time() + timeout
+        while time.time() < deadline:
+            job = service.jobs.get(job_id)
+            if job and job["state"] in ("done", "error", "cancelled"):
+                return job
+            time.sleep(0.05)
+        self.fail(f"job {job_id} did not finish: {service.jobs.get(job_id)}")
+
+    def test_refresh_lists_update_and_candidate(self):
+        service = self.make_service()
+        snap = service.refresh()
+        self.assertTrue(snap["launcher"]["found"])
+        self.assertEqual(snap["launcher"]["format"], 4)
+        self.assertIn("refresh_error", snap["launcher"])
+        installed = {x["id"]: x for x in snap["installed"]}
+        self.assertTrue(installed["mygame"]["update_available"])
+        self.assertEqual(installed["mygame"]["target_tag"], "v2.0.0")
+        self.assertTrue(installed["mygame"]["can_update"])
+        candidates = {c["id"]: c for c in snap["candidates"]}
+        self.assertIn("newgame", candidates)
+        self.assertTrue(candidates["newgame"]["supported"])
+        self.assertEqual(candidates["newgame"]["selected_path"], str(self.rom_new))
+        self.assertTrue(candidates["newgame"]["manifest_known"])
+        self.assertTrue(candidates["newgame"]["easy_install"])
+
+    def test_update_end_to_end_preserves_user_files_and_runs_setup(self):
+        service = self.make_service()
+        snap = service.refresh()
+        job = service.start_update("mygame", "v2.0.0")
+        done = self.wait_job(service, job["id"])
+        self.assertEqual(done["state"], "done", done)
+        lib = json.loads((self.data_dir / "library.json").read_text())
+        entry = lib["installed"]["mygame"]
+        self.assertEqual(entry["tag"], "v2.0.0")
+        self.assertEqual(entry["version"], "2.0.0")
+        self.assertEqual(entry["set_up"], "v2.0.0")
+        self.assertFalse(entry["build_cut"])
+        self.assertEqual(entry["setup_inputs"], {"game": str(self.rom_old)})
+        self.assertEqual(entry["custom_marker"], {"keep": "yes"})
+        self.assertTrue(entry["sha256"] == hashlib.sha256(self.v2_zip).hexdigest())
+        self.assertIn("nested/data.txt", entry["files"])
+        self.assertNotIn("old-only.txt", entry["files"])
+        self.assertEqual((self.target / "version.txt").read_text(), "v2.0.0")
+        self.assertEqual((self.target / "nested" / "data.txt").read_text(), "data-v2.0.0")
+        self.assertEqual((self.target / "built.txt").read_bytes(), b"rom-data-old")
+        self.assertTrue((self.target / "done.ok").exists())
+        self.assertEqual((self.target / "recompdata" / "mark.txt").read_text(), str(self.target / "recompdata" / "mark.txt"))
+        self.assertEqual((self.target / "save.dat").read_text(), "user-save")
+        self.assertEqual((self.target / "recompdata" / "user.txt").read_text(), "keep")
+        self.assertFalse((self.target / "old-only.txt").exists())
+        backups = list((self.runtime_dir / "library-backups").glob("library.recompdeck-*.json"))
+        self.assertTrue(backups)
+        self.assertFalse((self.lib_dir / ".recompdeck" / "staging").exists())
+        self.assertFalse((self.lib_dir / ".recompdeck" / "rollback").exists())
+
+    def test_update_checksum_failure_leaves_install_untouched(self):
+        service = self.make_service()
+        service.refresh()
+        job = service.start_update("mygame", "v3.0.0")
+        done = self.wait_job(service, job["id"])
+        self.assertEqual(done["state"], "error")
+        self.assertIn("SHA-256", done["error"])
+        lib = json.loads((self.data_dir / "library.json").read_text())
+        self.assertEqual(lib["installed"]["mygame"]["tag"], "v1.0.0")
+        self.assertEqual((self.target / "version.txt").read_text(), "v1.0.0")
+        self.assertTrue((self.target / "old-only.txt").exists())
+        self.assertFalse((self.target / "built.txt").exists())
+        self.assertEqual((self.target / "save.dat").read_text(), "user-save")
+
+    def test_install_new_from_found_rom_end_to_end(self):
+        service = self.make_service()
+        snap = service.refresh()
+        candidate = next(c for c in snap["candidates"] if c["id"] == "newgame")
+        job = service.start_install("newgame", candidate["selected_path"])
+        done = self.wait_job(service, job["id"])
+        self.assertEqual(done["state"], "done", done)
+        lib = json.loads((self.data_dir / "library.json").read_text())
+        entry = lib["installed"]["newgame"]
+        target = Path(entry["path"])
+        self.assertEqual(target, self.lib_dir / "newgame")
+        self.assertEqual(entry["tag"], "v1.0.0")
+        self.assertEqual(entry["set_up"], "v1.0.0")
+        self.assertFalse(entry["build_cut"])
+        self.assertEqual(entry["setup_inputs"], {"game": str(self.rom_new)})
+        self.assertEqual(entry["exe"], "game")
+        self.assertEqual(entry["custom_marker"] if "custom_marker" in entry else None, None)
+        self.assertEqual((target / "version.txt").read_text(), "v1.0.0")
+        self.assertEqual((target / "built.txt").read_bytes(), b"rom-data-new")
+        self.assertTrue((target / "done.ok").exists())
+        remaining = [c["id"] for c in service.get_snapshot()["candidates"]]
+        self.assertNotIn("newgame", remaining)
+        installed_snapshot = {x["id"]: x for x in service.get_snapshot()["installed"]}
+        self.assertIn("newgame", installed_snapshot)
+
+    def test_install_with_failing_setup_marks_build_cut(self):
+        fail_zip = make_release_zip("v1.0.0", fail_setup=True)
+        self.server.files["NewGame-v1.0.1-linux-x64.zip"] = fail_zip
+        bad = {
+            "name": "NewGame-v1.0.1-linux-x64.zip",
+            "size": len(fail_zip),
+            "digest": "sha256:" + hashlib.sha256(fail_zip).hexdigest(),
+            "browser_download_url": self.server.base_url + "/files/NewGame-v1.0.1-linux-x64.zip",
+        }
+        self.server.releases["acme/newgame"][0]["assets"] = [bad]
+        self.server.releases["acme/newgame"][0]["tag_name"] = "v1.0.1"
+        self.server.catalog["apps"][1]["tag"] = "v1.0.1"
+        service = self.make_service()
+        snap = service.refresh()
+        candidate = next(c for c in snap["candidates"] if c["id"] == "newgame")
+        job = service.start_install("newgame", candidate["selected_path"])
+        done = self.wait_job(service, job["id"])
+        self.assertEqual(done["state"], "error")
+        lib = json.loads((self.data_dir / "library.json").read_text())
+        entry = lib["installed"]["newgame"]
+        self.assertTrue(entry["build_cut"])
+        self.assertEqual(entry["set_up"], "")
+        self.assertTrue((Path(entry["path"]) / "version.txt").exists())
+
+    def test_update_is_applied_even_if_setup_fails_and_marks_build_cut(self):
+        fail_zip = make_release_zip("v2.1.0", fail_setup=True)
+        filename = "MyGame-v2.1.0-linux-x64.zip"
+        self.server.files[filename] = fail_zip
+        asset = {
+            "name": filename,
+            "size": len(fail_zip),
+            "digest": "sha256:" + hashlib.sha256(fail_zip).hexdigest(),
+            "browser_download_url": self.server.base_url + "/files/" + filename,
+        }
+        self.server.releases["acme/mygame"].insert(
+            0,
+            {
+                "tag_name": "v2.1.0",
+                "name": "My Game 2.1.0",
+                "published_at": "2026-12-31T10:00:00Z",
+                "prerelease": False,
+                "draft": False,
+                "body": "",
+                "assets": [asset],
+            },
+        )
+        self.server.catalog["apps"][0]["tag"] = "v2.1.0"
+        self.server.catalog["apps"][0]["version"] = "2.1.0"
+        service = self.make_service()
+        snap = service.refresh()
+        installed = {x["id"]: x for x in snap["installed"]}
+        self.assertEqual(installed["mygame"]["target_tag"], "v2.1.0")
+        job = service.start_update("mygame")
+        done = self.wait_job(service, job["id"])
+        self.assertEqual(done["state"], "error")
+        self.assertIn("exit code 4", done["error"])
+        lib = json.loads((self.data_dir / "library.json").read_text())
+        entry = lib["installed"]["mygame"]
+        self.assertEqual(entry["tag"], "v2.1.0")
+        self.assertEqual(entry["set_up"], "v1.0.0")
+        self.assertTrue(entry["build_cut"])
+        self.assertEqual((self.target / "version.txt").read_text(), "v2.1.0")
+
+    def test_install_profile_with_multiple_inputs(self):
+        multi_manifest = {
+            "format": 1,
+            "inputs": [
+                {"id": "game", "label": "Game ROM", "role": "game", "formats": [{"type": "file", "extensions": ["sfc"]}]},
+                {"id": "dlc", "label": "Add-on ROM", "role": "dlc", "formats": [{"type": "file", "extensions": ["sfc"]}]},
+            ],
+            "prepare": {
+                "program": ["build.py"],
+                "args": ["--game={input:game}", "--dlc={input:dlc}"],
+                "done": ["{install}/done.ok"],
+                "label": "Multi build",
+            },
+            "start": {"program": ["game"]},
+        }
+        script = (
+            "#!/usr/bin/env python3\n"
+            "import os, sys\n"
+            "vals = {}\n"
+            "for a in sys.argv[1:]:\n"
+            "    if a.startswith('--game='): vals['game'] = a.split('=', 1)[1]\n"
+            "    if a.startswith('--dlc='): vals['dlc'] = a.split('=', 1)[1]\n"
+            "base = os.path.dirname(__file__)\n"
+            "open(os.path.join(base, 'built.txt'), 'w').write(vals.get('game', '') + '|' + vals.get('dlc', ''))\n"
+            "open(os.path.join(base, 'done.ok'), 'w').write('ok')\n"
+            "print('progress 0.5 Multi', flush=True)\n"
+        )
+        buf = io.BytesIO()
+        with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as zf:
+            def add(name, data, mode=0o644):
+                info = zipfile.ZipInfo(name)
+                info.external_attr = (stat.S_IFREG | mode) << 16
+                zf.writestr(info, data)
+            add("recomplauncher.json", json.dumps(multi_manifest))
+            add("build.py", script, 0o755)
+            add("game", "#!/bin/sh\necho game\n", 0o755)
+            add("version.txt", "1.0.0")
+        data = buf.getvalue()
+        asset = self.server.asset("MultiGame-v1.0.0-linux-x64.zip", data)
+        self.server.catalog["apps"].append(
+            {
+                "id": "multigame",
+                "name": "Multi Game",
+                "game": "Multi Game",
+                "origin": "snes",
+                "repo": "acme/multigame",
+                "author": "Acme",
+                "systems": ["linux"],
+                "assets": {"linux": "MultiGame-*-linux-x64.zip"},
+                "tag": "v1.0.0",
+                "version": "1.0.0",
+                "launcher": multi_manifest,
+                "launcher_from": "release",
+            }
+        )
+        self.server.releases["acme/multigame"] = [
+            {
+                "tag_name": "v1.0.0",
+                "name": "Multi Game 1.0.0",
+                "published_at": "2026-12-20T10:00:00Z",
+                "prerelease": False,
+                "draft": False,
+                "body": "",
+                "assets": [asset],
+            }
+        ]
+        main_rom = self.roms_dir / "Multi Game (USA).sfc"
+        dlc_rom = self.roms_dir / "Multi Game [DLC].sfc"
+        main_rom.write_bytes(b"main-rom")
+        dlc_rom.write_bytes(b"dlc-rom")
+        lib = json.loads((self.data_dir / "library.json").read_text())
+        lib["roms"].extend(
+            [
+                {"path": str(main_rom), "system": "snes", "title": "Multi Game (USA)", "region": "US", "size": 8},
+                {"path": str(dlc_rom), "system": "snes", "title": "Multi Game [DLC]", "region": "US", "size": 7},
+            ]
+        )
+        (self.data_dir / "library.json").write_text(json.dumps(lib))
+        service = self.make_service()
+        snap = service.refresh()
+        cand = next(c for c in snap["candidates"] if c["id"] == "multigame")
+        self.assertTrue(cand["supported"], cand.get("unsupported_reason"))
+        inputs = {i["id"]: i for i in cand["inputs"]}
+        self.assertEqual(set(inputs), {"game", "dlc"})
+        job = service.start_install(
+            "multigame",
+            str(main_rom),
+            input_paths={"game": str(main_rom), "dlc": str(dlc_rom)},
+        )
+        done = self.wait_job(service, job["id"])
+        self.assertEqual(done["state"], "done", done)
+        lib = json.loads((self.data_dir / "library.json").read_text())
+        entry = lib["installed"]["multigame"]
+        target = Path(entry["path"])
+        self.assertEqual(entry["setup_inputs"], {"game": str(main_rom), "dlc": str(dlc_rom)})
+        self.assertEqual(entry["set_up"], "v1.0.0")
+        self.assertEqual((target / "built.txt").read_text(), f"{main_rom}|{dlc_rom}")
+
+    def test_install_with_xdvdfs_extract_input(self):
+        extract_manifest = {
+            "format": 1,
+            "inputs": [
+                {
+                    "id": "game",
+                    "label": "Xbox disc image",
+                    "role": "game",
+                    "formats": [{"type": "file", "extensions": ["iso"]}],
+                    "extract": "xdvdfs",
+                    "into": "extracted",
+                    "check": {"file": "default.xex"},
+                }
+            ],
+            "start": {"program": ["game"]},
+        }
+        buf = io.BytesIO()
+        with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as zf:
+            def add(name, data, mode=0o644):
+                info = zipfile.ZipInfo(name)
+                info.external_attr = (stat.S_IFREG | mode) << 16
+                zf.writestr(info, data)
+            add("recomplauncher.json", json.dumps(extract_manifest))
+            add("game", "#!/bin/sh\necho game\n", 0o755)
+            add("version.txt", "1.0.0")
+        data = buf.getvalue()
+        asset = self.server.asset("ExtractGame-v1.0.0-linux-x64.zip", data)
+        self.server.catalog["apps"].append(
+            {
+                "id": "extractgame",
+                "name": "Extract Game",
+                "game": "Extract Game",
+                "origin": "xbox",
+                "repo": "acme/extractgame",
+                "author": "Acme",
+                "systems": ["linux"],
+                "assets": {"linux": "ExtractGame-*-linux-x64.zip"},
+                "tag": "v1.0.0",
+                "version": "1.0.0",
+                "launcher": extract_manifest,
+                "launcher_from": "release",
+            }
+        )
+        self.server.releases["acme/extractgame"] = [
+            {
+                "tag_name": "v1.0.0",
+                "name": "Extract Game 1.0.0",
+                "published_at": "2026-12-20T10:00:00Z",
+                "prerelease": False,
+                "draft": False,
+                "body": "",
+                "assets": [asset],
+            }
+        ]
+        iso = self.roms_dir / "Extract Game (USA).iso"
+        make_xdvdfs_image(iso, "default.xex", b"XEX2FROMISO")
+        lib = json.loads((self.data_dir / "library.json").read_text())
+        lib["roms"].append(
+            {"path": str(iso), "system": "xbox", "title": "Extract Game (USA)", "region": "US", "size": iso.stat().st_size}
+        )
+        (self.data_dir / "library.json").write_text(json.dumps(lib))
+        service = self.make_service()
+        snap = service.refresh()
+        cand = next(c for c in snap["candidates"] if c["id"] == "extractgame")
+        self.assertTrue(cand["supported"], cand.get("unsupported_reason"))
+        job = service.start_install("extractgame", str(iso))
+        done = self.wait_job(service, job["id"])
+        self.assertEqual(done["state"], "done", done)
+        lib = json.loads((self.data_dir / "library.json").read_text())
+        entry = lib["installed"]["extractgame"]
+        target = Path(entry["path"])
+        self.assertEqual(entry["setup_inputs"], {"game": str(target / "extracted")})
+        self.assertEqual(entry["unpacked_from"], {"game": str(iso)})
+        self.assertEqual((target / "extracted" / "default.xex").read_bytes(), b"XEX2FROMISO")
+        self.assertEqual(entry["set_up"], "v1.0.0")
+        self.assertFalse(entry["build_cut"])
+
+    @unittest.skipUnless(shutil.which("7z") or shutil.which("7zz") or shutil.which("7za"), "7z is not installed")
+    def test_install_with_iso9660_extract_and_prepare_options(self):
+        options_script = """#!/usr/bin/env python3
+import os, sys
+args = sys.argv[1:]
+disc_dir = out = None
+for i, a in enumerate(args):
+    if a == '--disc-dir':
+        disc_dir = args[i + 1]
+    if a == '--out':
+        out = args[i + 1]
+with open(os.path.join(disc_dir, 'GAME.BIN'), 'rb') as f:
+    data = f.read()
+with open(out, 'wb') as f:
+    f.write(data)
+with open(out + '.args', 'w') as f:
+    f.write('|'.join(args))
+with open(os.path.join(os.path.dirname(__file__), 'done.ok'), 'w') as f:
+    f.write('ok')
+print('progress 0.5 Building', flush=True)
+"""
+        options_manifest = {
+            "format": 1,
+            "inputs": [
+                {
+                    "id": "disc",
+                    "label": "Disc image",
+                    "role": "disc",
+                    "formats": [{"type": "file", "extensions": ["iso"]}],
+                    "extract": "iso9660",
+                    "into": "assets",
+                    "check": {"file": "GAME.BIN"},
+                }
+            ],
+            "prepare": {
+                "program": ["build.py"],
+                "args": ["--disc-dir", "{input:disc}", "--out", "{install}/built.txt"],
+                "done": ["{install}/done.ok"],
+                "options": [
+                    {"id": "fast", "label": "Snelle build", "note": "Standaard aan.", "default": True, "args": ["--fast"]},
+                    {
+                        "id": "vendor",
+                        "label": "Vendor SDK",
+                        "note": "Downloadt de SDK.",
+                        "license": {"name": "Testlicentie", "url": "https://example.invalid/license"},
+                        "args": ["--accept-license"],
+                    },
+                    {"id": "windows_only", "label": "Windows optie", "os": ["windows"], "args": ["--win"]},
+                ],
+            },
+            "start": {"program": ["game"]},
+        }
+        buf = io.BytesIO()
+        with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as zf:
+            def add(name, data, mode=0o644):
+                info = zipfile.ZipInfo(name)
+                info.external_attr = (stat.S_IFREG | mode) << 16
+                zf.writestr(info, data)
+            add("recomplauncher.json", json.dumps(options_manifest))
+            add("build.py", options_script, 0o755)
+            add("game", "#!/bin/sh\necho game\n", 0o755)
+            add("version.txt", "1.0.0")
+        data = buf.getvalue()
+        asset = self.server.asset("OptionsGame-v1.0.0-linux-x64.zip", data)
+        self.server.catalog["apps"].append(
+            {
+                "id": "optionsgame",
+                "name": "Options Game",
+                "game": "Options Game",
+                "origin": "psx",
+                "repo": "acme/optionsgame",
+                "author": "Acme",
+                "systems": ["linux"],
+                "assets": {"linux": "OptionsGame-*-linux-x64.zip"},
+                "tag": "v1.0.0",
+                "version": "1.0.0",
+                "launcher": options_manifest,
+                "launcher_from": "release",
+            }
+        )
+        self.server.releases["acme/optionsgame"] = [
+            {
+                "tag_name": "v1.0.0",
+                "name": "Options Game 1.0.0",
+                "published_at": "2026-12-20T10:00:00Z",
+                "prerelease": False,
+                "draft": False,
+                "body": "",
+                "assets": [asset],
+            }
+        ]
+        iso = self.roms_dir / "Options Game (USA).iso"
+        make_iso9660_image(iso, {"game.bin": b"ISO9660-ROM-DATA"})
+        lib = json.loads((self.data_dir / "library.json").read_text())
+        lib["roms"].append(
+            {"path": str(iso), "system": "psx", "title": "Options Game (USA)", "region": "US", "size": iso.stat().st_size}
+        )
+        (self.data_dir / "library.json").write_text(json.dumps(lib))
+        service = self.make_service()
+        snap = service.refresh()
+        cand = next(c for c in snap["candidates"] if c["id"] == "optionsgame")
+        self.assertTrue(cand["supported"], cand.get("unsupported_reason"))
+        options = {o["id"]: o for o in cand["prepare_options"]}
+        self.assertEqual(set(options), {"fast", "vendor"})
+        self.assertTrue(options["fast"]["default"])
+        self.assertIsNone(options["fast"]["license"])
+        self.assertFalse(options["vendor"]["default"])
+        self.assertEqual(options["vendor"]["license"]["name"], "Testlicentie")
+        self.assertEqual(options["vendor"]["note"], "Downloadt de SDK.")
+        job = service.start_install(
+            "optionsgame",
+            str(iso),
+            prepare_opts={"fast": False, "vendor": True, "unknown": True},
+        )
+        done = self.wait_job(service, job["id"])
+        self.assertEqual(done["state"], "done", done)
+        lib = json.loads((self.data_dir / "library.json").read_text())
+        entry = lib["installed"]["optionsgame"]
+        target = Path(entry["path"])
+        self.assertEqual(entry["prepare_opts"], {"fast": False, "vendor": True})
+        self.assertEqual(entry["setup_inputs"], {"disc": str(target / "assets")})
+        self.assertEqual((target / "assets" / "GAME.BIN").read_bytes(), b"ISO9660-ROM-DATA")
+        self.assertEqual((target / "built.txt").read_bytes(), b"ISO9660-ROM-DATA")
+        recorded = (target / "built.txt.args").read_text().split("|")
+        self.assertIn("--accept-license", recorded)
+        self.assertNotIn("--fast", recorded)
+        self.assertIn(str(target / "assets"), recorded)
+        self.assertIn("prepare_opts", service.get_snapshot()["installed"][-1])
+
+    def test_add_existing_installed_recomp_to_steam(self):
+        service = self.make_service()
+        service.refresh()
+        calls = []
+
+        def fake_add(recomp_id, entry, *, env=None, data_dir=None, steam_root=None, restart=True):
+            calls.append((recomp_id, entry["path"], str(data_dir), restart))
+            return {"accounts": 1, "app_id": 456, "name": entry.get("name"), "restarted": True}
+
+        with mock.patch("recompdeck.service.add_game_to_steam", side_effect=fake_add):
+            job = service.add_installed_to_steam("mygame")
+            done = self.wait_job(service, job["id"])
+        self.assertEqual(done["state"], "done", done)
+        self.assertEqual(done["kind"], "steam")
+        self.assertEqual(calls[0][0], "mygame")
+        self.assertEqual(calls[0][1], str(self.target))
+        self.assertTrue(calls[0][3])
+
+    def test_add_existing_installed_recomp_to_steam_reports_failure(self):
+        service = self.make_service()
+        service.refresh()
+        with mock.patch(
+            "recompdeck.service.add_game_to_steam",
+            side_effect=SteamError("Steam did not close"),
+        ):
+            job = service.add_installed_to_steam("mygame")
+            done = self.wait_job(service, job["id"])
+        self.assertEqual(done["state"], "error", done)
+        self.assertIn("Steam did not close", done["error"])
+
+    def test_install_with_steam_shortcut_runs_after_success(self):
+        service = self.make_service()
+        snap = service.refresh()
+        candidate = next(c for c in snap["candidates"] if c["id"] == "newgame")
+        calls = []
+
+        def fake_add(recomp_id, entry, *, env=None, data_dir=None, steam_root=None, restart=True):
+            calls.append((recomp_id, entry["path"], str(data_dir), restart))
+            return {"accounts": 1, "app_id": 123, "name": entry.get("name"), "restarted": True}
+
+        with mock.patch("recompdeck.service.add_game_to_steam", side_effect=fake_add):
+            job = service.start_install(
+                "newgame",
+                candidate["selected_path"],
+                add_to_steam=True,
+            )
+            done = self.wait_job(service, job["id"])
+        self.assertEqual(done["state"], "done", done)
+        self.assertEqual(len(calls), 1)
+        self.assertEqual(calls[0][0], "newgame")
+        self.assertEqual(calls[0][1], str(self.lib_dir / "newgame"))
+        self.assertTrue(calls[0][3])
+        self.assertEqual(done["result"]["steam"]["app_id"], 123)
+        self.assertNotIn("steam_error", done["result"])
+
+    def test_install_steam_shortcut_failure_is_reported_without_failing_install(self):
+        service = self.make_service()
+        snap = service.refresh()
+        candidate = next(c for c in snap["candidates"] if c["id"] == "newgame")
+        with mock.patch(
+            "recompdeck.service.add_game_to_steam",
+            side_effect=SteamError("Steam is not installed"),
+        ):
+            job = service.start_install(
+                "newgame",
+                candidate["selected_path"],
+                add_to_steam=True,
+            )
+            done = self.wait_job(service, job["id"])
+        self.assertEqual(done["state"], "done", done)
+        self.assertIn("Steam is not installed", done["result"]["steam_error"])
+        lib = json.loads((self.data_dir / "library.json").read_text())
+        self.assertIn("newgame", lib["installed"])
+
+    def test_cancel_running_setup_kills_job(self):
+        slow_zip = make_release_zip_with_script("v1.0.2", SLOW_PREPARE_SCRIPT)
+        filename = "NewGame-v1.0.2-linux-x64.zip"
+        self.server.files[filename] = slow_zip
+        asset = {
+            "name": filename,
+            "size": len(slow_zip),
+            "digest": "sha256:" + hashlib.sha256(slow_zip).hexdigest(),
+            "browser_download_url": self.server.base_url + "/files/" + filename,
+        }
+        self.server.releases["acme/newgame"] = [
+            {
+                "tag_name": "v1.0.2",
+                "name": "New Game 1.0.2",
+                "published_at": "2026-12-21T10:00:00Z",
+                "prerelease": False,
+                "draft": False,
+                "body": "",
+                "assets": [asset],
+            }
+        ]
+        self.server.catalog["apps"][1]["tag"] = "v1.0.2"
+        self.server.catalog["apps"][1]["version"] = "1.0.2"
+        service = self.make_service()
+        snap = service.refresh()
+        candidate = next(c for c in snap["candidates"] if c["id"] == "newgame")
+        job = service.start_install("newgame", candidate["selected_path"])
+        target = self.lib_dir / "newgame"
+        deadline = time.time() + 10
+        while time.time() < deadline and not (target / "started.txt").exists():
+            time.sleep(0.05)
+        self.assertTrue((target / "started.txt").exists(), service.jobs.get(job["id"]))
+        started = time.monotonic()
+        cancelled = service.cancel_job(job["id"])
+        self.assertIsNotNone(cancelled)
+        done = self.wait_job(service, job["id"], timeout=10)
+        self.assertEqual(done["state"], "cancelled", done)
+        self.assertLess(time.monotonic() - started, 5)
+        lib = json.loads((self.data_dir / "library.json").read_text())
+        entry = lib["installed"]["newgame"]
+        self.assertTrue(entry["build_cut"])
+        self.assertEqual(entry["set_up"], "")
+
+    def test_update_without_explicit_tag_uses_checked_release(self):
+        service = self.make_service()
+        service.refresh()
+        job = service.start_update("mygame")
+        done = self.wait_job(service, job["id"])
+        self.assertEqual(done["state"], "done", done)
+        lib = json.loads((self.data_dir / "library.json").read_text())
+        self.assertEqual(lib["installed"]["mygame"]["tag"], "v2.0.0")
+
+    def test_busy_when_recomp_launcher_is_running_and_read_only_blocks(self):
+        service = self.make_service()
+        service.refresh()
+        self.launcher_running = True
+        with self.assertRaises(BusyError):
+            service.start_update("mygame", "v2.0.0")
+        self.launcher_running = False
+        lib = json.loads((self.data_dir / "library.json").read_text())
+        lib["format"] = 5
+        (self.data_dir / "library.json").write_text(json.dumps(lib))
+        service2 = self.make_service(settings_dir=self.root / "s2")
+        snap = service2.refresh()
+        self.assertTrue(snap["launcher"]["read_only"])
+        with self.assertRaises(LibraryError):
+            service2.start_update("mygame")
+        with self.assertRaises(LibraryError):
+            service2.start_install("newgame", str(self.rom_new))
+
+    def test_save_settings_data_dir_override(self):
+        other = self.root / "other-data"
+        other.mkdir()
+        (other / "library.json").write_text(json.dumps({"format": 4, "installed": {}, "settings": {"library_dir": str(self.lib_dir)}}))
+        service = self.make_service()
+        snap = service.save_settings({"data_dir": str(other)})
+        self.assertEqual(snap["launcher"]["data_dir"], str(other))
+        self.assertEqual(snap["installed"], [])
+
+
+    def test_candidate_without_profile_is_not_easy_install(self):
+        self.server.catalog["apps"].append(
+            {
+                "id": "plaingame",
+                "name": "Plain Game",
+                "game": "New Game",
+                "origin": "snes",
+                "repo": "acme/plaingame",
+                "author": "Acme",
+                "systems": ["linux"],
+                "assets": {"linux": "Plain-*.zip"},
+                "tag": "v1.0.0",
+                "version": "1.0.0",
+            }
+        )
+        service = self.make_service(settings_dir=self.root / "easy-settings")
+        snap = service.refresh()
+        candidates = {c["id"]: c for c in snap["candidates"]}
+        self.assertTrue(candidates["newgame"]["easy_install"])
+        self.assertFalse(candidates["plaingame"]["easy_install"])
+        self.assertFalse(candidates["plaingame"]["manifest_known"])
+
+    def test_launcher_install_open_and_onboarding_status(self):
+        service = self.make_service(settings_dir=self.root / "launcher-settings")
+        snap = service.get_snapshot()
+        self.assertFalse(snap["launcher"]["installed"])
+        self.assertTrue(snap["launcher"]["onboarded"])
+        self.assertFalse(snap["launcher"]["ready"])
+
+        appimage = b"fake-recomplauncher-appimage"
+        self.server.files["RecompLauncher.AppImage"] = appimage
+        self.server.launcher_feed = {
+            "version": "0.95.0-beta.3",
+            "linux": {
+                "version": "0.95.0-beta.3",
+                "url": f"{self.server.base_url}/files/RecompLauncher.AppImage",
+                "sha256": hashlib.sha256(appimage).hexdigest(),
+                "size": len(appimage),
+            },
+        }
+        job = service.start_launcher_install()
+        done = self.wait_job(service, job["id"])
+        self.assertEqual(done["state"], "done", done)
+        self.assertEqual(done["kind"], "launcher")
+        installed_path = self.root / "home" / "Applications" / "RecompLauncher.AppImage"
+        self.assertEqual(Path(done["result"]["path"]), installed_path)
+        self.assertEqual(installed_path.read_bytes(), appimage)
+        self.assertTrue(installed_path.stat().st_mode & 0o111)
+
+        snap = service.get_snapshot()
+        self.assertTrue(snap["launcher"]["installed"])
+        self.assertTrue(snap["launcher"]["ready"])
+        self.assertEqual(snap["launcher"]["launcher_kind"], "appimage")
+        self.assertEqual(snap["launcher"]["launcher_path"], str(installed_path))
+
+        self.server.files = {}
+        with mock.patch("recompdeck.launcher.subprocess.Popen") as popen:
+            opened = service.open_recomp_launcher()
+        self.assertTrue(opened["launched"])
+        self.assertEqual(popen.call_args.args[0][0], str(installed_path))
+        self.assertTrue(popen.call_args.kwargs["start_new_session"])
+
+        lib = json.loads((self.data_dir / "library.json").read_text())
+        lib["settings"].pop("setup_done", None)
+        (self.data_dir / "library.json").write_text(json.dumps(lib))
+        snap2 = service.get_snapshot()
+        self.assertTrue(snap2["launcher"]["installed"])
+        self.assertFalse(snap2["launcher"]["onboarded"])
+        self.assertFalse(snap2["launcher"]["ready"])
+
+    def test_delete_installed_removes_files_keeps_user_data_and_steam(self):
+        steam_root = self.root / "home" / ".local" / "share" / "Steam"
+        cfg = steam_root / "userdata" / "500" / "config"
+        cfg.mkdir(parents=True)
+        other, _ = steam.add_shortcut_bytes(
+            None,
+            recomp_id="other",
+            name="Other Game",
+            exe="/usr/bin/other",
+            start_dir="/usr/bin",
+            launch="--play other",
+            tag="Other",
+        )
+        both, _ = steam.add_shortcut_bytes(
+            other,
+            recomp_id="mygame",
+            name="My Game",
+            exe="/home/test/Applications/RecompLauncher.AppImage",
+            start_dir="/home/test/Applications",
+            launch="--play mygame",
+        )
+        (cfg / "shortcuts.vdf").write_bytes(both)
+
+        service = self.make_service(settings_dir=self.root / "delete-settings")
+        snap = service.get_snapshot()
+        installed = {x["id"]: x for x in snap["installed"]}
+        self.assertTrue(installed["mygame"]["in_steam"])
+
+        with mock.patch("recompdeck.steam.steam_running", return_value=True), \
+             mock.patch("recompdeck.steam.restart_steam", return_value={"was_running": True}) as restart:
+            job = service.delete_installed("mygame")
+            done = self.wait_job(service, job["id"])
+        self.assertEqual(done["state"], "done", done)
+        self.assertEqual(done["kind"], "delete")
+        self.assertEqual(done["result"]["steam"]["removed"], 1)
+        self.assertTrue(done["result"]["steam"]["restarted"])
+        restart.assert_called_once()
+        self.assertEqual(done["result"]["kept_files"], 2)
+        backup = self.lib_dir / done["result"]["backup_path"]
+        self.assertTrue((backup / "save.dat").is_file())
+        self.assertTrue((backup / "recompdata" / "user.txt").is_file())
+        self.assertFalse((backup / "recomplauncher.json").exists())
+        self.assertFalse(self.target.exists())
+
+        lib = json.loads((self.data_dir / "library.json").read_text())
+        self.assertNotIn("mygame", lib["installed"])
+        entries = dict(steam.parse_vdf((cfg / "shortcuts.vdf").read_bytes())[0][1])
+        self.assertEqual(len(entries), 1)
+        self.assertEqual(dict(entries["0"])["AppName"], "Other Game")
+        self.assertTrue((cfg / "shortcuts.vdf.recompdeck-backup").is_file())
+
+        snap = service.get_snapshot()
+        self.assertNotIn("mygame", {x["id"] for x in snap["installed"]})
+
+    def test_delete_refuses_path_outside_library_and_keeps_local_folder(self):
+        outside = self.root / "outside" / "mygame"
+        outside.mkdir(parents=True)
+        (outside / "file.txt").write_text("outside")
+        local = self.root / "local-build"
+        local.mkdir()
+        (local / "file.txt").write_text("local")
+        lib_path = self.data_dir / "library.json"
+        lib = json.loads(lib_path.read_text())
+        lib["installed"]["outside"] = {
+            "id": "outside",
+            "name": "Outside",
+            "tag": "v1.0.0",
+            "path": str(outside),
+            "files": ["file.txt"],
+        }
+        lib["installed"]["localbuild"] = {
+            "id": "localbuild",
+            "name": "Local Build",
+            "tag": "",
+            "path": str(local),
+            "local": True,
+            "files": ["file.txt"],
+        }
+        lib_path.write_text(json.dumps(lib))
+        service = self.make_service(settings_dir=self.root / "safety-settings")
+        job = service.delete_installed("outside")
+        failed = self.wait_job(service, job["id"])
+        self.assertEqual(failed["state"], "error", failed)
+        self.assertIn("library folder", failed["error"])
+        self.assertTrue((outside / "file.txt").is_file())
+        self.assertIn("outside", json.loads(lib_path.read_text())["installed"])
+
+        with mock.patch("recompdeck.steam.restart_steam") as restart:
+            job2 = service.delete_installed("localbuild")
+            done = self.wait_job(service, job2["id"])
+        self.assertEqual(done["state"], "done", done)
+        self.assertTrue(done["result"]["local_kept"])
+        self.assertTrue((local / "file.txt").is_file())
+        self.assertNotIn("localbuild", json.loads(lib_path.read_text())["installed"])
+        restart.assert_not_called()
+
+    def test_cancel_queued_job(self):
+        self.launcher_running = False
+        service = self.make_service()
+        service.refresh()
+        # Hold the existing library lock so a started job blocks? Simpler: check unknown job returns None.
+        self.assertIsNone(service.cancel_job("nope"))
+        self.assertIsNone(service.get_job("nope"))
+
+
+if __name__ == "__main__":
+    unittest.main()

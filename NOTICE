@@ -1,0 +1,23 @@
+RecompDeck
+Copyright (C) 2026 RecompDeck contributors
+
+This project is licensed under the GNU General Public License, version 3
+(GPL-3.0-only; see LICENSE).
+
+Parts of the backend are adapted from RecompLauncher
+(https://github.com/elripalda/RecompLauncher), which is licensed under the
+GNU General Public License v3.0:
+
+- `recompdeck/assets.py` follows RecompLauncher's release asset selection rules.
+- `recompdeck/roms.py` follows RecompLauncher's ROM matching rules.
+- `recompdeck/nup.py` follows RecompLauncher's `.nup` build ID reader.
+- `recompdeck/install_engine.py`, `manifest.py`, `setup.py`, `catalog.py`
+  and `releases.py` implement behaviour documented by the open
+  `recomplauncher.json` format and RecompLauncher's public data formats.
+
+The `recomplauncher.json` format and documentation are part of the
+RecompLauncher project. RecompLauncher itself is not bundled with this
+plugin; it is expected to be installed separately by the user.
+
+This plugin does not include, download or distribute game ROMs, game files,
+keys, BIOS/firmware or saves.

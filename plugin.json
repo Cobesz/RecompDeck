@@ -1,0 +1,14 @@
+{
+  "name": "RecompDeck",
+  "author": "RecompDeck contributors",
+  "flags": [],
+  "api_version": 1,
+  "publish": {
+    "tags": [
+      "emulation",
+      "utility"
+    ],
+    "description": "Install and update RecompLauncher recomps with Easy Setup, Steam shortcuts and controller-friendly Decky QAM navigation.",
+    "image": ""
+  }
+}

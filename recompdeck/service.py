@@ -1,0 +1,726 @@
+"""High-level service used by the Decky plugin and the CLI."""
+
+from __future__ import annotations
+
+import copy
+import os
+import threading
+import time
+from pathlib import Path
+from typing import Any, Optional
+
+from . import __version__
+from . import discovery, launcher, roms
+from .candidates import find_candidates
+from .catalog import CatalogData, CatalogService, app_by_id, normalize_catalog
+from .errors import (
+    BusyError,
+    LibraryError,
+    NetworkError,
+    RecompDeckError,
+    ReleaseError,
+    SteamError,
+)
+from .http import HttpClient, JsonCache
+from .install_engine import InstallEngine
+from .jobs import JobManager
+from .library import LibraryFile, library_dir_for, load_library
+from .releases import ReleaseService, repo_ok
+from .steam import add_game_to_steam, remove_game_from_steam, steam_dir, steam_shortcut_ids
+from .util import atomic_write_json, read_json, same_tag, file_lock
+from .util import path_in_use as default_path_in_use
+
+
+class SettingsStore:
+    def __init__(self, settings_dir: Path):
+        self.settings_dir = Path(settings_dir)
+        self.path = self.settings_dir / "settings.json"
+        self.data = {"data_dir": ""}
+        self.load()
+
+    def load(self) -> None:
+        try:
+            raw = read_json(self.path)
+            if isinstance(raw, dict):
+                merged = {"data_dir": ""}
+                if isinstance(raw.get("data_dir"), str):
+                    merged["data_dir"] = raw["data_dir"]
+                self.data = merged
+        except (OSError, ValueError):
+            self.data = {"data_dir": ""}
+
+    def save(self, patch: dict) -> None:
+        if isinstance(patch.get("data_dir"), str):
+            self.data["data_dir"] = patch["data_dir"].strip()
+        self.settings_dir.mkdir(parents=True, exist_ok=True)
+        atomic_write_json(self.path, self.data, mode=0o600)
+
+
+class RecompService:
+    def __init__(
+        self,
+        settings_dir: Optional[Path] = None,
+        runtime_dir: Optional[Path] = None,
+        *,
+        env: Optional[dict] = None,
+        api_base: Optional[str] = None,
+        github_api: Optional[str] = None,
+        launcher_running_check=None,
+        path_in_use_check=None,
+        discovery_func=None,
+    ):
+        self.env = dict(os.environ if env is None else env)
+        if settings_dir is None:
+            settings_dir = self.env.get("DECKY_PLUGIN_SETTINGS_DIR") or (
+                Path(self.env.get("HOME") or os.path.expanduser("~")) / ".config" / "recompdeck"
+            )
+        self.settings_dir = Path(settings_dir)
+        self.settings_dir.mkdir(parents=True, exist_ok=True)
+        if runtime_dir is None:
+            runtime_dir = self.env.get("DECKY_PLUGIN_RUNTIME_DIR") or (self.settings_dir / "runtime")
+        self.runtime_dir = Path(runtime_dir)
+        self.runtime_dir.mkdir(parents=True, exist_ok=True)
+        self.settings = SettingsStore(self.settings_dir)
+        self.api_base = (api_base or self.env.get("RECOMPDECK_API_BASE") or "https://recomplauncher.com").rstrip("/")
+        self.github_api = (github_api or self.env.get("RECOMPDECK_GITHUB_API") or "https://api.github.com").rstrip("/")
+        self.running_check = launcher_running_check or discovery.launcher_is_running
+        self.path_in_use_check = path_in_use_check or default_path_in_use
+        self.discovery_func = discovery_func or discovery.discover
+        self.http = HttpClient(self.api_base)
+        self.cache = JsonCache(self.settings_dir / "cache")
+        self.jobs = JobManager()
+        self._lock = threading.RLock()
+        self._last_catalog: Optional[CatalogData] = None
+        self._update_results: dict[str, dict] = {}
+        self._candidates: list[dict] = []
+        self._last_refresh: Optional[int] = None
+        self._refresh_error: Optional[str] = None
+        self._override_roms: Optional[list[dict]] = None
+        self._roms_source = "none"
+        self._discovery = None
+        self._library: Optional[LibraryFile] = None
+        self._library_error: Optional[str] = None
+        self._launcher_command = None
+        self._configure_launcher()
+
+    # ---- launcher state ----
+    def _configure_launcher(self) -> None:
+        with self._lock:
+            override = str(self.settings.data.get("data_dir") or "")
+            disc = self.discovery_func(
+                settings_override=override,
+                env=self.env,
+                running_check=self.running_check,
+            )
+            self._discovery = disc
+            try:
+                self._launcher_command = launcher.find_recomp_launcher(
+                    self.env, disc.data_dir if disc.found else None
+                )
+            except Exception:
+                self._launcher_command = None
+            lib: Optional[LibraryFile] = None
+            lib_error: Optional[str] = None
+            if disc.found and disc.library_path:
+                try:
+                    lib = load_library(disc.library_path)
+                except LibraryError as exc:
+                    lib_error = str(exc)
+            else:
+                lib_error = disc.error or "No RecompLauncher data folder found."
+            self._library = lib
+            self._library_error = lib_error
+            launcher_dir = disc.data_dir if disc.found else None
+            self.catalog_service = CatalogService(
+                self.http,
+                self.cache,
+                launcher_data_dir=launcher_dir,
+                api_base=self.api_base,
+            )
+            self.release_service = ReleaseService(
+                self.http,
+                self.cache,
+                launcher_data_dir=launcher_dir,
+                api_base=self.api_base,
+                github_api=self.github_api,
+            )
+            self.engine = InstallEngine(
+                library_path=disc.library_path if disc.found else None,
+                backup_dir=self.runtime_dir / "library-backups",
+                lock_path=self.runtime_dir / "library.lock",
+                runtime_dir=self.runtime_dir,
+                http=self.http,
+                catalog_service=self.catalog_service,
+                release_service=self.release_service,
+                launcher_running_check=self.running_check,
+                path_in_use_check=self.path_in_use_check,
+                env=self.env,
+            )
+
+    def _roms_for_matching(self, lib: LibraryFile) -> tuple[list[dict], str]:
+        if self._override_roms is not None:
+            return list(self._override_roms), "plugin-scan"
+        if lib.roms:
+            return list(lib.roms), "recomp-launcher"
+        rom_dirs = lib.settings.get("rom_dirs")
+        if isinstance(rom_dirs, list) and rom_dirs:
+            dirs = [str(d) for d in rom_dirs if isinstance(d, str) and d.strip()]
+            if dirs:
+                return roms.scan_basic(dirs), "plugin-scan"
+        return [], "none"
+
+    def _aux_files_for_matching(self, lib: LibraryFile) -> list[dict]:
+        rom_dirs = lib.settings.get("rom_dirs")
+        if not isinstance(rom_dirs, list):
+            return []
+        dirs = [str(d) for d in rom_dirs if isinstance(d, str) and d.strip()]
+        if not dirs:
+            return []
+        return roms.find_aux_key_files(dirs)
+
+    # ---- updates ----
+    def _check_update_for(
+        self,
+        prev: dict,
+        entry: Optional[dict],
+        *,
+        force: bool,
+    ) -> dict:
+        if prev.get("pinned"):
+            return {"available": False, "status": "pinned"}
+        if prev.get("local"):
+            return {"available": False, "status": "local"}
+        if prev.get("proton"):
+            return {"available": False, "status": "unsupported", "error": "Windows builds via Proton are not updated yet."}
+        repo = str((entry or {}).get("repo") or prev.get("repo") or "")
+        if not repo_ok(repo):
+            return {"available": False, "status": "error", "error": "No valid project reference."}
+        try:
+            rels = self.release_service.get_releases(repo, force=force, ttl=6 * 3600)
+            checked = self.release_service.catalog_tag_for(entry, "linux") if entry else None
+            old_tag = str(prev.get("tag") or "")
+            if checked and not same_tag(checked, old_tag) and not any(
+                same_tag(r.get("tag_name", ""), checked) for r in rels.data
+            ):
+                try:
+                    self.release_service.find_release(repo, rels.data, checked, offline=rels.offline)
+                except NetworkError:
+                    pass
+            rel = self.release_service.choose_update(
+                prev, entry, rels.data, os_name="linux", arch="x64"
+            )
+            if rel is None:
+                return {
+                    "available": False,
+                    "status": "up-to-date",
+                    "offline": rels.offline,
+                    "checked_at": int(time.time()),
+                }
+            asset = self.release_service.build_asset(rel, entry, "linux", "x64")
+            if asset is None:
+                return {"available": False, "status": "up-to-date"}
+            return {
+                "available": True,
+                "status": "update",
+                "target_tag": str(rel.get("tag_name") or ""),
+                "release_name": str(rel.get("name") or rel.get("tag_name") or ""),
+                "asset_name": str(asset.get("name") or ""),
+                "size": int(asset.get("size") or 0),
+                "published_at": rel.get("published_at"),
+                "notes": str(rel.get("body") or "")[:600],
+                "offline": rels.offline,
+                "checked_at": int(time.time()),
+            }
+        except (NetworkError, ReleaseError) as exc:
+            return {"available": False, "status": "error", "error": str(exc)}
+
+    def _check_all_updates(self, lib: LibraryFile, catalog: Optional[dict], force: bool) -> dict[str, dict]:
+        results: dict[str, dict] = {}
+        for recomp_id, prev in lib.installed.items():
+            if not isinstance(prev, dict):
+                continue
+            entry = app_by_id(catalog, recomp_id) if catalog else None
+            results[recomp_id] = self._check_update_for(prev, entry, force=force)
+        return results
+
+    # ---- public API ----
+    def refresh(self, force: bool = False) -> dict:
+        self._configure_launcher()
+        if self._library is None:
+            with self._lock:
+                self._refresh_error = self._library_error
+                self._candidates = []
+                self._update_results = {}
+            return self.get_snapshot()
+        lib = self._library
+        catalog_data: Optional[CatalogData] = None
+        refresh_error: Optional[str] = None
+        try:
+            catalog_data = self.catalog_service.get(force=force)
+        except NetworkError as exc:
+            refresh_error = str(exc)
+            if self._last_catalog is not None:
+                catalog_data = CatalogData(self._last_catalog.data, offline=True, age=self._last_catalog.age)
+        catalog = catalog_data.data if catalog_data is not None else None
+        update_results = self._check_all_updates(lib, catalog, force)
+        roms_list, source = self._roms_for_matching(lib)
+        aux_files = self._aux_files_for_matching(lib)
+        candidates = (
+            find_candidates(catalog, roms_list, set(lib.installed), aux_files=aux_files)
+            if catalog
+            else []
+        )
+        with self._lock:
+            if catalog_data is not None:
+                self._last_catalog = catalog_data
+            self._update_results = update_results
+            self._candidates = candidates
+            self._roms_source = source
+            self._last_refresh = int(time.time())
+            self._refresh_error = refresh_error
+        return self.get_snapshot()
+
+    def rescan_roms(self) -> dict:
+        self._configure_launcher()
+        if self._library is None:
+            return self.get_snapshot()
+        rom_dirs = self._library.settings.get("rom_dirs")
+        dirs = [str(d) for d in rom_dirs if isinstance(d, str) and d.strip()] if isinstance(rom_dirs, list) else []
+        self._override_roms = roms.scan_basic(dirs)
+        catalog = self._last_catalog.data if self._last_catalog else None
+        if catalog is not None:
+            aux_files = self._aux_files_for_matching(self._library)
+            with self._lock:
+                self._candidates = find_candidates(
+                    catalog, self._override_roms, set(self._library.installed), aux_files=aux_files
+                )
+                self._roms_source = "plugin-scan"
+        return self.get_snapshot()
+
+    def get_snapshot(self) -> dict:
+        self._configure_launcher()
+        return self._build_snapshot()
+
+    def _build_snapshot(self) -> dict:
+        disc = self._discovery
+        lib = self._library
+        launcher_command = self._launcher_command
+        try:
+            steam_ids = steam_shortcut_ids(
+                steam_dir(self.env),
+                data_dir=disc.data_dir if disc and disc.found else None,
+            )
+        except Exception:
+            steam_ids = set()
+        lib_dir: Optional[str] = None
+        lib_dirs: list[str] = []
+        rom_dirs: list[str] = []
+        installed_out: list[dict] = []
+        if lib is not None:
+            try:
+                lib_dir = str(library_dir_for(lib, self.env))
+            except Exception:
+                lib_dir = None
+            settings = lib.settings
+            raw_dirs = settings.get("library_dirs")
+            if isinstance(raw_dirs, list):
+                lib_dirs = [str(d) for d in raw_dirs if isinstance(d, str) and d.strip()]
+            raw_rom_dirs = settings.get("rom_dirs")
+            if isinstance(raw_rom_dirs, list):
+                rom_dirs = [str(d) for d in raw_rom_dirs if isinstance(d, str) and d.strip()]
+            for recomp_id, prev in sorted(lib.installed.items(), key=lambda kv: str(kv[1].get("name") or kv[0]).casefold() if isinstance(kv[1], dict) else kv[0]):
+                if not isinstance(prev, dict):
+                    continue
+                result = self._update_results.get(recomp_id, {})
+                can_update = (
+                    bool(result.get("available"))
+                    and not bool(prev.get("local"))
+                    and not bool(prev.get("proton"))
+                    and not bool(prev.get("pinned"))
+                    and not lib.read_only_reason
+                )
+                installed_out.append(
+                    {
+                        "id": recomp_id,
+                        "name": str(prev.get("name") or recomp_id),
+                        "game": str(prev.get("game") or ""),
+                        "version": str(prev.get("version") or ""),
+                        "tag": str(prev.get("tag") or ""),
+                        "path": str(prev.get("path") or ""),
+                        "exe": prev.get("exe"),
+                        "pinned": bool(prev.get("pinned")),
+                        "local": bool(prev.get("local")),
+                        "proton": bool(prev.get("proton")),
+                        "set_up": str(prev.get("set_up") or ""),
+                        "build_cut": bool(prev.get("build_cut")),
+                        "setup_inputs": len(prev.get("setup_inputs") or {}) if isinstance(prev.get("setup_inputs"), dict) else 0,
+                        "prepare_opts": {
+                            str(k): bool(v)
+                            for k, v in (prev.get("prepare_opts") or {}).items()
+                            if isinstance(k, str) and isinstance(v, bool)
+                        }
+                        if isinstance(prev.get("prepare_opts"), dict)
+                        else {},
+                        "update_available": bool(result.get("available")),
+                        "update_status": result.get("status", "unknown"),
+                        "target_tag": result.get("target_tag"),
+                        "asset_name": result.get("asset_name"),
+                        "update_size": result.get("size"),
+                        "update_notes": result.get("notes"),
+                        "update_error": result.get("error"),
+                        "update_offline": bool(result.get("offline")),
+                        "can_update": can_update,
+                        "in_steam": bool(recomp_id in steam_ids),
+                    }
+                )
+        with self._lock:
+            catalog_meta = self._last_catalog
+            launcher_info = {
+                "found": bool(disc and disc.found),
+                "data_dir": str(disc.data_dir) if disc and disc.data_dir else None,
+                "library_path": str(disc.library_path) if disc and disc.library_path else None,
+                "source": disc.source if disc else "",
+                "launcher_running": bool(disc.launcher_running) if disc else False,
+                "format": lib.format if lib else None,
+                "read_only": bool(lib and lib.read_only_reason),
+                "read_only_reason": lib.read_only_reason if lib else None,
+                "error": self._library_error,
+                "library_dir": lib_dir,
+                "library_dirs": lib_dirs,
+                "rom_dirs": rom_dirs,
+                "roms_source": self._roms_source,
+                "roms_count": len(self._override_roms) if self._override_roms is not None else (len(lib.roms) if lib else 0),
+                "candidates": disc.candidates if disc else [],
+                "offline": bool(catalog_meta.offline) if catalog_meta else False,
+                "catalog_source": (
+                    "recomp-launcher" if catalog_meta and catalog_meta.from_recomp_launcher
+                    else "plugin-cache" if catalog_meta else None
+                ),
+                "last_refresh": self._last_refresh,
+                "refresh_error": self._refresh_error,
+                "installed": bool(launcher_command is not None),
+                "launcher_path": str(launcher_command.path) if launcher_command else None,
+                "launcher_kind": launcher_command.kind if launcher_command else "",
+                "onboarded": bool(lib is not None and lib.settings.get("setup_done") is True),
+                "ready": bool(
+                    launcher_command is not None
+                    and lib is not None
+                    and lib.settings.get("setup_done") is True
+                ),
+                "setup_done": (
+                    bool(lib.settings.get("setup_done"))
+                    if lib is not None and "setup_done" in lib.settings
+                    else None
+                ),
+            }
+            candidates = copy.deepcopy(self._candidates)
+            jobs = self.jobs.list()
+            snapshot = {
+                "version": __version__,
+                "launcher": launcher_info,
+                "installed": installed_out,
+                "candidates": candidates,
+                "jobs": jobs,
+                "settings": copy.deepcopy(self.settings.data),
+                "summary": {
+                    "installed": len(installed_out),
+                    "updates": sum(1 for x in installed_out if x["update_available"]),
+                    "candidates": len(candidates),
+                    "candidates_supported": sum(1 for x in candidates if x.get("supported", True)),
+                    "jobs_active": sum(1 for j in jobs if j["state"] in ("queued", "running")),
+                },
+            }
+        return snapshot
+
+    def start_update(
+        self,
+        recomp_id: str,
+        target_tag: Optional[str] = None,
+        *,
+        prepare_opts: Optional[dict[str, bool]] = None,
+    ) -> dict:
+        self._configure_launcher()
+        if self._library is None:
+            raise LibraryError(self._library_error or "No RecompLauncher data folder found.")
+        if self._library.read_only_reason:
+            raise LibraryError(self._library.read_only_reason)
+        entry = self._library.installed.get(recomp_id)
+        if not isinstance(entry, dict):
+            raise RecompDeckError("This recomp is not installed.")
+        if self.running_check():
+            raise BusyError("Close RecompLauncher before updating recomps and try again.")
+        name = str(entry.get("name") or recomp_id)
+
+        def work(ctx):
+            catalog = self._last_catalog.data if self._last_catalog else None
+            result = self.engine.update(
+                recomp_id,
+                target_tag=target_tag,
+                ctx=ctx,
+                job_id=ctx.job.id,
+                catalog=catalog,
+                prepare_opts=prepare_opts,
+            )
+            with self._lock:
+                self._update_results[recomp_id] = {"available": False, "status": "updated"}
+                self._last_refresh = None
+            return result
+
+        return self.jobs.start("update", recomp_id, name, work)
+
+    def start_install(
+        self,
+        app_id: str,
+        input_path: Optional[str] = None,
+        *,
+        input_paths: Optional[dict[str, str]] = None,
+        prepare_opts: Optional[dict[str, bool]] = None,
+        add_to_steam: bool = False,
+    ) -> dict:
+        self._configure_launcher()
+        if self._library is None:
+            raise LibraryError(self._library_error or "No RecompLauncher data folder found.")
+        if self._library.read_only_reason:
+            raise LibraryError(self._library.read_only_reason)
+        if app_id in self._library.installed:
+            raise RecompDeckError("This recomp is already installed.")
+        if self.running_check():
+            raise BusyError("Close RecompLauncher before installing recomps and try again.")
+        candidate = next((c for c in self._candidates if c.get("id") == app_id), None)
+        if candidate is None:
+            catalog = self._last_catalog.data if self._last_catalog else None
+            entry = app_by_id(catalog, app_id) if catalog else None
+            if entry is None:
+                raise RecompDeckError("Unknown recomp. Refresh the list first.")
+            name = str(entry.get("name") or app_id)
+        else:
+            if not candidate.get("supported", True):
+                raise RecompDeckError(candidate.get("unsupported_reason") or "This recomp is not supported yet.")
+            name = str(candidate.get("name") or app_id)
+        if not input_path and candidate and isinstance(candidate.get("matches"), list) and candidate["matches"]:
+            input_path = candidate["matches"][0].get("path")
+        if not input_path and (not input_paths):
+            raise RecompDeckError("Choose a ROM for this recomp first.")
+        if input_paths is None:
+            input_paths = {}
+            if input_path:
+                input_id = candidate.get("input_id", "game") if candidate else "game"
+                input_paths[str(input_id)] = input_path
+
+        def work(ctx):
+            catalog = self._last_catalog.data if self._last_catalog else None
+            result = self.engine.install(
+                app_id,
+                input_path=input_path,
+                input_paths=input_paths,
+                prepare_opts=prepare_opts,
+                ctx=ctx,
+                job_id=ctx.job.id,
+                catalog=catalog,
+            )
+            with self._lock:
+                self._candidates = [c for c in self._candidates if c.get("id") != app_id]
+                self._last_refresh = None
+            if add_to_steam:
+                ctx.phase("steam", "Adding to Steam...")
+                ctx.progress(0.98, "Adding to Steam...")
+                try:
+                    lib_path = self.engine.library_path
+                    installed_lib = load_library(lib_path) if lib_path else None
+                    installed_entry = (
+                        installed_lib.installed.get(app_id) if installed_lib else None
+                    ) or (self._library.installed.get(app_id) if self._library else None) or {}
+                    steam_result = add_game_to_steam(
+                        app_id,
+                        installed_entry,
+                        env=self.env,
+                        data_dir=lib_path.parent if lib_path else None,
+                        restart=True,
+                    )
+                    result["steam"] = steam_result
+                    if steam_result.get("restart_error"):
+                        result["steam_error"] = str(steam_result["restart_error"])
+                        ctx.log(f"Steam shortcut added, but restart failed: {steam_result['restart_error']}")
+                        ctx.phase("done", "Installed and added to Steam, but Steam did not restart.")
+                    else:
+                        ctx.log("Added to Steam's Non-Steam Games and restarted Steam.")
+                        ctx.phase("done", "Installed and added to Steam. Steam is restarting.")
+                        ctx.progress(1.0, "Installed and added to Steam.")
+                except Exception as exc:
+                    result["steam_error"] = str(exc)
+                    ctx.log(f"Adding to Steam failed: {exc}")
+                    ctx.phase("done", "Installed, but adding to Steam failed.")
+            return result
+
+        return self.jobs.start("install", app_id, name, work)
+
+    def add_installed_to_steam(self, recomp_id: str) -> dict:
+        self._configure_launcher()
+        if self._library is None:
+            raise LibraryError(self._library_error or "No RecompLauncher data folder found.")
+        if self._library.read_only_reason:
+            raise LibraryError(self._library.read_only_reason)
+        entry = self._library.installed.get(recomp_id)
+        if not isinstance(entry, dict):
+            raise RecompDeckError("This recomp is not installed.")
+        if self.running_check():
+            raise BusyError("Close RecompLauncher before adding recomps to Steam and try again.")
+        name = str(entry.get("name") or recomp_id)
+        entry_copy = copy.deepcopy(entry)
+        lib_path = self.engine.library_path
+
+        def work(ctx):
+            ctx.phase("steam", "Adding to Steam...")
+            ctx.progress(0.2, "Adding to Steam...")
+            try:
+                result = add_game_to_steam(
+                    recomp_id,
+                    entry_copy,
+                    env=self.env,
+                    data_dir=Path(lib_path).parent if lib_path else None,
+                    restart=True,
+                )
+            except Exception as exc:
+                raise SteamError(str(exc)) from exc
+            if result.get("restart_error"):
+                result["steam_error"] = str(result["restart_error"])
+                ctx.log(f"Steam shortcut added, but restart failed: {result['restart_error']}")
+                ctx.phase("done", "Added to Steam, but Steam did not restart.")
+            else:
+                ctx.log("Added to Steam's Non-Steam Games and restarted Steam.")
+                ctx.phase("done", "Added to Steam. Steam is restarting.")
+                ctx.progress(1.0, "Added to Steam.")
+            return result
+
+        return self.jobs.start("steam", recomp_id, name, work)
+
+    def start_launcher_install(self) -> dict:
+        self._configure_launcher()
+        if self._launcher_command is not None:
+            raise RecompDeckError("RecompLauncher is already installed.")
+        active = any(
+            j.get("target_id") == "recomplauncher" and j.get("state") in ("queued", "running")
+            for j in self.jobs.list()
+        )
+        if active:
+            raise RecompDeckError("RecompLauncher is already being downloaded.")
+
+        def work(ctx):
+            ctx.phase("metadata", "Checking the latest RecompLauncher...")
+            info = launcher.launcher_release_info(self.http, self.api_base)
+            ctx.log(f"RecompLauncher {info['version']} is available for Linux.")
+            ctx.phase("download", f"Downloading RecompLauncher {info['version']}...")
+            ctx.progress(0.0, f"Downloading RecompLauncher {info['version']}...")
+
+            def on_progress(done: int, total: int) -> None:
+                fraction = (done / total) if total else 0.0
+                ctx.progress(min(0.99, fraction), f"Downloading RecompLauncher {info['version']}...")
+
+            result = launcher.install_launcher(
+                self.http,
+                self.env,
+                info,
+                progress=on_progress,
+                cancel=ctx.cancel_event,
+            )
+            ctx.log(f"Installed RecompLauncher {result['version']} at {result['path']}.")
+            self._configure_launcher()
+            ctx.phase("done", "RecompLauncher installed. Open it once to finish setup.")
+            ctx.progress(1.0, "RecompLauncher installed.")
+            return result
+
+        return self.jobs.start("launcher", "recomplauncher", "RecompLauncher", work)
+
+    def open_recomp_launcher(self) -> dict:
+        self._configure_launcher()
+        if self._launcher_command is None:
+            raise RecompDeckError("RecompLauncher is not installed yet.")
+        data_dir = self._discovery.data_dir if self._discovery and self._discovery.found else None
+        result = launcher.open_launcher(self.env, data_dir)
+        return result
+
+    def delete_installed(self, recomp_id: str) -> dict:
+        self._configure_launcher()
+        if self._library is None:
+            raise LibraryError(self._library_error or "No RecompLauncher data folder found.")
+        if self._library.read_only_reason:
+            raise LibraryError(self._library.read_only_reason)
+        entry = self._library.installed.get(recomp_id)
+        if not isinstance(entry, dict):
+            raise RecompDeckError("This recomp is not installed.")
+        if self.running_check():
+            raise BusyError("Close RecompLauncher before deleting recomps and try again.")
+        active = any(
+            j.get("target_id") == recomp_id and j.get("state") in ("queued", "running")
+            for j in self.jobs.list()
+        )
+        if active:
+            raise RecompDeckError("A job is already running for this recomp.")
+        name = str(entry.get("name") or recomp_id)
+        lib_path = self.engine.library_path
+
+        def work(ctx):
+            ctx.phase("delete", "Deleting installed files...")
+            ctx.progress(0.15, "Deleting installed files...")
+            result = self.engine.delete(recomp_id, ctx=ctx, job_id=ctx.job.id)
+            ctx.check_cancel()
+            ctx.phase("steam", "Removing from Steam...")
+            try:
+                steam_result = remove_game_from_steam(
+                    recomp_id,
+                    env=self.env,
+                    data_dir=Path(lib_path).parent if lib_path else None,
+                    restart=True,
+                )
+                result["steam"] = steam_result
+                if steam_result.get("removed"):
+                    if steam_result.get("restart_error"):
+                        result["steam_error"] = str(steam_result["restart_error"])
+                        ctx.log(
+                            "Steam shortcut removed, but restart failed: "
+                            f"{steam_result['restart_error']}"
+                        )
+                    elif steam_result.get("restarted"):
+                        ctx.log("Removed from Steam's Non-Steam Games and restarted Steam.")
+                    else:
+                        ctx.log("Removed from Steam's Non-Steam Games.")
+                if steam_result.get("errors"):
+                    ctx.log("Steam shortcut cleanup: " + "; ".join(str(e) for e in steam_result["errors"]))
+            except Exception as exc:
+                result["steam_error"] = str(exc)
+                ctx.log(f"Removing from Steam failed: {exc}")
+            with self._lock:
+                self._last_refresh = None
+            self._configure_launcher()
+            message = "Deleted."
+            if result.get("kept_files"):
+                message = f"Deleted; kept {result['kept_files']} user file(s) in .backups."
+            elif result.get("kept_folder"):
+                message = "Removed from library; folder kept in .backups."
+            if result.get("steam_error"):
+                message += " Steam cleanup failed."
+            ctx.phase("done", message)
+            ctx.progress(1.0, message)
+            return result
+
+        return self.jobs.start("delete", recomp_id, name, work)
+
+    def cancel_job(self, job_id: str) -> Optional[dict]:
+        return self.jobs.cancel(job_id)
+
+    def get_job(self, job_id: str, include_log: bool = False) -> Optional[dict]:
+        return self.jobs.get(job_id, include_log=include_log)
+
+    def save_settings(self, patch: dict) -> dict:
+        self.settings.save(patch)
+        with self._lock:
+            self._override_roms = None
+            self._update_results = {}
+            self._candidates = []
+            self._last_refresh = None
+            self._refresh_error = None
+        self._configure_launcher()
+        return self.get_snapshot()
+
+    def close(self) -> None:
+        self.jobs.close()

@@ -1,0 +1,175 @@
+"""Offline contracts for user-facing documentation and screenshots."""
+
+from __future__ import annotations
+
+import re
+import unittest
+from pathlib import Path
+from urllib.parse import unquote, urlsplit
+
+ROOT = Path(__file__).resolve().parents[1]
+LATEST = 'https://github.com/Cobesz/RecompDeck/releases/latest'
+
+
+def anchors(text: str) -> set[str]:
+    seen: dict[str, int] = {}
+    result: set[str] = set()
+    for heading in re.findall(r'^#{1,6}\s+(.+)$', text, re.M):
+        slug = re.sub(r'[^\w\- ]', '', heading.lower().replace('`', ''))
+        slug = slug.replace(' ', '-')
+        count = seen.get(slug, 0)
+        seen[slug] = count + 1
+        result.add(f'{slug}-{count}' if count else slug)
+    return result
+
+
+def documents() -> list[Path]:
+    return (
+        list(ROOT.glob('*.md'))
+        + list((ROOT / 'docs').rglob('*.md'))
+        + list((ROOT / '.github').rglob('*.md'))
+    )
+
+
+class DocumentationTests(unittest.TestCase):
+    def test_internal_markdown_links_and_anchors(self):
+        for path in documents():
+            text = path.read_text(encoding='utf-8')
+            for link in re.findall(r'!?\[[^\]]*\]\(([^\s)]+)\)', text):
+                url = urlsplit(link)
+                if url.scheme or url.netloc:
+                    continue
+                target = path.parent / unquote(url.path) if url.path else path
+                with self.subTest(document=str(path.relative_to(ROOT)), link=link):
+                    self.assertTrue(target.is_file(), f'Missing document: {link}')
+                    if target.is_file() and url.fragment and target.suffix == '.md':
+                        self.assertIn(
+                            unquote(url.fragment),
+                            anchors(target.read_text(encoding='utf-8')),
+                        )
+
+    def test_readme_has_feature_screenshots(self):
+        readme = (ROOT / 'README.md').read_text(encoding='utf-8')
+        for name in ('updates.png', 'install-list.png', 'install.png', 'launcher-setup.png'):
+            path = ROOT / 'docs' / 'images' / name
+            with self.subTest(image=name):
+                self.assertIn(f'docs/images/{name}', readme)
+                self.assertTrue(path.is_file(), name)
+                self.assertGreater(path.stat().st_size, 10_000, name)
+
+    def test_readme_structure_and_release_contracts(self):
+        readme = (ROOT / 'README.md').read_text(encoding='utf-8')
+        for heading in (
+            'Screenshots',
+            'Highlights',
+            'Requirements',
+            'Install',
+            'Use',
+            'Privacy and safety',
+            'Support and contributions',
+            'AI assistance',
+            'Credits and license',
+        ):
+            self.assertRegex(readme, rf'(?m)^##\s+{re.escape(heading)}\s*$')
+        self.assertIn(LATEST, readme)
+        self.assertIn('Assets', readme)
+        self.assertIn('Source code', readme)
+        self.assertIn('Developer mode', readme)
+        self.assertRegex(readme, r'(?i)not.*Decky Store')
+        plain_readme = re.sub(r'\s+', ' ', readme)
+        self.assertIn('Non-Steam Games', plain_readme)
+        self.assertIn('Steam will restart', plain_readme)
+        self.assertIn('Add to Steam', plain_readme)
+        self.assertIn('Steam Input', plain_readme)
+        self.assertIn('LB/RB', plain_readme)
+        self.assertIn('L1/R1', plain_readme)
+        guide = (ROOT / 'docs' / 'user-guide.md').read_text(encoding='utf-8')
+        self.assertIn('Steam Input', guide)
+        self.assertIn('LB/RB', guide)
+        self.assertIn('L1/R1', guide)
+        self.assertIn('package_plugin.py', (ROOT / 'docs' / 'development.md').read_text(encoding='utf-8'))
+        for name in ('README.md', 'docs/user-guide.md'):
+            text = (ROOT / name).read_text(encoding='utf-8')
+            self.assertIn(LATEST, text)
+            self.assertIn('Assets', text)
+            self.assertIn('Source code', text)
+
+    def test_general_documentation_is_timeless(self):
+        excluded = {'CHANGELOG.md', 'release-notes.md', 'NOTICE'}
+        for path in documents():
+            if path.name in excluded:
+                continue
+            text = path.read_text(encoding='utf-8')
+            with self.subTest(document=str(path.relative_to(ROOT))):
+                self.assertNotRegex(text, r'\bv?\d+\.\d+\.\d+(?:-[A-Za-z0-9.]+)?\b')
+                self.assertNotRegex(text, r'recompdeck-v\d[^\s`)]*\.zip')
+
+    def test_ai_responsibility_and_credits_are_disclosed(self):
+        readme = (ROOT / 'README.md').read_text(encoding='utf-8')
+        for phrase in (
+            'AI assistance',
+            'OpenCode',
+            'maintainer',
+            'RecompLauncher',
+            'SteamDeckHomebrew',
+            'GPL-3.0-only',
+            'LICENSE',
+            'NOTICE',
+            'SECURITY.md',
+        ):
+            self.assertIn(phrase, readme)
+        self.assertRegex(readme.lower(), r'substantial.*ai assistance')
+        self.assertIn('AI-assisted contributions', (ROOT / 'CONTRIBUTING.md').read_text(encoding='utf-8'))
+
+    def test_release_notes_are_short_and_do_not_duplicate_the_release_title(self):
+        text = (ROOT / 'docs' / 'release-notes.md').read_text(encoding='utf-8')
+        self.assertGreaterEqual(len(text.split()), 50)
+        self.assertLessEqual(len(text.split()), 150)
+        self.assertNotRegex(text, r'(?m)^#\s')
+        for phrase in ('Assets', 'Decky Loader', 'RecompLauncher', 'Source code'):
+            self.assertIn(phrase, text)
+
+    def test_deckyhub_metadata_and_documentation(self):
+        import json
+        package = json.loads((ROOT / 'package.json').read_text(encoding='utf-8'))
+        plugin = json.loads((ROOT / 'plugin.json').read_text(encoding='utf-8'))
+        from recompdeck import __version__
+        self.assertEqual(package.get('version'), __version__)
+        self.assertEqual(package.get('repository'), 'https://github.com/Cobesz/RecompDeck')
+        self.assertEqual(plugin.get('name'), 'RecompDeck')
+        self.assertTrue(str(plugin.get('publish', {}).get('description') or '').strip())
+        self.assertIsInstance(plugin.get('publish', {}).get('tags'), list)
+        self.assertEqual(plugin.get('publish', {}).get('tags'), sorted(set(plugin['publish']['tags'])))
+        release = (ROOT / 'docs' / 'releasing.md').read_text(encoding='utf-8')
+        for phrase in ('DeckyHub', 'repository', 'tag', 'plugin ZIP'):
+            self.assertIn(phrase, release)
+        ci = (ROOT / '.github' / 'workflows' / 'ci.yml').read_text(encoding='utf-8')
+        self.assertIn('Validate tag matches package version', ci)
+        self.assertIn('Cobesz/RecompDeck', ci)
+
+    def test_easy_setup_deletion_and_launcher_setup_are_documented(self):
+        plain = lambda name: re.sub(r'\s+', ' ', (ROOT / name).read_text(encoding='utf-8'))
+        readme = plain('README.md')
+        guide = plain('docs/user-guide.md')
+        for text, name in ((readme, 'README.md'), (guide, 'user-guide.md')):
+            for phrase in ('Easy Setup', 'Show all recomps', 'In Steam', 'Delete', 'RecompLauncher'):
+                with self.subTest(document=name, phrase=phrase):
+                    self.assertIn(phrase, text)
+        self.assertIn('/launcher/version.json', (ROOT / 'docs' / 'development.md').read_text(encoding='utf-8'))
+        self.assertIn('onboarding', guide.lower())
+
+    def test_no_public_agent_instructions(self):
+        for name in (
+            'AGENTS.md',
+            'CLAUDE.md',
+            'GEMINI.md',
+            '.cursorrules',
+            '.github/copilot-instructions.md',
+            '.claude',
+            '.cursor/rules',
+        ):
+            self.assertFalse((ROOT / name).exists(), name)
+
+
+if __name__ == '__main__':
+    unittest.main()
