@@ -184,7 +184,10 @@ used without RecompLauncher once RetroDECK is set up.
 - Games come from local ROM files in RetroDECK's ES-DE system folders,
   RecompLauncher's ROM folders and, when signed in, RomM. Duplicate local files
   are shown once, and a ROM already on disk is preferred over downloading the
-  same file from RomM.
+  same file from RomM. If RetroDECK's ROM folder is on a network share (CIFS/NFS
+  and similar), RecompDeck skips walking that share because a large network
+  library would block the menu; RecompLauncher's own ROM folders and RomM remain
+  available and the Emulation tab shows a note.
 - Only systems declared in ES-DE's `es_systems.xml` and mapped to a known
   platform appear. The game list is searchable and loads **Show more** in small
   batches. Select a game to expand it. If several region/revision files match,

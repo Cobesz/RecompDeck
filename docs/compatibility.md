@@ -135,6 +135,10 @@ and unsupported entries show the reason.
   and disc descriptor sets are still not downloaded. Key inputs are discovered in
   RecompLauncher's configured ROM folders and RetroDECK's BIOS folder; RomM
   firmware files downloaded there can be used as key inputs.
+- Local RetroDECK ROM-folder scanning is skipped when RetroDECK's ROM root is on
+  a network filesystem (for example a CIFS/SMB or NFS share). RecompDeck still
+  uses RecompLauncher's ROM folders, RomM and already-added RetroDECK shortcuts;
+  this avoids blocking the QAM while walking a large shared library.
 - RetroDECK emulation shortcuts use RetroDECK's default emulator for the selected
   ES-DE system via `flatpak run net.retrodeck.retrodeck -s <system> <path>`.
   RecompDeck does not offer per-game core/emulator selection or edit ES-DE

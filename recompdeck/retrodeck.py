@@ -8,13 +8,10 @@ reads those files for RecompDeck's emulation fallback; it never edits them.
 
 from __future__ import annotations
 
-import html
 import json
 import os
 import re
-import shlex
 import shutil
-import xml.etree.ElementTree as ET
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Mapping, Optional
@@ -228,31 +225,48 @@ def parse_retrodeck_json(
     return result, None
 
 
+def _xml_unescape(value: str) -> str:
+    text = str(value)
+    text = re.sub(
+        r"&#x([0-9a-fA-F]+);",
+        lambda match: chr(int(match.group(1), 16)) if int(match.group(1), 16) < 0x110000 else "",
+        text,
+    )
+    text = re.sub(
+        r"&#(\d+);",
+        lambda match: chr(int(match.group(1))) if int(match.group(1)) < 0x110000 else "",
+        text,
+    )
+    return (
+        text.replace("&lt;", "<")
+        .replace("&gt;", ">")
+        .replace("&quot;", '"')
+        .replace("&apos;", "'")
+        .replace("&amp;", "&")
+    )
+
+
+def _xml_attrs(text: str) -> dict[str, str]:
+    attrs: dict[str, str] = {}
+    pattern = re.compile(r"([A-Za-z_:][A-Za-z0-9_.:-]*)\s*=\s*(?:\"([^\"]*)\"|'([^']*)')")
+    for match in pattern.finditer(text):
+        attrs[match.group(1).lower()] = _xml_unescape(
+            match.group(2) if match.group(2) is not None else match.group(3) or ""
+        )
+    return attrs
+
+
 def parse_es_settings_rom_directory(text: str, home: Path) -> Optional[Path]:
-    """Read ES-DE's ROMDirectory setting from es_settings.xml-like text."""
+    """Read ES-DE's ROMDirectory setting without needing an XML module."""
     if not text.strip():
         return None
     without_decl = re.sub(r"^\s*<\?xml[^>]*\?>", "", text, count=1, flags=re.IGNORECASE)
-    try:
-        wrapped = ET.fromstring("<recompdeck_settings>" + without_decl + "</recompdeck_settings>")
-        nodes = list(wrapped.iter())
-    except ET.ParseError:
-        nodes = []
-    for node in nodes:
-        if node.tag.lower().endswith("string") and node.attrib.get("name") == "ROMDirectory":
-            value = node.attrib.get("value")
-            path = _expand_path(value, home)
+    for match in re.finditer(r"<\s*string\b([^>]*)>", without_decl, re.IGNORECASE):
+        attrs = _xml_attrs(match.group(1))
+        if attrs.get("name") == "ROMDirectory":
+            path = _expand_path(attrs.get("value"), home)
             if path is not None:
                 return path
-    # ES-DE writes one <string> tag after another without a wrapper; if a
-    # malformed file stops the XML parser, read the attribute pair directly.
-    match = re.search(
-        r"<string\b[^>]*\bname\s*=\s*[\"']ROMDirectory[\"'][^>]*\bvalue\s*=\s*[\"']([^\"']*)[\"']",
-        text,
-        re.IGNORECASE,
-    )
-    if match:
-        return _expand_path(html.unescape(match.group(1)), home)
     return None
 
 
@@ -299,35 +313,52 @@ def parse_es_systems(
 ) -> tuple[dict[str, RetroDeckSystem], list[str]]:
     """Parse an ES-DE es_systems.xml into safe system definitions."""
     warnings: list[str] = []
-    try:
-        root = ET.fromstring(text)
-    except ET.ParseError as exc:
-        return {}, [f"{location} could not be parsed: {exc}"]
+    if not re.search(r"<\s*systemList\b", text, re.IGNORECASE) or not re.search(
+        r"<\s*/\s*systemList\s*>", text, re.IGNORECASE
+    ):
+        return {}, [f"{location} could not be parsed: missing systemList root."]
+    cleaned = re.sub(r"<!--.*?-->", "", text, flags=re.DOTALL)
     systems: dict[str, RetroDeckSystem] = {}
-    for element in root.iter():
-        if element.tag.rsplit("}", 1)[-1].lower() != "system":
-            continue
-        raw_name = (element.findtext("name") or "").strip().lower()
+
+    def tag_text(block: str, tag: str) -> str:
+        match = re.search(
+            rf"<\s*{tag}\b[^>]*>(.*?)<\s*/\s*{tag}\s*>",
+            block,
+            re.IGNORECASE | re.DOTALL,
+        )
+        if not match:
+            return ""
+        value = match.group(1)
+        value = re.sub(r"<!\[CDATA\[(.*?)\]\]>", r"\1", value, flags=re.DOTALL)
+        return _xml_unescape(value).strip()
+
+    for block_match in re.finditer(
+        r"<\s*system\b[^>]*>(.*?)<\s*/\s*system\s*>",
+        cleaned,
+        re.IGNORECASE | re.DOTALL,
+    ):
+        block = block_match.group(1)
+        raw_name = tag_text(block, "name").lower()
         if not re.fullmatch(r"[a-z0-9][a-z0-9_-]{0,63}", raw_name):
             warnings.append(f"{location} contains a system with an invalid name.")
             continue
-        raw_folder = (element.findtext("path") or "").strip()
+        raw_folder = tag_text(block, "path")
         folder = _system_folder(raw_folder, rom_root, raw_name)
         if folder is None:
             warnings.append(
                 f"{location} names a folder for '{raw_name}' outside the RetroDECK ROM folder."
             )
         extensions: list[str] = []
-        for item in re.split(r"\s+", (element.findtext("extension") or "").strip()):
-            cleaned = item.strip().lower().lstrip(".")
-            if cleaned and cleaned not in extensions:
-                extensions.append(cleaned)
+        for item in re.split(r"\s+", tag_text(block, "extension")):
+            cleaned_ext = item.strip().lower().lstrip(".")
+            if cleaned_ext and cleaned_ext not in extensions:
+                extensions.append(cleaned_ext)
         systems[raw_name] = RetroDeckSystem(
             name=raw_name,
             recomp_system=recomp_system_for_es_system(raw_name),
             folder=folder,
             extensions=tuple(extensions),
-            fullname=(element.findtext("fullname") or raw_name).strip(),
+            fullname=tag_text(block, "fullname") or raw_name,
         )
     return systems, warnings
 
@@ -373,6 +404,56 @@ def resolve_system(info: RetroDeckInfo, value: str) -> Optional[RetroDeckSystem]
     if es_name:
         return info.systems.get(es_name)
     return None
+
+
+_NETWORK_FILESYSTEMS = {
+    "cifs", "smb3", "nfs", "nfs4", "sshfs", "fuse.sshfs", "davfs", "davfs2",
+    "fuse.davfs2", "9p", "fuse.rclone", "ceph", "glusterfs",
+}
+
+
+def _unescape_mount_path(value: str) -> str:
+    return re.sub(
+        r"\\([0-7]{3})",
+        lambda match: chr(int(match.group(1), 8)),
+        value,
+    )
+
+
+def mount_fstype(path: Path, mount_text: Optional[str] = None) -> str:
+    """The filesystem type of the mount holding *path* (longest matching mount point)."""
+    try:
+        real = str(Path(path).resolve())
+    except OSError:
+        real = str(path)
+    if mount_text is None:
+        try:
+            with open("/proc/self/mounts", "r", encoding="utf-8", errors="replace") as handle:
+                mount_text = handle.read()
+        except OSError:
+            return ""
+    best = ""
+    best_type = ""
+    for line in mount_text.splitlines():
+        parts = line.split()
+        if len(parts) < 3:
+            continue
+        mount_point = _unescape_mount_path(parts[1])
+        if not mount_point:
+            continue
+        prefix = mount_point.rstrip("/") or "/"
+        if real == prefix or (prefix == "/" and real.startswith("/")) or real.startswith(prefix + "/"):
+            if len(prefix) >= len(best):
+                best = prefix
+                best_type = parts[2]
+    return best_type
+
+
+def is_network_mount(path: Optional[Path], mount_text: Optional[str] = None) -> bool:
+    """Network shares can hold huge libraries; scanning them synchronously is too slow."""
+    if path is None:
+        return False
+    return mount_fstype(path, mount_text) in _NETWORK_FILESYSTEMS
 
 
 def detect(env: Mapping[str, str], *, home: Optional[Path] = None) -> RetroDeckInfo:
@@ -461,6 +542,10 @@ def detect(env: Mapping[str, str], *, home: Optional[Path] = None) -> RetroDeckI
         reasons.append(
             f"RetroDECK's ROM folder {info.roms_dir} does not exist. If it is on an SD card or another drive, insert it."
         )
+    elif is_network_mount(info.roms_dir):
+        info.warnings.append(
+            "RetroDECK's ROM folder is on a network share; local RetroDECK ROM scanning was skipped. Use RecompLauncher ROM folders or RomM for those games."
+        )
     if not flatpak:
         reasons.append("The flatpak command was not found, so RetroDECK cannot be launched.")
     if reasons:
@@ -491,6 +576,11 @@ def _region_from_name(name: str) -> str:
 def scan_roms(info: RetroDeckInfo) -> list[dict[str, Any]]:
     """Find local ROM files that RetroDECK/ES-DE would see in its system folders."""
     if not info.found or info.roms_dir is None or not info.systems:
+        return []
+    if is_network_mount(info.roms_dir):
+        # A network share can contain a huge library; walking it would block
+        # the QAM refresh for minutes. RecompLauncher's own ROM list and RomM
+        # remain available.
         return []
     out: list[dict[str, Any]] = []
     seen: set[str] = set()
@@ -590,10 +680,17 @@ def write_wrapper(path: Path, flatpak: str, es_system: str, rom_path: Path) -> N
     except OSError:
         pass
     argv = [flatpak, "run", RETRODECK_APP_ID, "-s", str(es_system), str(rom_path)]
+
+    def shell_quote(value: object) -> str:
+        text = str(value)
+        if text and re.fullmatch(r"[A-Za-z0-9_@%+=:,./-]+", text):
+            return text
+        return "'" + text.replace("'", "'\"'\"'") + "'"
+
     script = (
         "#!/bin/sh\n"
         "# Generated by RecompDeck. Safe RetroDECK launcher; do not edit.\n"
-        "exec " + " ".join(shlex.quote(part) for part in argv) + "\n"
+        "exec " + " ".join(shell_quote(part) for part in argv) + "\n"
     )
     atomic_write_bytes(path, script.encode("utf-8"), mode=0o700)
 

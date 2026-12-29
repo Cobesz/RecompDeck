@@ -322,6 +322,24 @@ class RetroDeckParseTests(unittest.TestCase):
         self.assertEqual(by_name["Game B (Europe).SFC"]["region"], "Europe")
         self.assertEqual(by_name["Nested.smc"]["title"], "Nested")
 
+    def test_network_mount_scan_is_skipped(self):
+        mounts = (
+            "server:/library /var/mnt/romm cifs rw 0 0\n"
+            "/dev/nvme0n1p1 /var/home ext4 rw 0 0\n"
+        )
+        self.assertEqual(retrodeck.mount_fstype(Path("/var/mnt/romm/library/roms"), mounts), "cifs")
+        self.assertTrue(retrodeck.is_network_mount(Path("/var/mnt/romm/library/roms"), mounts))
+        self.assertFalse(retrodeck.is_network_mount(Path("/var/home/cas/roms"), mounts))
+        home = self.root / "home"
+        home.mkdir()
+        tree = make_retrodeck_tree(home)
+        (tree["roms"] / "snes" / "Local.sfc").write_bytes(b"x")
+        info = retrodeck.detect({"HOME": str(home)})
+        with mock.patch("recompdeck.retrodeck.is_network_mount", return_value=True):
+            self.assertEqual(retrodeck.scan_roms(info), [])
+        # Normal local mounts still scan.
+        self.assertEqual(len(retrodeck.scan_roms(info)), 1)
+
     def test_shortcut_id_and_wrapper_safety(self):
         one = retrodeck.shortcut_id("snes", "My Game")
         self.assertEqual(one, retrodeck.shortcut_id("snes", " my   game "))

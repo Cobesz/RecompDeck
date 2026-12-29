@@ -10,8 +10,8 @@ from __future__ import annotations
 
 import base64
 import json
+import os
 import re
-import secrets
 import ssl
 import urllib.error
 import urllib.parse
@@ -552,7 +552,7 @@ class RommClient:
             raise Cancelled("Upload cancelled.")
         filename = file_path.name.replace("\r", "").replace("\n", "").replace('"', "_").replace("\\", "_")
         filename = filename.strip() or "save.bin"
-        boundary = "----RecompDeck" + secrets.token_hex(16)
+        boundary = "----RecompDeck" + os.urandom(16).hex()
         head = (
             f"--{boundary}\r\n"
             f'Content-Disposition: form-data; name="saveFile"; filename="{filename}"\r\n'
