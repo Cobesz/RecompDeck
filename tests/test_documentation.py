@@ -100,6 +100,10 @@ class DocumentationTests(unittest.TestCase):
             if path.name in excluded:
                 continue
             text = path.read_text(encoding='utf-8')
+            # RomM's minimum supported server version is an external,
+            # intentionally documented requirement rather than a RecompDeck
+            # release version.
+            text = re.sub(r'RomM\s+5\.4\.1', 'RomM <minimum-supported>', text)
             with self.subTest(document=str(path.relative_to(ROOT))):
                 self.assertNotRegex(text, r'\bv?\d+\.\d+\.\d+(?:-[A-Za-z0-9.]+)?\b')
                 self.assertNotRegex(text, r'recompdeck-v\d[^\s`)]*\.zip')

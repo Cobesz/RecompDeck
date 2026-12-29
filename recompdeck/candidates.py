@@ -23,15 +23,23 @@ def _sort_key(rom: dict) -> tuple:
 
 
 def _rom_public(rom: dict) -> dict:
-    path = Path(str(rom.get("path") or ""))
-    return {
-        "path": str(path),
-        "name": path.name,
-        "title": str(rom.get("title") or path.stem),
+    raw_path = str(rom.get("path") or "")
+    is_remote = raw_path.startswith("romm://")
+    path = raw_path if is_remote else str(Path(raw_path))
+    fallback_name = Path(raw_path).name
+    out = {
+        "path": path,
+        "name": str(rom.get("name") or fallback_name),
+        "title": str(rom.get("title") or Path(raw_path).stem),
         "system": str(rom.get("system") or ""),
         "region": str(rom.get("region") or ""),
         "size": int(rom.get("size") or 0),
+        "source": "romm" if rom.get("source") == "romm" else "local",
     }
+    if rom.get("source") == "romm":
+        out["romm_id"] = int(rom.get("romm_id") or 0)
+        out["downloadable"] = not bool(rom.get("romm_multi_file"))
+    return out
 
 
 def _aux_public(item: dict) -> dict:

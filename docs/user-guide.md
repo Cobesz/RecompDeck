@@ -27,6 +27,9 @@ is not currently listed in the Decky Store.
 4. Make sure there is enough free space on the drive containing RecompLauncher's
    library folder. RecompDeck downloads and extracts in a temporary folder under
    the library and then replaces files.
+5. Optionally, have a RomM server (RomM 5.4.1 or newer) reachable from the
+   device, with your sign-in details or a pairing code. RomM is not required for
+   local RecompLauncher ROMs.
 
 ## RecompLauncher setup
 
@@ -118,6 +121,20 @@ between the action button and **Cancel**.
 - RecompDeck uses the ROM entries RecompLauncher stored in `library.json`. If that
   list is empty, it scans the configured `rom_dirs` with a lightweight built-in
   scanner that does not unpack archives.
+- When signed in to RomM, RecompDeck also fetches the RomM ROMs for platforms it
+  can match and shows them beside local ROMs. A local file with the same system
+  and file name is preferred, so a ROM that is already on the device is not
+  downloaded again. RomM matches are labelled **RomM** and show **Will be
+  downloaded from RomM when installing**.
+- When an install uses a RomM ROM, RecompDeck first downloads the selected file
+  into the configured ROM download folder with progress and cancellation in
+  **Activity**. The download is checked against RomM's size and hashes (SHA-1,
+  MD5 or CRC32 when available) before it is kept. A matching existing file is
+  reused; a different existing file stops the install instead of being
+  overwritten. Single-file ROMs are supported; multi-file entries, folders and
+  disc descriptor sets (`.cue`/`.gdi`/`.m3u`) are marked as not downloadable yet.
+  The downloaded file is validated again against the recomp profile before the
+  install is written.
 - Candidates are catalog recomps with a Linux build and a matching ROM.
 - Profiles with multiple inputs show one line per input: main ROM, extra discs,
   updates/DLC, keys or other files. When several matches exist, use **Change ROM**
@@ -156,10 +173,40 @@ between the action button and **Cancel**.
   `~/.local/share/com.recomplauncher.app`, Flatpak data folder, portable data
   folder or `RECOMPDECK_DATA_DIR`). Enter a path to override it and select
   **Save data folder**.
-- **Refresh everything** reloads the catalog, releases, updates and candidates.
+- **Refresh everything** reloads the catalog, releases, updates and candidates,
+  and refreshes the RomM library when signed in.
 - **Rescan ROM folders (plugin scan)** scans the configured ROM folders with the
   lightweight scanner. It is mainly for an empty `library.roms`; RecompLauncher's
   own full scan remains more accurate.
+
+#### RomM
+
+The **RomM** panel in Settings connects RecompDeck to an optional RomM server
+(RomM 5.4.1 or newer):
+
+- **RomM server URL**: for example `http://romm.local:8080` or an HTTPS
+  address. Leave the path out unless RomM is served from a sub-path. Do not put
+  a username or password in the URL.
+- **Allow insecure SSL**: only turn this on for a self-signed HTTPS RomM server
+  on a network you trust. Leave it off for normal HTTPS.
+- **ROM download folder**: where downloaded ROM files are saved. Leave empty to
+  use the first ROM folder RecompLauncher knows. Select **Save RomM settings** to
+  keep changes. Changing the server origin clears the stored sign-in.
+- **Sign in with password**: enter your RomM username and password once.
+  RecompDeck uses them to create a scoped Client API Token in RomM; the password
+  is not stored. The token excludes token-management permission.
+- **Use API token**: paste an existing RomM Client API Token, useful for
+  OIDC/SSO accounts or when you prefer creating the token yourself.
+- **Pair with RomM**: generate a pairing code in RomM under **Settings → API
+  Tokens → Pair** and enter it here. Codes are single-use and expire.
+- After signing in, the panel shows the RomM user and server version, the number
+  of matched platforms and ROMs, and any connection error. **Sign out of RomM**
+  removes the stored token and clears the cached RomM library.
+- RecompDeck caches the RomM library briefly so refreshes and screens are fast.
+  If the server cannot be reached, the last cached library stays available
+  offline with a clear warning. Signing out, changing the server origin or
+  downloading fails safe; credentials and tokens are never shown in snapshots or
+  logs.
 
 ## What RecompDeck writes
 
@@ -177,7 +224,11 @@ between the action button and **Cancel**.
   `~/Applications/RecompLauncher.AppImage` when RecompLauncher is not installed
   and you choose **Install RecompLauncher**.
 - Its own cache, logs and temporary files under Decky's plugin folders and
-  `<library>/.recompdeck/` (cleaned up after a job).
+  `<library>/.recompdeck/` (cleaned up after a job). When RomM is connected, the
+  plugin settings folder holds `settings.json` with owner-only permissions
+  (including the scoped RomM token) and a brief RomM library cache.
+- Downloaded RomM ROM files in the configured ROM download folder, written via a
+  temporary `.part` file and renamed into place only after verification.
 
 RecompDeck never writes to `account.json`, `install.id`, `play.id`, saves or cloud
 data, and does not modify RecompLauncher's configuration or onboarding.
@@ -185,8 +236,12 @@ data, and does not modify RecompLauncher's configuration or onboarding.
 ## Privacy and safety
 
 RecompDeck reads local RecompLauncher files and makes public catalog, release and
-RecompLauncher download-feed requests only. It does not read accounts, tokens,
-cloud saves, or send telemetry.
+RecompLauncher download-feed requests. If you connect RomM, it talks only to the
+server URL you entered, using a scoped Client API Token bound to that server
+origin; it refuses cross-origin redirects, does not put credentials in URLs, and
+never writes the token or password to snapshots, logs or reports. Passwords are
+used once to mint a token and are not stored. It does not read accounts, cloud
+saves, or send telemetry.
 
 RecompLauncher AppImage downloads are verified against the official SHA-256 before
 being made executable. RecompDeck executes the `prepare` step shipped in a
@@ -215,6 +270,15 @@ is running.
 | Steam shortcut was not added | The game is installed, but RecompLauncher, Steam's `userdata` folder, or `shortcuts.vdf` could not be read or written. Check the reported error, start RecompLauncher/Steam once, and use **Add to Steam** again. |
 | Steam did not restart | The shortcut is already written. Start Steam manually; the game appears in **Non-Steam Games**. |
 | Not enough space | Free space on the library drive and try again. |
+| Sign in to RomM first | A RomM ROM was selected while not signed in. Open **Settings → RomM** and connect first. |
+| RomM ... is too old | Upgrade the RomM server to RomM 5.4.1 or newer. RecompDeck checks this before signing in or refreshing. |
+| The stored RomM sign-in belongs to a different server | The server URL origin changed or settings were copied from another server. Open **Settings → RomM** and sign in again. |
+| Cannot reach RomM at ... | Check the URL, that the device is on the same network, and whether RomM is running. If the server is temporarily offline, the cached library may still appear with a warning. |
+| RomM returned an error (401/403) | The token or password was rejected, or the token lacks permission. Sign in again or create a new token in RomM with the requested scopes. |
+| RomM entry contains multiple files / disc descriptor | Only single-file ROMs can be downloaded in this version. Choose another match or add the ROM locally. |
+| A different file already exists at ... | A file with the same name but different content is already in the download folder. Rename or remove it, or choose another **ROM download folder**. |
+| The downloaded ROM does not match its RomM ... checksum | The download or server file differs from RomM's record. Nothing was kept; try again or check the file in RomM. |
+| TLS / certificate error connecting to RomM | Use a valid HTTPS certificate, or enable **Allow insecure SSL** only for a trusted self-signed server. For plain HTTP use `http://` in the URL. |
 
 See [compatibility and limitations](compatibility.md) for supported profiles,
 tools and features. For a suspected vulnerability, use the [security policy](../SECURITY.md) for private reporting.

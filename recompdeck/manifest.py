@@ -23,6 +23,17 @@ class InputFormat:
     requires: list[str] = field(default_factory=list)
 
     def matches(self, path: Path) -> bool:
+        raw = str(path)
+        # Path("romm://10/file.sfc") collapses the double slash to "romm:/10/...".
+        if raw.startswith("romm://") or raw.startswith("romm:/"):
+            # A RomM ROM is not on disk yet; match it by its virtual file name.
+            # The real file is validated again after download.
+            if self.kind != "file":
+                return False
+            if not self.extensions:
+                return True
+            ext = path.suffix.lower().lstrip(".")
+            return any(ext == e.lower().lstrip(".") for e in self.extensions)
         if path.is_dir():
             return self.kind == "folder"
         if not path.is_file() or self.kind != "file":

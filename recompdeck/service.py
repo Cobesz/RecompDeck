@@ -19,9 +19,15 @@ from .errors import (
     NetworkError,
     RecompDeckError,
     ReleaseError,
+    RommAuthError,
+    RommConfigError,
+    RommError,
+    RommVersionError,
     SteamError,
 )
 from .http import HttpClient, JsonCache
+from . import romm as romm_api
+from . import romm_downloads, romm_library
 from .install_engine import InstallEngine
 from .jobs import JobManager
 from .library import LibraryFile, library_dir_for, load_library
@@ -32,28 +38,60 @@ from .util import path_in_use as default_path_in_use
 
 
 class SettingsStore:
+    STRING_KEYS = (
+        "data_dir",
+        "romm_url",
+        "romm_api_token",
+        "romm_api_token_origin",
+        "romm_download_dir",
+        "romm_user",
+        "romm_server_version",
+    )
+    BOOL_KEYS = ("romm_allow_insecure_ssl",)
+
     def __init__(self, settings_dir: Path):
         self.settings_dir = Path(settings_dir)
         self.path = self.settings_dir / "settings.json"
-        self.data = {"data_dir": ""}
+        self.data = {key: "" for key in self.STRING_KEYS}
+        self.data["romm_allow_insecure_ssl"] = False
         self.load()
 
     def load(self) -> None:
+        defaults = {key: "" for key in self.STRING_KEYS}
+        defaults["romm_allow_insecure_ssl"] = False
         try:
             raw = read_json(self.path)
             if isinstance(raw, dict):
-                merged = {"data_dir": ""}
-                if isinstance(raw.get("data_dir"), str):
-                    merged["data_dir"] = raw["data_dir"]
+                merged = dict(defaults)
+                for key in self.STRING_KEYS:
+                    if isinstance(raw.get(key), str):
+                        merged[key] = raw[key]
+                for key in self.BOOL_KEYS:
+                    if isinstance(raw.get(key), bool):
+                        merged[key] = raw[key]
                 self.data = merged
+                return
         except (OSError, ValueError):
-            self.data = {"data_dir": ""}
+            pass
+        self.data = defaults
 
     def save(self, patch: dict) -> None:
-        if isinstance(patch.get("data_dir"), str):
-            self.data["data_dir"] = patch["data_dir"].strip()
+        for key in self.STRING_KEYS:
+            if key in patch and isinstance(patch[key], str):
+                self.data[key] = patch[key].strip()
+        for key in self.BOOL_KEYS:
+            if key in patch and isinstance(patch[key], bool):
+                self.data[key] = patch[key]
         self.settings_dir.mkdir(parents=True, exist_ok=True)
         atomic_write_json(self.path, self.data, mode=0o600)
+
+    def public(self) -> dict:
+        return {
+            "data_dir": self.data.get("data_dir", ""),
+            "romm_url": self.data.get("romm_url", ""),
+            "romm_allow_insecure_ssl": bool(self.data.get("romm_allow_insecure_ssl", False)),
+            "romm_download_dir": self.data.get("romm_download_dir", ""),
+        }
 
 
 class RecompService:
@@ -101,6 +139,12 @@ class RecompService:
         self._library: Optional[LibraryFile] = None
         self._library_error: Optional[str] = None
         self._launcher_command = None
+        self._romm_roms: list[dict] = []
+        self._romm_platforms: list[dict] = []
+        self._romm_fetched_at: int = 0
+        self._romm_offline: bool = False
+        self._romm_error: Optional[str] = None
+        self._romm_from_cache: bool = False
         self._configure_launcher()
 
     # ---- launcher state ----
@@ -157,17 +201,314 @@ class RecompService:
                 env=self.env,
             )
 
+    # ---- RomM state and settings ----
+    def _resolve_romm_download_dir(self) -> Path:
+        raw = str(self.settings.data.get("romm_download_dir") or "").strip()
+        if raw:
+            return Path(raw).expanduser()
+        lib = self._library
+        if lib is not None:
+            dirs = lib.settings.get("rom_dirs")
+            if isinstance(dirs, list):
+                for item in dirs:
+                    if isinstance(item, str) and item.strip():
+                        return Path(item).expanduser()
+        home = self.env.get("HOME") or str(Path.home())
+        return Path(home) / "ROMs"
+
+    def _delete_romm_cache(self, url: str) -> None:
+        raw_url = str(url or "").strip()
+        if not raw_url:
+            return
+        try:
+            base_url = romm_api.normalize_romm_url(raw_url)
+            path = romm_library._cache_path(Path(self.cache.dir), base_url)
+            path.unlink(missing_ok=True)
+        except (OSError, RommError):
+            pass
+
+    def _clear_romm_state(self, *, clear_cache: bool = False) -> None:
+        with self._lock:
+            self._romm_roms = []
+            self._romm_platforms = []
+            self._romm_fetched_at = 0
+            self._romm_offline = False
+            self._romm_error = None
+            self._romm_from_cache = False
+            self._last_refresh = None
+            self._candidates = []
+        if clear_cache:
+            self._delete_romm_cache(str(self.settings.data.get("romm_url") or ""))
+
+    def _romm_client(
+        self,
+        *,
+        url: Optional[str] = None,
+        token: Optional[str] = None,
+        token_origin: Optional[str] = None,
+        require_token: bool = True,
+        allow_insecure_ssl: Optional[bool] = None,
+    ) -> romm_api.RommClient:
+        target_url = url if url is not None else str(self.settings.data.get("romm_url") or "")
+        if not target_url.strip():
+            raise RommConfigError("Enter the RomM server URL first.")
+        if allow_insecure_ssl is None:
+            allow_insecure = bool(self.settings.data.get("romm_allow_insecure_ssl", False))
+        else:
+            allow_insecure = bool(allow_insecure_ssl)
+        if token is None:
+            stored_token = str(self.settings.data.get("romm_api_token") or "")
+            stored_origin = str(self.settings.data.get("romm_api_token_origin") or "")
+            if require_token and not stored_token:
+                raise RommAuthError("Sign in to RomM first.")
+            return romm_api.RommClient(
+                target_url,
+                token=stored_token,
+                token_origin=stored_origin,
+                allow_insecure_ssl=allow_insecure,
+            )
+        if require_token and not token:
+            raise RommAuthError("Sign in to RomM first.")
+        origin = token_origin if token_origin is not None else (romm_api.romm_origin(target_url) if token else "")
+        return romm_api.RommClient(
+            target_url,
+            token=token,
+            token_origin=origin,
+            allow_insecure_ssl=allow_insecure,
+        )
+
+    def _refresh_romm(self, force: bool) -> None:
+        url = str(self.settings.data.get("romm_url") or "").strip()
+        token = str(self.settings.data.get("romm_api_token") or "")
+        if not url or not token:
+            self._clear_romm_state(clear_cache=bool(url and not token))
+            return
+        try:
+            stored_origin = str(self.settings.data.get("romm_api_token_origin") or "")
+            if stored_origin != romm_api.romm_origin(url):
+                raise RommAuthError(
+                    "The stored RomM sign-in belongs to a different server. Sign in again."
+                )
+            client = self._romm_client(require_token=True)
+            version: Optional[str] = None
+            library_force = force
+            heartbeat_error: Optional[str] = None
+            try:
+                heartbeat = client.heartbeat()
+                version = client.check_version(heartbeat)
+            except RommVersionError:
+                raise
+            except RommError as exc:
+                # The server may just be unreachable right now; let the
+                # library loader fall back to its cache (or try the API).
+                library_force = False
+                heartbeat_error = str(exc)
+            data = romm_library.load_library(client, Path(self.cache.dir), force=library_force)
+            if heartbeat_error and not data.offline:
+                data.offline = True
+                data.error = data.error or heartbeat_error
+            with self._lock:
+                self._romm_roms = data.roms
+                self._romm_platforms = data.platforms
+                self._romm_fetched_at = data.fetched_at
+                self._romm_offline = bool(data.offline)
+                self._romm_from_cache = bool(data.from_cache)
+                self._romm_error = data.error
+                if version:
+                    self.settings.data["romm_server_version"] = version
+                    try:
+                        self.settings.save({"romm_server_version": version})
+                    except OSError:
+                        pass
+        except RommError as exc:
+            with self._lock:
+                self._romm_error = str(exc)
+                self._romm_offline = True
+                if isinstance(exc, (RommAuthError, RommVersionError, RommConfigError)):
+                    self._romm_roms = []
+                    self._romm_platforms = []
+                    self._romm_fetched_at = 0
+                    self._romm_from_cache = False
+        except Exception as exc:  # defensive: a RomM problem must not break the local library
+            with self._lock:
+                self._romm_error = f"RomM refresh failed: {exc}"
+                self._romm_offline = True
+
+    def _romm_public(self) -> dict:
+        url = str(self.settings.data.get("romm_url") or "")
+        token = str(self.settings.data.get("romm_api_token") or "")
+        origin = str(self.settings.data.get("romm_api_token_origin") or "")
+        signed_in = False
+        if url and token:
+            try:
+                signed_in = origin == romm_api.romm_origin(url)
+            except RommError:
+                signed_in = False
+        download_dir = self._resolve_romm_download_dir()
+        return {
+            "configured": bool(url),
+            "signed_in": signed_in,
+            "url": url,
+            "allow_insecure_ssl": bool(self.settings.data.get("romm_allow_insecure_ssl", False)),
+            "download_dir": str(download_dir),
+            "user": str(self.settings.data.get("romm_user") or ""),
+            "server_version": str(self.settings.data.get("romm_server_version") or "") or None,
+            "error": self._romm_error,
+            "offline": bool(self._romm_offline),
+            "from_cache": bool(self._romm_from_cache),
+            "last_refresh": self._romm_fetched_at or None,
+            "platforms": len(self._romm_platforms),
+            "roms": len(self._romm_roms),
+        }
+
+    def _commit_romm_auth(
+        self,
+        url: str,
+        token: str,
+        user: str,
+        version: Optional[str],
+        allow_insecure_ssl: bool,
+    ) -> dict:
+        origin = romm_api.romm_origin(url)
+        old_url = str(self.settings.data.get("romm_url") or "").strip()
+        old_token = str(self.settings.data.get("romm_api_token") or "")
+        if old_url and old_url != url:
+            self._delete_romm_cache(old_url)
+        if old_token != token:
+            self._delete_romm_cache(url)
+        with self._lock:
+            self._romm_error = None
+            self._romm_offline = False
+            self._romm_roms = []
+            self._romm_platforms = []
+            self._romm_fetched_at = 0
+            self._romm_from_cache = False
+        self.settings.save(
+            {
+                "romm_url": url,
+                "romm_allow_insecure_ssl": bool(allow_insecure_ssl),
+                "romm_api_token": token,
+                "romm_api_token_origin": origin,
+                "romm_user": user,
+                "romm_server_version": version or "",
+            }
+        )
+        self._refresh_romm(force=True)
+        return self.refresh(force=False)
+
+    def _romm_url_for_auth(self, romm_url: str) -> tuple[str, bool]:
+        raw = (romm_url or "").strip() or str(self.settings.data.get("romm_url") or "").strip()
+        if not raw:
+            raise RommConfigError("Enter the RomM server URL first.")
+        return romm_api.normalize_romm_url(raw), bool(self.settings.data.get("romm_allow_insecure_ssl", False))
+
+    def romm_sign_in_password(
+        self,
+        username: str,
+        password: str,
+        romm_url: str = "",
+        allow_insecure_ssl: Optional[bool] = None,
+    ) -> dict:
+        url, old_allow = self._romm_url_for_auth(romm_url)
+        allow = old_allow if allow_insecure_ssl is None else bool(allow_insecure_ssl)
+        client = romm_api.RommClient(url, allow_insecure_ssl=allow)
+        token = client.mint_token(username, password)
+        auth = romm_api.RommClient(
+            url, token=token, token_origin=romm_api.romm_origin(url), allow_insecure_ssl=allow
+        )
+        version = auth.check_version(auth.heartbeat())
+        user = auth.current_user()
+        display = str(user.get("username") or user.get("name") or user.get("login") or user.get("id") or "")
+        return self._commit_romm_auth(url, token, display, version, allow)
+
+    def romm_sign_in_token(
+        self,
+        token: str,
+        romm_url: str = "",
+        allow_insecure_ssl: Optional[bool] = None,
+    ) -> dict:
+        url, old_allow = self._romm_url_for_auth(romm_url)
+        allow = old_allow if allow_insecure_ssl is None else bool(allow_insecure_ssl)
+        clean_token = token.strip() if isinstance(token, str) else ""
+        if not clean_token:
+            raise RommConfigError("Paste a RomM Client API Token first.")
+        auth = romm_api.RommClient(
+            url,
+            token=clean_token,
+            token_origin=romm_api.romm_origin(url),
+            allow_insecure_ssl=allow,
+        )
+        version = auth.check_version(auth.heartbeat())
+        user = auth.current_user()
+        display = str(user.get("username") or user.get("name") or user.get("login") or user.get("id") or "")
+        return self._commit_romm_auth(url, clean_token, display, version, allow)
+
+    def romm_sign_in_pairing(
+        self,
+        code: str,
+        romm_url: str = "",
+        allow_insecure_ssl: Optional[bool] = None,
+    ) -> dict:
+        url, old_allow = self._romm_url_for_auth(romm_url)
+        allow = old_allow if allow_insecure_ssl is None else bool(allow_insecure_ssl)
+        unauth = romm_api.RommClient(url, allow_insecure_ssl=allow)
+        token = unauth.exchange_pairing_code(code)
+        auth = romm_api.RommClient(
+            url, token=token, token_origin=romm_api.romm_origin(url), allow_insecure_ssl=allow
+        )
+        version = auth.check_version(auth.heartbeat())
+        user = auth.current_user()
+        display = str(user.get("username") or user.get("name") or user.get("login") or user.get("id") or "")
+        return self._commit_romm_auth(url, token, display, version, allow)
+
+    def romm_sign_out(self) -> dict:
+        self.settings.save(
+            {
+                "romm_api_token": "",
+                "romm_api_token_origin": "",
+                "romm_user": "",
+                "romm_server_version": "",
+            }
+        )
+        self._clear_romm_state(clear_cache=True)
+        return self.refresh(force=False)
+
     def _roms_for_matching(self, lib: LibraryFile) -> tuple[list[dict], str]:
         if self._override_roms is not None:
-            return list(self._override_roms), "plugin-scan"
-        if lib.roms:
-            return list(lib.roms), "recomp-launcher"
-        rom_dirs = lib.settings.get("rom_dirs")
-        if isinstance(rom_dirs, list) and rom_dirs:
-            dirs = [str(d) for d in rom_dirs if isinstance(d, str) and d.strip()]
+            local = list(self._override_roms)
+            source = "plugin-scan"
+        elif lib.roms:
+            local = list(lib.roms)
+            source = "recomp-launcher"
+        else:
+            rom_dirs = lib.settings.get("rom_dirs")
+            dirs = [str(d) for d in rom_dirs if isinstance(d, str) and d.strip()] if isinstance(rom_dirs, list) else []
             if dirs:
-                return roms.scan_basic(dirs), "plugin-scan"
-        return [], "none"
+                local = roms.scan_basic(dirs)
+                source = "plugin-scan"
+            else:
+                local = []
+                source = "none"
+        if self._romm_roms:
+            local_keys: set[tuple[str, str]] = set()
+            for item in local:
+                if item.get("source") == "romm":
+                    continue
+                filename = str(item.get("name") or Path(str(item.get("path") or "")).name)
+                local_keys.add((str(item.get("system") or ""), filename.casefold()))
+            added = 0
+            for item in self._romm_roms:
+                key = (
+                    str(item.get("system") or ""),
+                    str(item.get("romm_file_name") or item.get("name") or "").casefold(),
+                )
+                if key in local_keys:
+                    continue
+                local.append(copy.deepcopy(item))
+                added += 1
+            if added:
+                source = "romm" if source == "none" else f"{source}+romm"
+        return local, source
 
     def _aux_files_for_matching(self, lib: LibraryFile) -> list[dict]:
         rom_dirs = lib.settings.get("rom_dirs")
@@ -246,6 +587,7 @@ class RecompService:
     # ---- public API ----
     def refresh(self, force: bool = False) -> dict:
         self._configure_launcher()
+        self._refresh_romm(force)
         if self._library is None:
             with self._lock:
                 self._refresh_error = self._library_error
@@ -290,11 +632,12 @@ class RecompService:
         catalog = self._last_catalog.data if self._last_catalog else None
         if catalog is not None:
             aux_files = self._aux_files_for_matching(self._library)
+            roms_list, source = self._roms_for_matching(self._library)
             with self._lock:
                 self._candidates = find_candidates(
-                    catalog, self._override_roms, set(self._library.installed), aux_files=aux_files
+                    catalog, roms_list, set(self._library.installed), aux_files=aux_files
                 )
-                self._roms_source = "plugin-scan"
+                self._roms_source = source
         return self.get_snapshot()
 
     def get_snapshot(self) -> dict:
@@ -421,7 +764,8 @@ class RecompService:
                 "installed": installed_out,
                 "candidates": candidates,
                 "jobs": jobs,
-                "settings": copy.deepcopy(self.settings.data),
+                "settings": self.settings.public(),
+                "romm": self._romm_public(),
                 "summary": {
                     "installed": len(installed_out),
                     "updates": sum(1 for x in installed_out if x["update_available"]),
@@ -506,13 +850,55 @@ class RecompService:
             if input_path:
                 input_id = candidate.get("input_id", "game") if candidate else "game"
                 input_paths[str(input_id)] = input_path
+        has_remote = any(
+            isinstance(value, str) and value.startswith(romm_library.ROMM_VIRTUAL_PREFIX)
+            for value in [input_path, *input_paths.values()]
+        )
+        if has_remote and not str(self.settings.data.get("romm_api_token") or ""):
+            raise RommAuthError("Sign in to RomM before installing a ROM from RomM.")
 
         def work(ctx):
+            resolved_input_path = input_path
+            resolved_inputs = dict(input_paths or {})
+            remote_refs: list[str] = []
+            for value in [input_path, *resolved_inputs.values()]:
+                if isinstance(value, str) and value.startswith(romm_library.ROMM_VIRTUAL_PREFIX):
+                    if value not in remote_refs:
+                        remote_refs.append(value)
+            if remote_refs:
+                client = self._romm_client(require_token=True)
+                dest_dir = self._resolve_romm_download_dir()
+                downloaded: dict[str, str] = {}
+                total_refs = len(remote_refs)
+                for index, remote_ref in enumerate(remote_refs):
+                    label = remote_ref.rsplit("/", 1)[-1]
+
+                    def on_progress(done: int, total: int, index: int = index, label: str = label) -> None:
+                        fraction = (index + ((done / total) if total else 0.0)) / total_refs
+                        ctx.progress(min(0.49, fraction * 0.5), f"Downloading {label} from RomM...")
+
+                    ctx.phase("download", f"Downloading {label} from RomM...")
+                    ctx.progress(min(0.49, (index / total_refs) * 0.5), f"Downloading {label} from RomM...")
+                    local_path = romm_downloads.download_rom_path(
+                        client,
+                        remote_ref,
+                        dest_dir,
+                        progress=on_progress,
+                        cancel=ctx.cancel_event,
+                        log=ctx.log,
+                    )
+                    downloaded[remote_ref] = str(local_path)
+                if isinstance(resolved_input_path, str) and resolved_input_path in downloaded:
+                    resolved_input_path = downloaded[resolved_input_path]
+                resolved_inputs = {
+                    key: (downloaded[value] if isinstance(value, str) and value in downloaded else value)
+                    for key, value in resolved_inputs.items()
+                }
             catalog = self._last_catalog.data if self._last_catalog else None
             result = self.engine.install(
                 app_id,
-                input_path=input_path,
-                input_paths=input_paths,
+                input_path=resolved_input_path,
+                input_paths=resolved_inputs,
                 prepare_opts=prepare_opts,
                 ctx=ctx,
                 job_id=ctx.job.id,
@@ -712,14 +1098,73 @@ class RecompService:
         return self.jobs.get(job_id, include_log=include_log)
 
     def save_settings(self, patch: dict) -> dict:
-        self.settings.save(patch)
-        with self._lock:
-            self._override_roms = None
-            self._update_results = {}
-            self._candidates = []
-            self._last_refresh = None
-            self._refresh_error = None
-        self._configure_launcher()
+        if not isinstance(patch, dict):
+            raise RommConfigError("Settings must be an object.")
+        clean: dict[str, Any] = {}
+        old_data_dir = str(self.settings.data.get("data_dir") or "")
+        data_dir_changed = False
+        if isinstance(patch.get("data_dir"), str):
+            clean["data_dir"] = patch["data_dir"].strip()
+            data_dir_changed = clean["data_dir"] != old_data_dir
+        if isinstance(patch.get("romm_download_dir"), str):
+            clean["romm_download_dir"] = patch["romm_download_dir"].strip()
+        if isinstance(patch.get("romm_allow_insecure_ssl"), bool):
+            clean["romm_allow_insecure_ssl"] = patch["romm_allow_insecure_ssl"]
+        old_url = str(self.settings.data.get("romm_url") or "").strip()
+        old_origin = ""
+        if old_url:
+            try:
+                old_origin = romm_api.romm_origin(old_url)
+            except RommError:
+                old_origin = ""
+        url_changed = False
+        new_romm_url = old_url
+        if isinstance(patch.get("romm_url"), str):
+            raw_url = patch["romm_url"].strip()
+            if raw_url:
+                new_url = romm_api.normalize_romm_url(raw_url)
+                new_origin = romm_api.romm_origin(new_url)
+            else:
+                new_url = ""
+                new_origin = ""
+            clean["romm_url"] = new_url
+            new_romm_url = new_url
+            if new_url != old_url or new_origin != old_origin:
+                url_changed = True
+                if not new_url or new_origin != old_origin:
+                    clean.update(
+                        {
+                            "romm_api_token": "",
+                            "romm_api_token_origin": "",
+                            "romm_user": "",
+                            "romm_server_version": "",
+                        }
+                    )
+        self.settings.save(clean)
+        if url_changed:
+            if old_url:
+                self._delete_romm_cache(old_url)
+            if new_romm_url and new_romm_url != old_url:
+                self._delete_romm_cache(new_romm_url)
+        if data_dir_changed:
+            with self._lock:
+                self._override_roms = None
+                self._update_results = {}
+                self._candidates = []
+                self._last_refresh = None
+                self._refresh_error = None
+            self._configure_launcher()
+        if url_changed:
+            with self._lock:
+                self._override_roms = None
+                self._romm_roms = []
+                self._romm_platforms = []
+                self._romm_fetched_at = 0
+                self._romm_offline = False
+                self._romm_error = None
+                self._romm_from_cache = False
+                self._candidates = []
+                self._last_refresh = None
         return self.get_snapshot()
 
     def close(self) -> None:

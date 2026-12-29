@@ -133,3 +133,51 @@ class Plugin:
     async def save_settings(self, patch: dict) -> dict:
         service = await self._call(self._ensure_service)
         return await self._call(service.save_settings, patch)
+
+    async def romm_sign_in_password(
+        self,
+        username: str,
+        password: str,
+        romm_url: str = "",
+        allow_insecure_ssl: Optional[bool] = None,
+    ) -> dict:
+        service = await self._call(self._ensure_service)
+        return await self._call(
+            service.romm_sign_in_password,
+            username,
+            password,
+            romm_url,
+            allow_insecure_ssl,
+        )
+
+    async def romm_sign_in_token(
+        self,
+        token: str,
+        romm_url: str = "",
+        allow_insecure_ssl: Optional[bool] = None,
+    ) -> dict:
+        service = await self._call(self._ensure_service)
+        return await self._call(
+            service.romm_sign_in_token,
+            token,
+            romm_url,
+            allow_insecure_ssl,
+        )
+
+    async def romm_sign_in_pairing(
+        self,
+        code: str,
+        romm_url: str = "",
+        allow_insecure_ssl: Optional[bool] = None,
+    ) -> dict:
+        service = await self._call(self._ensure_service)
+        return await self._call(
+            service.romm_sign_in_pairing,
+            code,
+            romm_url,
+            allow_insecure_ssl,
+        )
+
+    async def romm_sign_out(self) -> dict:
+        service = await self._call(self._ensure_service)
+        return await self._call(service.romm_sign_out)

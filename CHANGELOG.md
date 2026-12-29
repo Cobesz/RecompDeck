@@ -1,5 +1,20 @@
 # Changelog
 
+## Unreleased — RomM library and download support
+
+- Add optional RomM connection in Settings: server URL, optional insecure SSL for
+  trusted self-signed servers, API-token/password/pairing sign-in and sign-out.
+  Tokens are stored owner-only, bound to the server origin and never shown in
+  snapshots or logs.
+- Match RomM ROMs alongside local RecompLauncher ROMs in the Install tab, marking
+  RomM matches and preferring local files when both exist.
+- Download the selected single-file ROM from RomM during install into the first
+  RecompLauncher ROM folder or a configured download folder, with progress,
+  cancellation, size/hash verification, temporary partial files and existing-file
+  conflict protection.
+- Cache the RomM library briefly with read-only offline fallback when the server
+  becomes unreachable.
+
 ## v0.2.0 — Easy Setup, Steam tracking and RecompLauncher onboarding
 
 - Show only **Easy Setup** recomps in the Install list by default; reveal

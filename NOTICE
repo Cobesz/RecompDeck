@@ -15,6 +15,12 @@ GNU General Public License v3.0:
   and `releases.py` implement behaviour documented by the open
   `recomplauncher.json` format and RecompLauncher's public data formats.
 
+RomM integration behaviour, API compatibility notes and connection patterns
+were informed by Tender (https://github.com/danielcopper/romm-tender), licensed
+under the GNU General Public License v3.0 (GPL-3.0-only). RecompDeck uses its own
+lean RomM client instead of bundling Tender or its dependencies. RomM itself is
+not bundled with this plugin.
+
 The `recomplauncher.json` format and documentation are part of the
 RecompLauncher project. RecompLauncher itself is not bundled with this
 plugin; it is expected to be installed separately by the user.

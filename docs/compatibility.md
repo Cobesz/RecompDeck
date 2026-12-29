@@ -31,6 +31,13 @@
 - Internet access for the public catalog, release lookups and, when missing,
   RecompLauncher's official Linux download feed. Cached catalog and release data
   are used when available.
+- Optional **RomM** server (RomM 5.4.1 or newer) reachable over HTTP or HTTPS on
+  the local network or internet. HTTP and LAN URLs are supported only for the
+  RomM connection; a self-signed HTTPS certificate requires **Allow insecure
+  SSL** in Settings. Sign in with a username/password (used once to mint a
+  scoped Client API Token), an existing API token, or a RomM pairing code.
+  RecompLauncher must still be installed and onboarded; RomM is an additional
+  ROM source, not a replacement for RecompLauncher in this version.
 
 Meeting these requirements is not a blanket support claim for every Linux
 installation. RecompLauncher itself and the release's `prepare` step can have
@@ -83,6 +90,20 @@ and unsupported entries show the reason.
   saves, mods or playtime sync. RecompDeck writes or removes the Steam non-Steam
   shortcut and restarts Steam; RecompLauncher remains responsible for launching
   games.
+- RomM ROM matching covers platforms RecompDeck can map to RecompLauncher
+  systems (for example SNES, NES, N64, Game Boy, GBA, DS, GameCube, Wii, Switch,
+  PlayStation, Genesis, Saturn, Dreamcast and arcade). Unrecognised RomM
+  platforms are ignored rather than guessed.
+- RomM downloads currently support single-file ROMs only. Entries RomM reports
+  as multiple files or folders, and disc descriptor sets (`.cue`, `.gdi`,
+  `.m3u`) that need sibling files, are marked as not downloadable yet and show a
+  clear error. Existing files are never overwritten; a matching file is reused
+  after size/hash verification.
+- RomM saves, firmware, DLC/update packages, multi-disc downloads and RetroDECK
+  emulation launch are not part of this version yet. RecompLauncher remains the
+  launcher for installed recomps.
+- RomM offline support is read-only cache fallback for the ROM list. Installing
+  a RomM ROM requires a working connection to download the selected file.
 
 If a profile looks risky or unsupported, install or update it through
 RecompLauncher itself. RecompDeck leaves the existing installation untouched or

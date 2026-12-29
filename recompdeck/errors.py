@@ -43,3 +43,27 @@ class BusyError(RecompDeckError):
 
 class SteamError(RecompDeckError):
     """A non-Steam shortcut could not be added or Steam could not be restarted."""
+
+
+class RommError(RecompDeckError):
+    """A RomM server request or download failed."""
+
+
+class RommConfigError(RommError):
+    """The RomM server address or settings are invalid."""
+
+
+class RommAuthError(RommError):
+    """RomM did not accept the credentials or the stored token."""
+
+
+class RommVersionError(RommError):
+    """The RomM server is older than this plugin supports."""
+
+
+class RommNotFoundError(RommError):
+    """RomM reported that the requested item does not exist."""
+
+
+class RommDownloadError(RommError):
+    """A ROM or other file could not be downloaded from RomM."""

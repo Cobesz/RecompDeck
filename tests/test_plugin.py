@@ -90,6 +90,22 @@ class PluginEntrypointTests(unittest.TestCase):
                 calls.append(("launcher-open",))
                 return {"launched": True}
 
+            def romm_sign_in_password(self, username, password, romm_url="", allow_insecure_ssl=None):
+                calls.append(("romm-password", username, password, romm_url, allow_insecure_ssl))
+                return {"signed_in": True}
+
+            def romm_sign_in_token(self, token, romm_url="", allow_insecure_ssl=None):
+                calls.append(("romm-token", token, romm_url, allow_insecure_ssl))
+                return {"signed_in": True}
+
+            def romm_sign_in_pairing(self, code, romm_url="", allow_insecure_ssl=None):
+                calls.append(("romm-pairing", code, romm_url, allow_insecure_ssl))
+                return {"signed_in": True}
+
+            def romm_sign_out(self):
+                calls.append(("romm-sign-out",))
+                return {"signed_in": False}
+
         old = plugin_module.Plugin._service
         plugin_module.Plugin._service = FakeService()
         try:
@@ -103,6 +119,10 @@ class PluginEntrypointTests(unittest.TestCase):
                 r5 = await plugin.delete_installed("app2")
                 r6 = await plugin.install_recomp_launcher()
                 r7 = await plugin.open_recomp_launcher()
+                r8 = await plugin.romm_sign_in_password("alice", "pw", "http://romm.local", True)
+                r9 = await plugin.romm_sign_in_token("tok", "http://romm.local", False)
+                r10 = await plugin.romm_sign_in_pairing("abc", "http://romm.local", None)
+                r11 = await plugin.romm_sign_out()
                 assert r1 == {"id": "job1"}
                 assert r2 == {"id": "job2"}
                 assert r3 == {"id": "job1"}
@@ -110,6 +130,10 @@ class PluginEntrypointTests(unittest.TestCase):
                 assert r5 == {"id": "job4"}
                 assert r6 == {"id": "job5"}
                 assert r7 == {"launched": True}
+                assert r8 == {"signed_in": True}
+                assert r9 == {"signed_in": True}
+                assert r10 == {"signed_in": True}
+                assert r11 == {"signed_in": False}
 
             asyncio.run(flow())
             self.assertEqual(
@@ -122,6 +146,10 @@ class PluginEntrypointTests(unittest.TestCase):
                     ("delete", "app2"),
                     ("launcher-install",),
                     ("launcher-open",),
+                    ("romm-password", "alice", "pw", "http://romm.local", True),
+                    ("romm-token", "tok", "http://romm.local", False),
+                    ("romm-pairing", "abc", "http://romm.local", None),
+                    ("romm-sign-out",),
                 ],
             )
         finally:

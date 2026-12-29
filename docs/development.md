@@ -34,13 +34,16 @@ with the required top-level `RecompDeck/` folder in `release/`.
 | `recompdeck/releases.py` | Release lookup, update selection and asset selection |
 | `recompdeck/assets.py` | Linux x64 asset selection (adapted from RecompLauncher) |
 | `recompdeck/roms.py` | ROM matching and lightweight scanner (adapted from RecompLauncher) |
-| `recompdeck/candidates.py` | New-recomp candidates and input matching from found ROMs |
+| `recompdeck/candidates.py` | New-recomp candidates and input matching from found ROMs and RomM |
+| `recompdeck/romm.py` | Separate RomM HTTP client: URL/origin rules, redirect refusal, token auth, version gate and downloads |
+| `recompdeck/romm_library.py` | RomM platform mapping, ROM conversion, pagination and library cache |
+| `recompdeck/romm_downloads.py` | Safe single-file RomM downloads with size/hash verification and conflict protection |
 | `recompdeck/manifest.py` | `recomplauncher.json` parser, validation and placeholder expansion |
 | `recompdeck/setup.py` | `prepare` step execution with progress, logs and cancellation |
 | `recompdeck/archives.py` | Safe ZIP/tar/7z/AppImage extraction (never runs AppImages) |
 | `recompdeck/disc_extract.py` | XDVDFS parser and ISO9660 extraction via `7z` |
 | `recompdeck/install_engine.py` | Download, verification, staging, extraction, atomic replacement, rollback and safe deletion |
-| `recompdeck/http.py` | HTTP client, URL validation, ETag cache, checksummed downloads |
+| `recompdeck/http.py` | Public catalog/release HTTP client, URL validation, ETag cache, checksummed downloads; shared TLS context helper |
 | `recompdeck/steam.py` | Binary `shortcuts.vdf` handling, shortcut detection/removal and Steam restart |
 | `recompdeck/jobs.py` | Background jobs, queueing, cancellation and log tail |
 | `recompdeck/nup.py` | `.nup` build ID reader |
@@ -84,6 +87,46 @@ with the required top-level `RecompDeck/` folder in `release/`.
     in the entry while keeping user files, and remove matching Steam shortcuts
     (restarting Steam when one was removed).
 
+### RomM flow
+
+RomM uses a deliberately separate client (`recompdeck/romm.py`) from the public
+catalog/release `HttpClient`. The public client restricts hosts and refuses LAN
+HTTP, while a user-configured RomM server may legitimately be an HTTP LAN
+address. `RommClient` therefore:
+
+- normalizes server URLs and binds a stored token to one exact scheme/host/port
+  origin; cross-origin redirects are refused before any header is forwarded;
+- supports an explicit per-server **Allow insecure SSL** setting, and disables
+  environment proxies for loopback test addresses;
+- checks `/api/heartbeat` for the minimum RomM server version before token
+  minting, pairing exchange, sign-in and library refresh;
+- sends credentials only to `/api/client-tokens` (Basic, one request) or as a
+  bearer token on same-origin API calls, never in query strings or logs.
+
+`SettingsStore` keeps `romm_url`, `romm_allow_insecure_ssl` and
+`romm_download_dir` public in snapshots, while `romm_api_token`,
+`romm_api_token_origin` and user/version metadata stay private in owner-only
+`settings.json`. Signing out or changing the server origin clears the token and
+the cached library; a changed token also drops the previous cache.
+
+`romm_library.fetch_library` asks `/api/platforms`, maps known platform slugs or
+names to RecompLauncher systems, pages `/api/roms` per mapped platform in `id`
+order and converts entries to the same lightweight ROM shape used locally, with
+a virtual `romm://<id>/<filename>` path and `source: "romm"`. Unavailable or
+unsafe entries are skipped. Matching merges these with local ROMs, preferring a
+local file with the same system and filename. `manifest.InputFormat.matches`
+accepts virtual paths by extension; the downloaded local file is validated
+again by the install engine.
+
+During `RecompService.start_install`, any `romm://` input is downloaded before
+`InstallEngine.install` runs. `romm_downloads.download_rom_path` fetches the ROM
+detail, rejects multi-file/folder/disc-descriptor entries and unsafe names,
+writes to a `.recompdeck-part` file, verifies expected size and available hashes,
+and renames atomically into place; it reuses an already matching file and
+refuses to overwrite a different one. The existing serial `JobManager` reports
+the `download` phase and cancellation; downloaded file paths replace virtual
+paths before the existing validation and setup steps.
+
 ### Frontend
 
 The QAM is a small React/TypeScript screen using `@decky/api` callables and
@@ -105,8 +148,12 @@ The Install tab follows patterns from MAKO and DeckyHub: a search field, compact
 rows that expand for details, platform badges, and progressive **Show more**
 batches instead of rendering every candidate card at once. Selecting **Install &
 add to Steam** opens a Steam `ConfirmModal` that clearly explains the Steam
-restart before any job starts. Release-note previews strip Markdown markers to
-keep the QAM compact.
+restart before any job starts; when a RomM ROM is selected it also notes that
+the ROM file will be downloaded from RomM first. Release-note previews strip
+Markdown markers to keep the QAM compact. The Settings tab includes the RomM URL,
+SSL and download-folder fields plus password, API-token and pairing-code sign-in
+actions; password and token fields use masked text inputs and are cleared after
+submission.
 
 ## Manifest and profile support
 
@@ -138,8 +185,13 @@ The default suite uses synthetic data only:
 - `tests/test_multi_input.py` covers multiple discs, keys, DLC and `requires`;
 - `tests/test_disc_extract.py` covers XDVDFS and builds a synthetic ISO9660 image
   for real `7z` extraction when `7z` is installed;
-- `tests/test_plugin.py` covers the Decky callables, `prepare_opts` forwarding and
-  Steam actions;
+- `tests/test_plugin.py` covers the Decky callables, `prepare_opts` forwarding,
+  Steam actions and RomM auth forwarding;
+- `tests/test_romm.py` and `tests/fake_romm.py` cover URL/origin security,
+  redirect refusal, token/pairing/password auth, version gate, pagination,
+  mapping, cache/offline fallback, safe downloads (hash/size/cancel/conflict),
+  token clearing, local preference and end-to-end RomM install through a
+  synthetic RomM HTTP server;
 - `tests/test_steam.py` covers binary VDF parsing/writing, preserving existing
   shortcuts, launch-script detection, shortcut removal, multi-account updates,
   invalid-file refusal, launcher discovery and Steam restart sequencing with

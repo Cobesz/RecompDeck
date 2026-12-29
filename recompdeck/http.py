@@ -25,6 +25,11 @@ USER_AGENT = f"RecompDeck/{__version__} (Decky Loader plugin)"
 _SSL_CONTEXT: Optional[ssl.SSLContext] = None
 
 
+def ssl_context() -> ssl.SSLContext:
+    """The shared verified TLS context used by outbound HTTPS requests."""
+    return _ssl_context()
+
+
 def _ssl_context() -> ssl.SSLContext:
     """Use the system CA bundle when an embedded Python lacks its default path."""
     global _SSL_CONTEXT

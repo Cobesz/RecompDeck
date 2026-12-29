@@ -28,6 +28,11 @@ shortcut.
 - Check for updates and install new versions from the **Updates** tab. Long
   release notes stay tucked behind **Release notes**.
 - Browse and search recomps found from the ROMs RecompLauncher already knows.
+- Optionally connect a **RomM** server in Settings to use its ROM library
+  alongside local ROMs. If a matching ROM is not on the device yet, RecompDeck
+  downloads it from RomM before installing. ROM entries from RomM are marked
+  **RomM**, and the download folder defaults to RecompLauncher's first ROM
+  folder.
 - Add an installed recomp to Steam with **Add to Steam**. Once it is there,
   RecompDeck shows **In Steam** instead.
 - Remove an installed recomp with the red **Delete** button. It always asks
@@ -49,6 +54,11 @@ and features.
 - RecompLauncher installed and set up once. If it is missing, RecompDeck can
   download it for you; open it once to finish its welcome screens (language, ROM
   folders and library folder).
+- Optional: a **RomM** server (RomM 5.4.1 or newer) reachable over HTTP or
+  HTTPS from the device, with your RomM username and password, an API token, or
+  a pairing code. A self-signed HTTPS server needs **Allow insecure SSL** enabled
+  in Settings. You choose where downloaded ROMs are saved; by default RecompDeck
+  uses the first ROM folder RecompLauncher knows.
 - Steam signed in once, so RecompDeck can add games to **Non-Steam Games**.
   Steam restarts briefly after adding or removing a shortcut.
 - Free disk space for the games you install.
@@ -83,8 +93,12 @@ release ZIP:
    appears in **Non-Steam Games**. Turn on **Show all recomps** to include
    manual-setup and unsupported entries.
 5. **Activity** shows download and install progress, with **Cancel** if you change
-   your mind. **Settings** lets you pick the RecompLauncher folder or refresh and
-   rescan when something is not found.
+   your mind. **Settings** lets you pick the RecompLauncher folder, connect RomM,
+   choose a ROM download folder, or refresh and rescan when something is not found.
+6. Optional: in **Settings → RomM**, enter the server URL and sign in with your
+   RomM password, an API token, or a pairing code. Select **Refresh everything**
+   or reconnect to load the RomM library. Matching RomM ROMs then appear in the
+   Install tab; selecting one downloads it before installation.
 
 You can switch between **Updates**, **Install** and **Settings** by selecting a
 tab or using **LB/RB** (**L1/R1** on PlayStation). The controller glyphs beside
@@ -99,8 +113,16 @@ See the [user guide](docs/user-guide.md) for more details and troubleshooting.
 ## Privacy and safety
 
 - RecompDeck has no telemetry and does not access your Steam account, tokens or
-  cloud saves. It only uses RecompLauncher's local files and public download
-  information.
+  cloud saves. It uses RecompLauncher's local files, public download
+  information, and — only if you connect one — your RomM server.
+- RomM passwords are used once to create a scoped Client API Token and are never
+  stored. The token is stored locally with owner-only permissions, bound to the
+  server address it was created for, and only sent to that server. It is never
+  included in snapshots, job logs or shared reports. Signing out, or changing
+  the server origin, clears the stored token and cached library.
+- ROM downloads from RomM are written to a temporary `.part` file and checked
+  against RomM's size and available hashes before being kept. A different file
+  with the same name is never overwritten.
 - RecompDeck does not change your library while RecompLauncher is running,
   keeps backups, and preserves files and fields it does not own.
 - **Delete** removes the recomp's release files and library entry. Your own
@@ -132,9 +154,12 @@ contributions are welcome.
 ## Credits and license
 
 RecompDeck is an independent project, not an official product of Valve,
-RecompLauncher or SteamDeckHomebrew. [RecompLauncher](https://github.com/elripalda/RecompLauncher)
-defines the open `recomplauncher.json` profile format and is the source of the
-asset, ROM-matching and `.nup` rules adapted by this backend.
+RecompLauncher, RomM or SteamDeckHomebrew.
+[RecompLauncher](https://github.com/elripalda/RecompLauncher) defines the open
+`recomplauncher.json` profile format and is the source of the asset, ROM-matching
+and `.nup` rules adapted by this backend. RomM integration behaviour and
+compatibility notes were informed by
+[Tender](https://github.com/danielcopper/romm-tender) and the RomM API.
 [SteamDeckHomebrew](https://github.com/SteamDeckHomebrew) provides Decky Loader,
 its API and the plugin template.
 

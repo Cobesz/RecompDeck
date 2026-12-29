@@ -72,6 +72,9 @@ type RomMatch = {
   system: string;
   region: string;
   size: number;
+  source?: "local" | "romm";
+  romm_id?: number;
+  downloadable?: boolean;
 };
 
 type CandidateInput = {
@@ -145,13 +148,35 @@ type LauncherInfo = {
   setup_done: boolean | null;
 };
 
+type RommInfo = {
+  configured: boolean;
+  signed_in: boolean;
+  url: string;
+  allow_insecure_ssl: boolean;
+  download_dir: string;
+  user: string;
+  server_version: string | null;
+  error: string | null;
+  offline: boolean;
+  from_cache: boolean;
+  last_refresh: number | null;
+  platforms: number;
+  roms: number;
+};
+
 type Snapshot = {
   version: string;
   launcher: LauncherInfo;
   installed: Installed[];
   candidates: Candidate[];
   jobs: Job[];
-  settings: { data_dir?: string };
+  settings: {
+    data_dir?: string;
+    romm_url?: string;
+    romm_allow_insecure_ssl?: boolean;
+    romm_download_dir?: string;
+  };
+  romm?: RommInfo;
   summary: {
     installed: number;
     updates: number;
@@ -182,7 +207,24 @@ const installRecompLauncher = callable<[], Job>("install_recomp_launcher");
 const openRecompLauncher = callable<[], { launched: boolean; path: string; kind: string }>(
   "open_recomp_launcher",
 );
-const saveSettings = callable<[{ data_dir: string }], Snapshot>("save_settings");
+const saveSettings = callable<
+  [
+    {
+      data_dir?: string;
+      romm_url?: string;
+      romm_allow_insecure_ssl?: boolean;
+      romm_download_dir?: string;
+    },
+  ],
+  Snapshot
+>("save_settings");
+const rommSignInPassword = callable<
+  [string, string, string, boolean],
+  Snapshot
+>("romm_sign_in_password");
+const rommSignInToken = callable<[string, string, boolean], Snapshot>("romm_sign_in_token");
+const rommSignInPairing = callable<[string, string, boolean], Snapshot>("romm_sign_in_pairing");
+const rommSignOut = callable<[], Snapshot>("romm_sign_out");
 
 type Tab = "updates" | "install" | "settings";
 const TAB_ORDER: Tab[] = ["updates", "install", "settings"];
@@ -245,6 +287,20 @@ function errorText(err: unknown): string {
   } catch {
     return String(err);
   }
+}
+
+
+function romSourceText(source: string | undefined): string {
+  if (!source || source === "none") return "none";
+  const names: Record<string, string> = {
+    "recomp-launcher": "RecompLauncher scan",
+    "plugin-scan": "plugin scan",
+    romm: "RomM",
+  };
+  return source
+    .split("+")
+    .map((part) => names[part] || part)
+    .join(" + ");
 }
 
 function baseName(path: string): string {
@@ -385,7 +441,7 @@ const keyboardFocusCss = `
 }
 `;
 
-function confirmInstallSteam(name: string): Promise<boolean> {
+function confirmInstallSteam(name: string, needsDownload = false): Promise<boolean> {
   return new Promise((resolve) => {
     let settled = false;
     const finish = (value: boolean) => {
@@ -402,6 +458,9 @@ function confirmInstallSteam(name: string): Promise<boolean> {
             <p style={{ marginTop: 0 }}>
               RecompDeck will download, verify and install <b>{name}</b>.
             </p>
+            {needsDownload && (
+              <p>The needed ROM files will be downloaded from RomM first.</p>
+            )}
             <p style={{ marginBottom: 0 }}>
               It will then be added to Steam&apos;s <b>Non-Steam Games</b> tab.{" "}
               <b>Steam will restart</b> to load the new shortcut.
@@ -926,6 +985,14 @@ function Content() {
   const [actionError, setActionError] = useState<string | null>(null);
   const [settingsText, setSettingsText] = useState("");
   const [settingsTouched, setSettingsTouched] = useState(false);
+  const [rommUrlText, setRommUrlText] = useState("");
+  const [rommDownloadText, setRommDownloadText] = useState("");
+  const [rommSsl, setRommSsl] = useState(false);
+  const [rommTouched, setRommTouched] = useState(false);
+  const [rommUsername, setRommUsername] = useState("");
+  const [rommPassword, setRommPassword] = useState("");
+  const [rommToken, setRommToken] = useState("");
+  const [rommPairing, setRommPairing] = useState("");
   const [showAllRecomps, setShowAllRecomps] = useState(false);
   const [searchQuery, setSearchQuery] = useState("");
   const [installLimit, setInstallLimit] = useState(INSTALL_PAGE_SIZE);
@@ -946,6 +1013,11 @@ function Content() {
     setSnapshot(next);
     if (!settingsTouched) {
       setSettingsText(next.settings.data_dir ?? "");
+    }
+    if (!rommTouched) {
+      setRommUrlText(next.settings.romm_url ?? "");
+      setRommDownloadText(next.settings.romm_download_dir ?? "");
+      setRommSsl(Boolean(next.settings.romm_allow_insecure_ssl));
     }
     const active = next.jobs.filter((j) => j.state === "queued" || j.state === "running").length;
     if (activeRef.current > 0 && active === 0) {
@@ -1031,15 +1103,17 @@ function Content() {
     }
   }
 
-  async function withAction(fn: () => Promise<unknown>) {
+  async function withAction<T>(fn: () => Promise<T>): Promise<T | undefined> {
     setBusy(true);
     setActionError(null);
     try {
-      await fn();
+      const result = await fn();
       const next = await getSnapshot();
       installSnapshot(next);
+      return result;
     } catch (err) {
       setActionError(errorText(err));
+      return undefined;
     } finally {
       setBusy(false);
     }
@@ -1496,6 +1570,11 @@ function Content() {
           }
           const mainInput = candidateInputs[0];
           const mainPath = mainInput ? chosenFor(mainInput) : candidate.selected_path;
+          const mainMatch =
+            mainInput?.matches.find((m) => m.path === mainPath) ?? mainInput?.matches[0];
+          const needsRemoteDownload = Object.values(paths).some(
+            (path) => typeof path === "string" && path.startsWith("romm://"),
+          );
           const disabled =
             busy ||
             !candidate.supported ||
@@ -1512,7 +1591,7 @@ function Content() {
             setSelectedMatches((prev) => ({ ...prev, [`${candidate.id}:${input.id}`]: next.path }));
           };
           const installCandidate = async () => {
-            const confirmed = await confirmInstallSteam(candidate.name);
+            const confirmed = await confirmInstallSteam(candidate.name, needsRemoteDownload);
             if (!confirmed) return;
             await withAction(() =>
               startInstall(
@@ -1585,7 +1664,7 @@ function Content() {
                       whiteSpace: "nowrap",
                     }}
                   >
-                    {mainPath ? baseName(mainPath) : "No ROM selected"}
+                    {mainPath ? `${mainMatch?.name || baseName(mainPath)}${mainMatch?.source === "romm" ? " · RomM" : ""}` : "No ROM selected"}
                     {candidate.author ? ` · ${candidate.author}` : ""}
                     {optionSummary}
                     {inputSummary}
@@ -1631,11 +1710,18 @@ function Content() {
                           }}
                         >
                           {chosenMatch?.path
-                            ? `${baseName(chosenMatch.path)}${chosenMatch.size ? ` (${humanSize(chosenMatch.size)})` : ""}`
+                            ? `${chosenMatch.name || baseName(chosenMatch.path)}${chosenMatch.size ? ` (${humanSize(chosenMatch.size)})` : ""}${chosenMatch.source === "romm" ? " · RomM download" : ""}`
                             : input.required
                               ? "Missing required file"
                               : "Optional file not selected"}
                         </div>
+                        {chosenMatch?.source === "romm" && (
+                          <div style={{ ...muted, marginTop: 2 }}>
+                            {chosenMatch.downloadable === false
+                              ? "This multi-file RomM entry cannot be downloaded yet."
+                              : "Will be downloaded from RomM when installing."}
+                          </div>
+                        )}
                         {input.matches.length > 1 && (
                           <Focusable
                             role="button"
@@ -1766,9 +1852,7 @@ function Content() {
                 <div>Additional library folders: {launcher.library_dirs.length}</div>
               )}
               <div>ROM folders: {launcher.rom_dirs.length}</div>
-              <div>
-                ROM source: {launcher.roms_source === "recomp-launcher" ? "RecompLauncher scan" : launcher.roms_source === "plugin-scan" ? "plugin scan" : "none"}
-              </div>
+              <div>ROM source: {romSourceText(launcher.roms_source)}</div>
               <div>Catalog: {launcher.catalog_source === "recomp-launcher" ? "RecompLauncher cache" : launcher.catalog_source === "plugin-cache" ? "plugin cache" : "not loaded"}</div>
               <div>Version: {snapshot?.version}</div>
             </div>
@@ -1780,6 +1864,185 @@ function Content() {
             RecompLauncher library and library.json, and keeps its own caches in the Decky plugin folder.
           </div>
         </PanelSectionRow>
+      </PanelSection>
+      <PanelSection title="RomM">
+        <PanelSectionRow>
+          <div style={muted}>
+            {snapshot?.romm?.signed_in
+              ? `Signed in${snapshot.romm.user ? ` as ${snapshot.romm.user}` : ""}${snapshot.romm.server_version ? ` · RomM ${snapshot.romm.server_version}` : ""}`
+              : snapshot?.romm?.configured
+                ? "Not signed in"
+                : "Connect a RomM server to use its ROM library when installing recomps."}
+            {snapshot?.romm?.platforms ? ` · ${snapshot.romm.platforms} platforms, ${snapshot.romm.roms} ROMs` : ""}
+          </div>
+        </PanelSectionRow>
+        {snapshot?.romm?.error && (
+          <PanelSectionRow>
+            <div style={warningStyle}>{snapshot.romm.error}</div>
+          </PanelSectionRow>
+        )}
+        <PanelSectionRow>
+          <TextField
+            label="RomM server URL"
+            placeholder="http://192.168.1.10:8080"
+            value={rommUrlText}
+            onChange={(e) => {
+              setRommUrlText(e.currentTarget.value);
+              setRommTouched(true);
+            }}
+          />
+        </PanelSectionRow>
+        <PanelSectionRow>
+          <ToggleField
+            label="Allow insecure SSL"
+            description="Only for a self-signed HTTPS RomM server on a network you trust."
+            checked={rommSsl}
+            onChange={(value) => {
+              setRommSsl(value);
+              setRommTouched(true);
+            }}
+          />
+        </PanelSectionRow>
+        <PanelSectionRow>
+          <TextField
+            label="ROM download folder"
+            description={
+              snapshot?.romm?.download_dir
+                ? `Currently: ${snapshot.romm.download_dir}`
+                : "Defaults to RecompLauncher's first ROM folder."
+            }
+            placeholder="Automatic"
+            value={rommDownloadText}
+            onChange={(e) => {
+              setRommDownloadText(e.currentTarget.value);
+              setRommTouched(true);
+            }}
+          />
+        </PanelSectionRow>
+        <PanelSectionRow>
+          <ButtonItem
+            layout="below"
+            disabled={busy}
+            onClick={() =>
+              void withAction(async () => {
+                await saveSettings({
+                  data_dir: settingsText,
+                  romm_url: rommUrlText,
+                  romm_download_dir: rommDownloadText,
+                  romm_allow_insecure_ssl: rommSsl,
+                });
+                setSettingsTouched(false);
+                setRommTouched(false);
+              })
+            }
+          >
+            Save RomM settings
+          </ButtonItem>
+        </PanelSectionRow>
+        {snapshot?.romm?.signed_in ? (
+          <PanelSectionRow>
+            <ButtonItem
+              layout="below"
+              disabled={busy}
+              onClick={() =>
+                void withAction(async () => {
+                  await rommSignOut();
+                  setRommPassword("");
+                  setRommToken("");
+                  setRommPairing("");
+                })
+              }
+            >
+              Sign out of RomM
+            </ButtonItem>
+          </PanelSectionRow>
+        ) : (
+          <>
+            <PanelSectionRow>
+              <TextField
+                label="RomM username"
+                value={rommUsername}
+                onChange={(e) => setRommUsername(e.currentTarget.value)}
+              />
+            </PanelSectionRow>
+            <PanelSectionRow>
+              <TextField
+                bIsPassword={true}
+                label="RomM password"
+                description="Used once to create a token; never stored."
+                value={rommPassword}
+                onChange={(e) => setRommPassword(e.currentTarget.value)}
+              />
+            </PanelSectionRow>
+            <PanelSectionRow>
+              <ButtonItem
+                layout="below"
+                disabled={busy || !rommUsername.trim() || !rommPassword}
+                onClick={() =>
+                  void withAction(async () => {
+                    await rommSignInPassword(
+                      rommUsername,
+                      rommPassword,
+                      rommUrlText,
+                      rommSsl,
+                    );
+                    setRommPassword("");
+                    setRommTouched(false);
+                  })
+                }
+              >
+                Sign in with password
+              </ButtonItem>
+            </PanelSectionRow>
+            <PanelSectionRow>
+              <TextField
+                bIsPassword={true}
+                label="RomM API token"
+                description="Alternative for OIDC/SSO accounts. Stored only on this device."
+                value={rommToken}
+                onChange={(e) => setRommToken(e.currentTarget.value)}
+              />
+            </PanelSectionRow>
+            <PanelSectionRow>
+              <ButtonItem
+                layout="below"
+                disabled={busy || !rommToken.trim()}
+                onClick={() =>
+                  void withAction(async () => {
+                    await rommSignInToken(rommToken, rommUrlText, rommSsl);
+                    setRommToken("");
+                    setRommTouched(false);
+                  })
+                }
+              >
+                Use API token
+              </ButtonItem>
+            </PanelSectionRow>
+            <PanelSectionRow>
+              <TextField
+                label="RomM pairing code"
+                description="Code from Settings → API Tokens → Pair in RomM."
+                value={rommPairing}
+                onChange={(e) => setRommPairing(e.currentTarget.value)}
+              />
+            </PanelSectionRow>
+            <PanelSectionRow>
+              <ButtonItem
+                layout="below"
+                disabled={busy || !rommPairing.trim()}
+                onClick={() =>
+                  void withAction(async () => {
+                    await rommSignInPairing(rommPairing, rommUrlText, rommSsl);
+                    setRommPairing("");
+                    setRommTouched(false);
+                  })
+                }
+              >
+                Pair with RomM
+              </ButtonItem>
+            </PanelSectionRow>
+          </>
+        )}
       </PanelSection>
     </Focusable>
   );
