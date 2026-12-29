@@ -6,6 +6,7 @@ import os
 import pwd
 import re
 import shutil
+import signal
 import subprocess
 import time
 from dataclasses import dataclass
@@ -80,6 +81,13 @@ def find_recomp_launcher(
             return flatpak
 
     # A running RecompLauncher exposes its original AppImage path in APPIMAGE.
+    # Only match a process owned by the same HOME so isolated/test homes do not
+    # pick up the desktop user's running launcher.
+    expected_home = _home(env)
+    try:
+        expected_home_resolved = expected_home.resolve()
+    except OSError:
+        expected_home_resolved = expected_home
     proc = Path("/proc")
     try:
         for entry in proc.iterdir():
@@ -89,12 +97,24 @@ def find_recomp_launcher(
                 raw = (entry / "environ").read_bytes()
             except OSError:
                 continue
+            appimage = ""
+            proc_home = ""
             for item in raw.split(b"\0"):
                 if item.startswith(b"APPIMAGE="):
-                    value = item[len(b"APPIMAGE=") :].decode("utf-8", "replace").strip()
-                    path = Path(value)
-                    if value and _path_is_launcher(path):
-                        return LauncherCommand(path, [], "appimage" if path.suffix.lower() == ".appimage" else "binary")
+                    appimage = item[len(b"APPIMAGE=") :].decode("utf-8", "replace").strip()
+                elif item.startswith(b"HOME="):
+                    proc_home = item[len(b"HOME=") :].decode("utf-8", "replace").strip()
+            if not appimage:
+                continue
+            if proc_home:
+                try:
+                    if Path(proc_home).resolve() != expected_home_resolved:
+                        continue
+                except OSError:
+                    continue
+            path = Path(appimage)
+            if _path_is_launcher(path):
+                return LauncherCommand(path, [], "appimage" if path.suffix.lower() == ".appimage" else "binary")
     except OSError:
         pass
 
@@ -267,6 +287,15 @@ def session_env(env: Optional[dict[str, str]] = None) -> dict[str, str]:
         out["DISPLAY"] = f":{sockets[0].name[1:]}" if sockets else ":0"
     if not out.get("XDG_SESSION_TYPE"):
         out["XDG_SESSION_TYPE"] = "wayland" if out.get("WAYLAND_DISPLAY") else "x11"
+    if not out.get("XAUTHORITY"):
+        try:
+            candidates = sorted(runtime.glob("xauth_*"))
+        except OSError:
+            candidates = []
+        for candidate in candidates:
+            if candidate.is_file():
+                out["XAUTHORITY"] = str(candidate)
+                break
     if not out.get("XAUTHORITY") and out.get("HOME"):
         xauthority = Path(out["HOME"]) / ".Xauthority"
         if xauthority.is_file():
@@ -305,4 +334,114 @@ def open_launcher(env: Optional[dict[str, str]], data_dir: Optional[Path] = None
     except OSError as exc:
         raise RecompDeckError(f"Could not open RecompLauncher: {exc}") from exc
     _check_started(process, "RecompLauncher")
-    return {"launched": True, "path": str(command.path), "kind": command.kind}
+    pid = getattr(process, "pid", None)
+    return {
+        "launched": True,
+        "path": str(command.path),
+        "kind": command.kind,
+        "pid": pid if isinstance(pid, int) and pid > 1 else None,
+    }
+
+
+def close_launcher(pid: Optional[int]) -> bool:
+    """Ask a RecompLauncher process we started to close after onboarding."""
+    if not isinstance(pid, int) or pid <= 1:
+        return False
+    try:
+        os.killpg(pid, signal.SIGTERM)
+    except ProcessLookupError:
+        return True
+    except OSError:
+        try:
+            os.kill(pid, signal.SIGTERM)
+        except ProcessLookupError:
+            return True
+        except OSError:
+            return False
+    return True
+
+
+def open_folder(path: Path, env: Optional[dict[str, str]] = None) -> dict:
+    """Create the folder if needed and open it in the desktop file manager."""
+    base_env = dict(os.environ if env is None else env)
+    target = Path(path).expanduser()
+    try:
+        target.mkdir(parents=True, exist_ok=True)
+    except OSError as exc:
+        raise RecompDeckError(f"Could not create the ROM folder: {exc}") from exc
+    if not target.is_dir():
+        raise RecompDeckError(f"ROM folder is not a directory: {target}")
+    opener = None
+    for name in ("dolphin", "nautilus", "nemo", "thunar", "pcmanfm", "caja"):
+        found = shutil.which(name, path=base_env.get("PATH"))
+        if found:
+            opener = found
+            break
+    if not opener:
+        opener = shutil.which("xdg-open", path=base_env.get("PATH")) or (
+            "/usr/bin/xdg-open" if Path("/usr/bin/xdg-open").is_file() else None
+        )
+    if not opener:
+        raise RecompDeckError("No file manager or xdg-open was found.")
+    child_env = session_env(base_env)
+    # The Decky plugin runtime injects library/Qt paths for its own interpreter;
+    # those must not leak into desktop file-manager processes.
+    for key in list(child_env):
+        if key.startswith(("LD_", "PYTHON", "QT_", "GIO_", "GTK_")) or key in (
+            "GI_TYPELIB_PATH",
+            "GSETTINGS_SCHEMA_DIR",
+        ):
+            child_env.pop(key, None)
+    child_env["PATH"] = "/usr/local/bin:/usr/bin:/bin"
+    opener_name = Path(opener).name.lower()
+    if opener_name == "dolphin" and child_env.get("DISPLAY"):
+        # XWayland makes it possible to raise Dolphin above fullscreen Steam.
+        child_env.setdefault("QT_QPA_PLATFORM", "xcb")
+    try:
+        process = subprocess.Popen(
+            [opener, str(target)],
+            env=child_env,
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            start_new_session=True,
+            close_fds=True,
+        )
+    except OSError as exc:
+        raise RecompDeckError(f"Could not open the ROM folder: {exc}") from exc
+    _check_started(process, "File manager")
+    _activate_file_manager(opener_name, child_env)
+    return {"opened": True, "path": str(target)}
+
+
+def _activate_file_manager(app: str, env: dict[str, str]) -> None:
+    """Bring the opened file manager window to the front when a WM helper exists."""
+    classes = {
+        "dolphin": "dolphin",
+        "nautilus": "org.gnome.Nautilus",
+        "nemo": "nemo",
+        "thunar": "thunar",
+        "pcmanfm": "pcmanfm",
+        "caja": "caja",
+    }
+    window_class = classes.get(app)
+    if not window_class or not env.get("DISPLAY"):
+        return
+    wmctrl = shutil.which("wmctrl", path=env.get("PATH"))
+    if not wmctrl:
+        return
+    for _ in range(5):
+        try:
+            result = subprocess.run(
+                [wmctrl, "-x", "-a", window_class],
+                env=env,
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                timeout=1,
+            )
+        except (OSError, subprocess.TimeoutExpired):
+            return
+        if result.returncode == 0:
+            return
+        time.sleep(0.15)

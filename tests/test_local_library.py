@@ -342,6 +342,105 @@ class LocalSettingsTests(unittest.TestCase):
             self.assertEqual(snap2["local_roms"]["count"], 0)
             self.assertEqual(service.list_install_games()["local_games"], 0)
 
+    def test_open_local_rom_folder_uses_primary_extra_folder(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            home = root / "home"
+            home.mkdir()
+            service = RecompService(
+                settings_dir=root / "settings",
+                runtime_dir=root / "runtime",
+                api_base="http://127.0.0.1:9",
+                github_api="http://127.0.0.1:9",
+                launcher_running_check=lambda: False,
+                env={"HOME": str(home), "PATH": os.environ.get("PATH", "")},
+            )
+            self.addCleanup(service.close)
+            extra = root / "ROMs"
+            service.save_settings({"local_rom_dirs": [str(extra)]})
+            with mock.patch(
+                "recompdeck.launcher.open_folder",
+                return_value={"opened": True, "path": str(extra)},
+            ) as opened:
+                result = service.open_local_rom_folder()
+            self.assertEqual(result, {"opened": True, "path": str(extra)})
+            opened.assert_called_once()
+            self.assertEqual(Path(opened.call_args.args[0]), extra)
+            self.assertEqual(opened.call_args.args[1], service.env)
+
+    def test_opened_recomp_launcher_closes_when_setup_completes(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            home = root / "home"
+            home.mkdir()
+            data = root / "data"
+            data.mkdir()
+            appimage = home / "Applications" / "RecompLauncher.AppImage"
+            appimage.parent.mkdir(parents=True)
+            appimage.write_bytes(b"x")
+            appimage.chmod(0o755)
+            library = data / "library.json"
+            library.write_text(
+                json.dumps(
+                    {
+                        "format": 4,
+                        "installed": {},
+                        "settings": {
+                            "library_dir": str(root / "lib"),
+                            "rom_dirs": [str(root / "ROMs")],
+                            "setup_done": False,
+                        },
+                        "roms": [],
+                    }
+                ),
+                encoding="utf-8",
+            )
+            env = {
+                "HOME": str(home),
+                "PATH": os.environ.get("PATH", ""),
+                "RECOMPDECK_DATA_DIR": str(data),
+            }
+            service = RecompService(
+                settings_dir=root / "settings",
+                runtime_dir=root / "runtime",
+                api_base="http://127.0.0.1:9",
+                github_api="http://127.0.0.1:9",
+                launcher_running_check=lambda: False,
+                env=env,
+            )
+            self.addCleanup(service.close)
+            with mock.patch(
+                "recompdeck.launcher.open_launcher",
+                return_value={
+                    "launched": True,
+                    "path": str(appimage),
+                    "kind": "appimage",
+                    "pid": 4321,
+                },
+            ):
+                opened = service.open_recomp_launcher()
+            self.assertEqual(opened, {"launched": True, "path": str(appimage), "kind": "appimage"})
+            payload = json.loads(library.read_text())
+            payload["settings"]["setup_done"] = True
+            library.write_text(json.dumps(payload), encoding="utf-8")
+            with mock.patch("recompdeck.launcher.close_launcher") as closed:
+                snap = service.check_setup()
+            self.assertTrue(snap["launcher"]["ready"])
+            closed.assert_called_once_with(4321)
+            self.assertIsNone(service._launched_launcher_pid)
+            # Opening it again after setup is complete keeps it open.
+            with mock.patch(
+                "recompdeck.launcher.open_launcher",
+                return_value={
+                    "launched": True,
+                    "path": str(appimage),
+                    "kind": "appimage",
+                    "pid": 5555,
+                },
+            ):
+                service.open_recomp_launcher()
+            self.assertIsNone(service._launched_launcher_pid)
+
 
 if __name__ == "__main__":
     unittest.main()

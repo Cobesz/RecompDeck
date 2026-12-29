@@ -90,6 +90,10 @@ class PluginEntrypointTests(unittest.TestCase):
                 calls.append(("launcher-open",))
                 return {"launched": True}
 
+            def open_local_rom_folder(self):
+                calls.append(("local-rom-folder-open",))
+                return {"opened": True, "path": "/tmp/ROMs"}
+
             def romm_sign_in_password(self, username, password, romm_url="", allow_insecure_ssl=None):
                 calls.append(("romm-password", username, password, romm_url, allow_insecure_ssl))
                 return {"signed_in": True}
@@ -188,6 +192,7 @@ class PluginEntrypointTests(unittest.TestCase):
                 r22 = await plugin.open_retrodeck()
                 r23 = await plugin.check_setup()
                 r24 = await plugin.check_rom_dir("/tmp/roms", True)
+                r25 = await plugin.open_local_rom_folder()
                 assert r1 == {"id": "job1"}
                 assert r2 == {"id": "job2"}
                 assert r3 == {"id": "job1"}
@@ -212,6 +217,7 @@ class PluginEntrypointTests(unittest.TestCase):
                 assert r22 == {"launched": True}
                 assert r23 == {"ok": True}
                 assert r24 == {"path": "/tmp/roms", "exists": True}
+                assert r25 == {"opened": True, "path": "/tmp/ROMs"}
 
             asyncio.run(flow())
             self.assertEqual(
@@ -241,6 +247,7 @@ class PluginEntrypointTests(unittest.TestCase):
                     ("retrodeck-open",),
                     ("check-setup",),
                     ("check-rom-dir", "/tmp/roms", True),
+                    ("local-rom-folder-open",),
                 ],
             )
         finally:

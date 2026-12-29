@@ -1,5 +1,23 @@
 # Changelog
 
+## v0.5.2 — Leaner setup wizard and local ROM folder shortcuts
+
+- Shorten the wizard Welcome step to a brief purpose statement: recomp installs
+  are the focus, RetroDECK emulation is an optional fallback when a game has no
+  recomp, and RomM is optional. Remove the feature list and status block.
+- Fix the wizard and job progress bars by passing percentages instead of
+  fractions, add spacing between the progress bar, Back button and paragraphs,
+  remove **Skip for now** from optional steps, drop the Local ROMs card from the
+  Finish summary, and shorten the connected RomM step to a connected/ROMs/
+  platforms summary.
+- Simplify RecompLauncher install/setup copy and automatically close
+  RecompLauncher when its welcome setup finishes after opening it from
+  RecompDeck.
+- Add **Open local ROMs folder** next to **Connect RomM** in the Install tab and
+  in Settings → Advanced & library. Remove the separate Settings **ROM folders**
+  section; optional local folder management, primary selection, opening the
+  folder and the download destination now live in **Advanced & library**.
+
 ## v0.5.1 — Documentation cleanup
 
 - Remove Tender-style wording from the README, user guide, development notes

@@ -130,6 +130,10 @@ class Plugin:
         service = await self._call(self._ensure_service)
         return await self._call(service.open_recomp_launcher)
 
+    async def open_local_rom_folder(self) -> dict:
+        service = await self._call(self._ensure_service)
+        return await self._call(service.open_local_rom_folder)
+
     async def cancel_job(self, job_id: str) -> Optional[dict]:
         service = await self._call(self._ensure_service)
         return await self._call(service.cancel_job, job_id)

@@ -206,6 +206,7 @@ class RecompService:
         self._library: Optional[LibraryFile] = None
         self._library_error: Optional[str] = None
         self._launcher_command = None
+        self._launched_launcher_pid: Optional[int] = None
         self._romm_roms: list[dict] = []
         self._romm_platforms: list[dict] = []
         self._romm_fetched_at: int = 0
@@ -281,6 +282,15 @@ class RecompService:
                 path_in_use_check=self.path_in_use_check,
                 env=self.env,
             )
+        if (
+            self._launched_launcher_pid is not None
+            and self._launcher_command is not None
+            and self._library is not None
+            and self._library.settings.get("setup_done") is True
+        ):
+            pid = self._launched_launcher_pid
+            self._launched_launcher_pid = None
+            launcher.close_launcher(pid)
 
     # ---- RetroDECK state ----
     def _refresh_retrodeck(self) -> None:
@@ -2325,8 +2335,32 @@ class RecompService:
         if self._launcher_command is None:
             raise RecompDeckError("RecompLauncher is not installed yet.")
         data_dir = self._discovery.data_dir if self._discovery and self._discovery.found else None
+        setup_already_done = bool(
+            self._library is not None and self._library.settings.get("setup_done") is True
+        )
         result = launcher.open_launcher(self.env, data_dir)
-        return result
+        pid = result.get("pid")
+        if not setup_already_done and isinstance(pid, int) and pid > 1:
+            self._launched_launcher_pid = pid
+        return {key: value for key, value in result.items() if key != "pid"}
+
+    def _local_rom_root(self) -> Path:
+        dirs = self._local_rom_dirs()
+        if dirs:
+            return Path(dirs[0]).expanduser()
+        lib = self._library
+        if lib is not None:
+            raw_dirs = lib.settings.get("rom_dirs")
+            if isinstance(raw_dirs, list):
+                for item in raw_dirs:
+                    if isinstance(item, str) and item.strip():
+                        return Path(item).expanduser()
+        home = Path(self.env.get("HOME") or Path.home())
+        return home / "ROMs"
+
+    def open_local_rom_folder(self) -> dict:
+        self._configure_launcher()
+        return launcher.open_folder(self._local_rom_root(), self.env)
 
     def delete_installed(self, recomp_id: str) -> dict:
         self._configure_launcher()

@@ -22,12 +22,12 @@ is not currently listed in the Decky Store.
 1. **RecompLauncher is required.** It must be installed and set up once so its
    data folder, `library.json`, ROM scan and library folder exist. If it is
    missing, the setup wizard can download the official Linux AppImage and verify
-   its SHA-256; you then finish RecompLauncher's own welcome screens once.
+   its SHA-256; you then finish RecompLauncher's own welcome setup once.
 2. **RecompLauncher's ROM folder** becomes your local ROM library automatically;
    using ES-DE system subfolders (for example `snes/`, `psx/`, `switch/`) is
    recommended so downloads, RetroDECK and RecompLauncher stay compatible.
-   Optional extra local folders can be added later in Settings → ROM folders.
-   Local ROMs work without RomM and without RetroDECK.
+   Optional extra local folders can be added later in Settings → Advanced &
+   library. Local ROMs work without RomM and without RetroDECK.
 3. Optional: **RetroDECK** installed and opened once so its `retrodeck.json`,
    ES-DE settings and ES-DE systems list exist. If it is missing, the wizard or
    Settings can install it from Flathub, or you can install it from Discover or
@@ -52,24 +52,25 @@ Settings → Advanced & library, RecompDeck opens a five-step wizard. It can be
 left and resumed; status is re-checked automatically while waiting for an
 external app.
 
-1. **Welcome** — explains what is required and what is optional, and shows the
-   current status. **Get started** begins. The wizard cannot be skipped as a
-   whole; optional steps can be skipped individually and finished later.
+1. **Welcome** — briefly explains the purpose: RecompLauncher recomps are the
+   focus, RetroDECK emulation is an optional fallback for games without a
+   recomp, and RomM is optional. **Get started** begins. The wizard cannot be
+   skipped as a whole.
 2. **RecompLauncher (required)** — installs or opens RecompLauncher and waits
    until its welcome setup is complete. This step has no skip: the normal tabs
    remain locked until RecompLauncher is ready. **Check again** re-detects it.
-   The ROM folder chosen in RecompLauncher is used automatically as the local
-   ROM library.
+   RecompLauncher closes automatically when opened from RecompDeck and its
+   welcome setup is done. The ROM folder chosen in RecompLauncher is used
+   automatically as the local ROM library.
 3. **RetroDECK (optional)** — clearly labelled optional/emulation. Install from
    Flathub or open RetroDECK to finish its first-run setup; **Check again**
-   re-detects it. Skip freely; it stays available in Settings and per game.
+   re-detects it. Select **Next** to leave it for later in Settings or per game.
 4. **RomM (optional)** — set the server URL and sign in by pairing code,
-   password or API token. Skip freely; the Install tab explains how to connect
-   later.
-5. **Finish** — shows a checklist (RecompLauncher, local ROMs from the
-   RecompLauncher folder, RetroDECK, RomM) and **Finish setup** completes the
-   wizard so it does not return. The normal tabs stay hidden until the wizard is
-   finished.
+   password or API token. Select **Next** to leave it for later. Once connected,
+   the step shows only the connected state with ROM and platform counts.
+5. **Finish** — shows a checklist (RecompLauncher, RetroDECK, RomM) and
+   **Finish setup** completes the wizard so it does not return. The normal tabs
+   stay hidden until the wizard is finished.
 
 ## Screens
 
@@ -121,7 +122,9 @@ Local matches are preferred by default.
   folder** and **Connect RomM**, plus a short explanation. RecompLauncher's ROM
   folder is used automatically; downloads use ES-DE system subfolders.
 - With only local ROMs, the tab lists local games and notes that RomM is not
-  connected. With only RomM, it lists RomM games. With both, matching local and
+  connected, with **Open local ROMs folder** and **Connect RomM** buttons next
+  to each other. Use **Open local ROMs folder** to place ROM files in the
+  folder. With only RomM, it lists RomM games. With both, matching local and
   RomM entries are grouped into one row and both sources are labelled.
 - Region/revision entries for the same game and platform are grouped into one
   row. Use **Change ROM** inside an expanded game to pick another match.
@@ -233,8 +236,6 @@ overview. Edits open in modals, and changes are saved on this device.
 
 The overview rows show live status:
 
-- **ROM folders** — your RecompLauncher ROM folder automatically, or added extra
-  local folders and their download role.
 - **RomM connection** — signed-in account/server, not signed in, or not connected.
 - **Save Sync** — auto-download state and the number of RetroDECK shortcuts.
 - **Firmware & BIOS** — the RetroDECK BIOS folder.
@@ -243,28 +244,6 @@ The overview rows show live status:
 - **RecompLauncher** — required: ready with installed recomp count, installed
   but setup unfinished, or not installed.
 - **Advanced & library** — plugin version and ROM count.
-
-#### ROM folders
-
-- **RecompLauncher's ROM folder** is used automatically as your local ROM
-  library; choose a folder in RecompLauncher's welcome setup (ES-DE system
-  subfolders such as `snes/`, `psx/`, `n3ds/`, `gc/`, `switch/` are recommended).
-  Its cached local ROMs in `library.json` are also used.
-- **Add ROM folder** adds an optional extra local folder: enter a path (or
-  suggested path), optionally create it if missing. RecompDeck checks that it is
-  a directory, writable, and not a network share, then scans it. Extra folders
-  use the ES-DE per-system structure; existing other layouts are scanned with
-  extension detection and warnings when files cannot be classified.
-- Each extra folder row shows its path, primary badge, game count, system count
-  and warnings. Use **Remove** or **Make primary**; the first extra folder
-  becomes the primary download folder. Network shares are skipped by the local
-  scanner.
-- **Rescan local ROM folders** refreshes detection and the local scan.
-- RomM downloads for recomps go into the ES-DE system subfolder of the primary
-  extra folder if configured, otherwise the RecompLauncher ROM folder (or
-  `~/ROMs` if neither exists). A configured **ROM download folder** override in
-  RomM connection takes precedence. RetroDECK emulation downloads go to
-  RetroDECK's own ES-DE system folder.
 
 #### RomM connection
 
@@ -367,6 +346,8 @@ RetroDECK is optional and only needed for emulation.
   to `~/Applications/RecompLauncher.AppImage`; **Open RecompLauncher** launches
   it to finish welcome setup; **Check again** re-detects it. If RecompLauncher is
   installed but not onboarded, the panel explains that welcome setup is not done.
+  When opened while setup is unfinished, RecompLauncher closes automatically
+  once setup completes.
 - **Data folder → Edit** sets the RecompLauncher data folder, or leaves it empty
   to auto-detect the native `~/.local/share/com.recomplauncher.app`, Flatpak data
   folder, portable data folder or `RECOMPDECK_DATA_DIR` override.
@@ -376,14 +357,35 @@ RetroDECK is optional and only needed for emulation.
 
 - **Restart setup wizard** reopens the five-step first-run wizard. The wizard
   itself and RecompLauncher remain required; optional RetroDECK and RomM steps
-  can be skipped again.
+  can be left for later again.
 - **Refresh everything** reloads the catalog, releases, updates and candidates,
   refreshes the RomM library when signed in, and re-detects RetroDECK, local ROM
   folders and its ROM folders.
-- **Rescan ROM folders (plugin scan)** scans the configured RecompLauncher ROM
-  folders and RetroDECK system folders with the lightweight scanner. It is mainly
-  for an empty `library.roms`; RecompLauncher's own full scan remains more
-  accurate, and ES-DE folders are scanned with their declared extensions.
+- **Rescan ROM folders** scans the configured RecompLauncher ROM folders,
+  local folders and RetroDECK system folders with the lightweight scanner. It is
+  mainly for an empty `library.roms`; RecompLauncher's own full scan remains
+  more accurate, and ES-DE folders are scanned with their declared extensions.
+- **RecompLauncher's ROM folder** is used automatically as your local ROM
+  library; choose a folder in RecompLauncher's welcome setup (ES-DE system
+  subfolders such as `snes/`, `psx/`, `n3ds/`, `gc/`, `switch/` are recommended).
+  Its cached local ROMs in `library.json` are also used.
+- **Add ROM folder** adds an optional extra local folder: enter a path (or
+  suggested path), optionally create it if missing. RecompDeck checks that it is
+  a directory, writable, and not a network share, then scans it. Extra folders
+  use the ES-DE per-system structure; existing other layouts are scanned with
+  extension detection and warnings when files cannot be classified.
+- **Open local ROMs folder** opens the primary local ROM folder (first extra
+  folder, otherwise the RecompLauncher ROM folder, otherwise `~/ROMs`) in the
+  file manager so you can add ROM files.
+- Each extra folder row shows its path, primary badge, game count, system count
+  and warnings. Use **Remove** or **Make primary**; the first extra folder
+  becomes the primary download folder. Network shares are skipped by the local
+  scanner.
+- RomM downloads for recomps go into the ES-DE system subfolder of the primary
+  extra folder if configured, otherwise the RecompLauncher ROM folder (or
+  `~/ROMs` if neither exists). A configured **ROM download folder** override in
+  RomM connection takes precedence. RetroDECK emulation downloads go to
+  RetroDECK's own ES-DE system folder.
 - Shows the detected sources, library path, ROM folder count, ROM source,
   catalog source and plugin version.
 
@@ -435,13 +437,13 @@ launcher scripts and shortcut registry.
 | Message | Meaning / fix |
 | --- | --- |
 | RecompLauncher is not installed | Required for RecompDeck. Select **Install RecompLauncher** in the setup wizard to download and verify the official Linux AppImage, or install RecompLauncher yourself. |
-| Finish RecompLauncher setup | RecompLauncher is installed but onboarding is not finished. Select **Open RecompLauncher**, complete its welcome screens, then return and select **Check again**. |
+| Finish RecompLauncher setup | RecompLauncher is installed but onboarding is not finished. Select **Open RecompLauncher**, complete its welcome setup (it closes automatically when done), or select **Check again**. |
 | RecompLauncher is running | Close RecompLauncher (including the tray icon) and try again. |
 | RecompLauncher closed immediately after starting | RecompLauncher exited with an error before its window appeared. Make sure a desktop or Game Mode session is available, then try **Open RecompLauncher** again. RecompDeck passes display, Wayland/X11, D-Bus and runtime variables from your session. |
 | No RecompLauncher data folder found | Complete RecompLauncher onboarding first, or set the path in **Settings → RecompLauncher → Data folder**. |
-| ROM folder does not exist / is not a folder / is not writable | Add it again in **Settings → ROM folders** with **Create this folder if it does not exist**, choose a writable local directory, or fix its permissions. |
+| ROM folder does not exist / is not a folder / is not writable | Add it again in **Settings → Advanced & library** with **Create this folder if it does not exist**, choose a writable local directory, or fix its permissions. |
 | Network shares are skipped by the local ROM scanner | Local folders on CIFS/SMB/NFS are not scanned. Move the ROMs to a local folder or use RomM instead. |
-| No games were found in your configured sources | Add a ROM folder in **Settings → ROM folders** or connect RomM; check the folder's ES-DE system subfolders (for example `snes/`, `psx/`). |
+| No games were found in your configured sources | Add a ROM folder in **Settings → Advanced & library** or connect RomM; check the folder's ES-DE system subfolders (for example `snes/`, `psx/`). You can also use **Open local ROMs folder**. |
 | This folder is not writable / cannot be created | Check the path and permissions, or choose another ROM folder in the wizard or Settings. |
 | library.json has format ... | RecompDeck only supports writing format 4. Update RecompLauncher or use read-only mode. |
 | This release has no SHA-256 checksum | The release has no verifiable file; nothing is installed for security reasons. |

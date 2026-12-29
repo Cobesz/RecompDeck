@@ -1,7 +1,10 @@
 import hashlib
 import os
 import pwd
+import signal
 import socket
+import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -164,6 +167,56 @@ class LauncherFilesTests(unittest.TestCase):
                 with self.assertRaises(RecompDeckError) as ctx:
                     launcher.open_launcher(env)
             self.assertIn("closed immediately", str(ctx.exception))
+
+    def test_close_launcher_sends_sigterm_to_process_group(self):
+        with mock.patch("recompdeck.launcher.os.killpg") as killpg:
+            self.assertTrue(launcher.close_launcher(4321))
+            killpg.assert_called_once_with(4321, signal.SIGTERM)
+        self.assertFalse(launcher.close_launcher(None))
+        self.assertFalse(launcher.close_launcher(1))
+
+    def test_close_launcher_stops_a_real_detached_process(self):
+        proc = subprocess.Popen(
+            [sys.executable, "-c", "import time; time.sleep(30)"],
+            start_new_session=True,
+        )
+        try:
+            self.assertTrue(launcher.close_launcher(proc.pid))
+            proc.wait(timeout=5)
+            self.assertIsNotNone(proc.returncode)
+        finally:
+            if proc.poll() is None:
+                proc.kill()
+                proc.wait(timeout=5)
+
+    def test_open_folder_creates_directory_and_starts_file_manager(self):
+        with tempfile.TemporaryDirectory() as td:
+            target = Path(td) / "ROMs" / "snes"
+            env = {
+                "HOME": td,
+                "PATH": "/usr/bin:/bin",
+                "LD_LIBRARY_PATH": "/plugin/runtime/lib",
+                "QT_PLUGIN_PATH": "/plugin/runtime/qt",
+            }
+            proc = mock.Mock()
+            proc.poll.return_value = None
+            def fake_which(name, path=None):
+                return "/usr/bin/dolphin" if name == "dolphin" else None
+
+            with mock.patch("recompdeck.launcher.shutil.which", side_effect=fake_which), \
+                 mock.patch("recompdeck.launcher.subprocess.Popen", return_value=proc) as popen, \
+                 mock.patch("recompdeck.launcher.time.sleep"):
+                result = launcher.open_folder(target, env)
+            self.assertTrue(target.is_dir())
+            self.assertEqual(result, {"opened": True, "path": str(target)})
+            popen.assert_called_once()
+            self.assertEqual(popen.call_args.args[0], ["/usr/bin/dolphin", str(target)])
+            self.assertTrue(popen.call_args.kwargs["start_new_session"])
+            child_env = popen.call_args.kwargs["env"]
+            self.assertEqual(child_env["HOME"], td)
+            self.assertNotIn("LD_LIBRARY_PATH", child_env)
+            self.assertNotIn("QT_PLUGIN_PATH", child_env)
+            self.assertEqual(child_env["QT_QPA_PLATFORM"], "xcb")
 
     def test_open_launcher_without_install_fails_clearly(self):
         with tempfile.TemporaryDirectory() as td:

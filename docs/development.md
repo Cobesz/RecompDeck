@@ -153,8 +153,10 @@ order, skips network mounts and hidden/system folders, detects systems from the
 ES-DE relative folder first and falls back to extension detection for existing
 other layouts, and returns entries with `source: "local"`. `check_rom_dir()`
 validates a directory (optionally creating it) and returns a scan preview for
-the wizard and Settings modal. `download_target()` maps a canonical Recomp
-system to its ES-DE folder under the primary local root.
+the Settings modal. `download_target()` maps a canonical Recomp system to its
+ES-DE folder under the primary local root. `open_local_rom_folder()` opens the
+primary local ROM root in the desktop file manager (creating `~/ROMs` if no
+folder is configured).
 
 `RecompService._collect_roms()` merges RecompLauncher ROMs, configured local
 ROMS, RetroDECK-scanned ROMs and RomM entries (deduplicating by path and linking
@@ -174,13 +176,16 @@ detection. Every fresh or legacy install without an explicit completion flag
 starts the wizard, and the wizard cannot be skipped as a whole: the normal tabs
 render only after the final **Finish setup** step, and Settings → Advanced can
 restart it at any time. RecompLauncher is a required step with no skip; optional
-steps (RetroDECK, RomM) can be skipped individually and remain available in
-Settings; optional extra local ROM folders are managed in Settings rather than a
-wizard step because RecompLauncher's chosen ROM folder is used automatically.
-`check_setup` re-detects RecompLauncher, RetroDECK, local folders and Steam
-cheaply without the public catalog refresh; `check_rom_dir` powers the folder
-modal. The wizard polls `check_setup` while waiting for external apps and uses
-the existing background jobs for RecompLauncher and RetroDECK installation.
+steps (RetroDECK, RomM) are clearly labelled optional and **Next** leaves them
+for later in Settings. Optional extra local ROM folders are managed under
+Settings → Advanced & library rather than a wizard step because RecompLauncher's
+chosen ROM folder is used automatically. `check_setup` re-detects RecompLauncher,
+RetroDECK, local folders and Steam cheaply without the public catalog refresh;
+`check_rom_dir` powers the folder modal. The wizard polls `check_setup` while
+waiting for external apps and uses the existing background jobs for
+RecompLauncher and RetroDECK installation. A RecompLauncher process opened while
+setup is unfinished is tracked by PID and closed with SIGTERM once
+`check_setup` detects `setup_done`.
 
 ### RetroDECK emulation flow
 
@@ -289,13 +294,16 @@ bright blue focus ring and background highlight; destructive buttons use
 The setup wizard (`SetupWizard` in `src/index.tsx`) renders whenever
 RecompLauncher is not ready or `setup_wizard_completed` is false. It has five
 steps — Welcome, RecompLauncher (required, no skip), RetroDECK (optional),
-RomM (optional), Finish — with a progress bar, Back/Next,
-honest **Skip for now** labels on optional steps, inline errors, active job
-progress/cancel and a step persisted in session storage across modal/QAM
-remounts. `RomFolderModal` validates/creates a folder through `check_rom_dir`
-and saves extra `local_rom_dirs`; Settings → ROM folders reuses it and shows the
-RecompLauncher ROM folder plus extend/add remove, make-primary and rescan
-actions.
+RomM (optional), Finish — with a percentage-based progress bar, Back/Next,
+inline errors, active job progress/cancel and a step persisted in session
+storage across modal/QAM remounts. Optional steps are labelled **Optional** and
+simply continue with **Next**; there is no separate Skip button. The Finish
+summary lists RecompLauncher, RetroDECK and RomM (not Local ROMs).
+`RomFolderModal` validates/creates a folder through `check_rom_dir` and saves
+extra `local_rom_dirs`; Settings → Advanced & library reuses it and shows the
+RecompLauncher ROM folder, extra folders, primary/remove actions, the download
+destination and **Open local ROMs folder**. The Install tab shows **Open local
+ROMs folder** next to **Connect RomM** when only local ROMs are present.
 
 The Install tab combines local and RomM games: `list_install_games` returns
 grouped games with source labels (`Local`, `RomM`, or both), platform metadata,
@@ -310,9 +318,8 @@ RetroDECK`; Steam restarts after the shortcut is added. With no local folders
 and no RomM connection the tab shows Add ROM folder / Connect RomM actions.
 
 The Settings tab uses a section overview and edit-modal pattern: an overview of
-ROM folders, RomM connection, Save Sync, Firmware & BIOS, RetroDECK,
-RecompLauncher and Advanced & library, each opening a focused section with a
-back row. URL, download-folder and data-folder fields use a shared
+RomM connection, Save Sync, Firmware & BIOS, RetroDECK, RecompLauncher and
+Advanced & library, each opening a focused section with a back row. URL, download-folder and data-folder fields use a shared
 text-input modal; RomM sign-in uses a modal with pairing-code, password and
 API-token modes and inline errors; confirmations use `ConfirmModal`. Save Sync
 opens a per-shortcut save-manager modal that lists local/server saves, uploads
@@ -330,11 +337,11 @@ guidance and Decky/Steam QAM patterns:
   making users guess what is required. The wizard uses five steps, one decision
   per step and a **Step X of 5** label plus progress bar.
 - Setup-wizard UX guidance stresses honest interruption handling and optional
-  integrations: label actions **Skip for now** rather than implying completion,
-  let users return later through contextual settings, and preserve progress
-  across interruptions. Optional steps are labelled **Optional**, skipping them
-  produces a clear "Skipped — optional" summary, and the step index is stored in
-  session storage so a QAM remount does not lose the user's place.
+  integrations: label optional steps clearly, let users continue with **Next**
+  and return later through contextual settings, and preserve progress across
+  interruptions. Optional steps are labelled **Optional**, leaving them yields a
+  clear "Skipped — optional" summary, and the step index is stored in session
+  storage so a QAM remount does not lose the user's place.
 - Decky/Steam QAM guidance highlights the narrow panel, focus-driven scrolling,
   modal patterns and the need to keep a single continuous surface with explicit
   focusable controls. The wizard reuses the same compact rows, focus ring,

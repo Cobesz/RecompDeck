@@ -38,8 +38,8 @@
   source next to optional RomM; its cached local ROMs in `library.json` are also
   included. ES-DE per-system subfolders (`snes`, `psx`, `n3ds`, `gc`, `switch`,
   etc.) are recommended for downloads and RetroDECK/ES-DE compatibility. Extra
-  local folders can optionally be added in Settings; they are stored in plugin
-  settings and scanned read-only. Network shares are skipped by the direct
+  local folders can optionally be added in Settings → Advanced & library; they
+  are stored in plugin settings and scanned read-only. Network shares are skipped by the direct
   scanner; RecompLauncher's cached ROMs and RomM still work.
 - Optional **RomM** server (RomM 5.4.1 or newer) reachable over HTTP or HTTPS on
   the local network or internet. HTTP and LAN URLs are supported only for the

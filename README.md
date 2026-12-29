@@ -18,11 +18,11 @@ required; RomM and RetroDECK are optional.
 
 | Install details and confirmation | First-run setup wizard |
 | --- | --- |
-| ![Expanded game with a selected recomp, Easy Install label, ROM details and RetroDECK emulation option](docs/images/install.png) | ![RecompDeck five-step setup wizard welcome screen explaining required RecompLauncher and optional steps](docs/images/launcher-setup.png) |
+| ![Expanded game with a selected recomp, Easy Install label, ROM details and RetroDECK emulation option](docs/images/install.png) | ![RecompDeck five-step setup wizard welcome screen with brief purpose text](docs/images/launcher-setup.png) |
 
-| Settings overview | Local ROM library with ES-DE layout |
+| Settings overview | Advanced & library with local ROM folders |
 | --- | --- |
-| ![RecompDeck Settings overview with ROM folders, RomM connection, Save Sync, Firmware, RetroDECK, RecompLauncher and Advanced sections](docs/images/settings.png) | ![ROM folders section showing the RecompLauncher ROM folder, ES-DE layout and optional extra folders](docs/images/settings-roms.png) |
+| ![RecompDeck Settings overview with RomM connection, Save Sync, Firmware, RetroDECK, RecompLauncher and Advanced sections](docs/images/settings.png) | ![Advanced & library showing the RecompLauncher ROM folder, ES-DE layout, optional extra folders and local ROM folder actions](docs/images/settings-advanced.png) |
 
 | Save Sync with per-shortcut saves | |
 | --- | --- |
@@ -36,9 +36,9 @@ load the shortcut.
 
 - A five-step **first-run setup wizard** guides you through RecompLauncher
   (required), optional RetroDECK, optional RomM and a summary. Progress is
-  shown, external apps open in their own windows, optional steps can be skipped
-  individually, the wizard itself must be finished, and it can be reopened from
-  Settings.
+  shown, external apps open in their own windows, RecompLauncher closes
+  automatically when its welcome setup is done, optional steps are simply
+  labelled optional, and the wizard can be reopened from Settings.
 - **Two ROM sources**: your **RecompLauncher ROM folder** (using the **ES-DE
   per-system layout**, for example `snes/`, `psx/`, `switch/`) and an optional
   **RomM** library. Optional extra local folders can be added in Settings.
@@ -61,8 +61,9 @@ load the shortcut.
   token. Games and ROM downloads use the same RomM integration as before, with
   checksum verification and no overwriting of different local files.
 - **Settings** uses a clear section overview with drill-down sections and edit
-  modals for ROM folders, RomM connection, Save Sync, Firmware & BIOS,
-  RetroDECK, RecompLauncher and Advanced & library.
+  modals for RomM connection, Save Sync, Firmware & BIOS, RetroDECK,
+  RecompLauncher and Advanced & library. Local ROM folders and downloads are
+  managed under **Advanced & library**.
 - Manage RetroDECK saves with RomM from **Settings → Save Sync**: per-shortcut
   save manager for uploading a local save as a new RomM backup version or
   downloading a server save with checksum verification and a local backup first.
@@ -89,12 +90,12 @@ and features.
 - **RecompLauncher** (required) installed and set up once so its data folder,
   `library.json`, ROM scan and library folder exist. If it is missing, the setup
   wizard can download the official Linux AppImage for you; open it once to finish
-  its welcome screens (language, ROM folders and library folder).
+  its welcome setup once.
 - **RecompLauncher's ROM folder** is used automatically as the local ROM
   library; using ES-DE system subfolders (`snes/`, `psx/`, `switch/`, etc.) is
   recommended so downloads, RetroDECK and RecompLauncher stay compatible.
-  Optional extra local folders can be added in Settings → ROM folders. No RomM
-  account or RetroDECK is needed for local games.
+  Optional extra local folders can be added in Settings → Advanced & library. No
+  RomM account or RetroDECK is needed for local games.
 - Optional: a **RomM** server (RomM 5.4.1 or newer) reachable over HTTP or HTTPS
   from the device, with your RomM username and password, an API token, or a
   pairing code. A self-signed HTTPS server needs **Allow insecure SSL** enabled
@@ -129,7 +130,7 @@ release ZIP:
    complete **RecompLauncher** (required; install/open it and finish its own
    welcome setup), optionally install/open **RetroDECK**, and optionally connect
    **RomM**. RecompLauncher's chosen ROM folder becomes your local ROM library
-   automatically. RetroDECK and RomM can be skipped and configured later.
+   automatically. RetroDECK and RomM are optional and can be configured later.
    Finish the wizard to open the normal tabs; the wizard itself cannot be
    skipped.
 2. In **Install**, search or browse games from your RecompLauncher/local ROM
@@ -140,18 +141,18 @@ release ZIP:
    Confirm the action; Steam restarts and the game appears in **Non-Steam
    Games**. Turn on **Show non-Easy recomps** to include manual and unsupported
    options. RomM downloads are saved into the local ES-DE system folder under
-   your RecompLauncher ROM folder (or the primary extra folder / override).
+   your RecompLauncher ROM folder (or the primary extra folder / override). Use
+   **Open local ROMs folder** next to **Connect RomM** to add ROM files.
 3. In **Updates**, select **Check for updates** to find new versions, select
    **Update to ...** to install one, or **Release notes** to read what changed.
    The installed list shows **Add to Steam** or **In Steam**, plus **Delete** for
    removing a recomp.
-4. Open **Settings** for the overview: **ROM folders**, **RomM connection**,
-   **Save Sync**, **Firmware & BIOS**, **RetroDECK**, **RecompLauncher** and
-   **Advanced & library**. Each section opens its own screen with edit modals.
-   Inspect the RecompLauncher ROM folder and add/remove optional extra local
-   ROM folders under **ROM folders**; manage saves per RetroDECK shortcut under
-   **Save Sync**; manage RetroDECK shortcuts under **RetroDECK**; restart the
-   wizard from **Advanced & library**.
+4. Open **Settings** for the overview: **RomM connection**, **Save Sync**,
+   **Firmware & BIOS**, **RetroDECK**, **RecompLauncher** and **Advanced &
+   library**. Each section opens its own screen with edit modals. Manage local
+   ROM folders, open the local ROMs folder and restart the wizard under
+   **Advanced & library**; manage saves per RetroDECK shortcut under **Save
+   Sync**; manage RetroDECK shortcuts under **RetroDECK**.
 5. **Activity** shows download and install progress, including RetroDECK Flatpak
    installation, with **Cancel** if you change your mind.
 
