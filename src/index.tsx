@@ -507,21 +507,6 @@ function errorText(err: unknown): string {
 }
 
 
-function romSourceText(source: string | undefined): string {
-  if (!source || source === "none") return "none";
-  const names: Record<string, string> = {
-    "recomp-launcher": "RecompLauncher scan",
-    "plugin-scan": "plugin scan",
-    retrodeck: "RetroDECK scan",
-    "local-folder": "local ROM folders",
-    romm: "RomM",
-  };
-  return source
-    .split("+")
-    .map((part) => names[part] || part)
-    .join(" + ");
-}
-
 function baseName(path: string): string {
   const parts = path.replace(/\\/g, "/").split("/");
   return parts[parts.length - 1] || path;
@@ -4582,6 +4567,11 @@ function Content() {
     const localInfo = snapshot?.local_roms;
     const dirs = localInfo?.dirs ?? snapshot?.settings.local_rom_dirs ?? [];
     const scans = localInfo?.scan ?? [];
+    const localRoot =
+      dirs[0] ??
+      snapshot?.launcher?.rom_dirs?.[0] ??
+      localInfo?.suggested_dir ??
+      "~/ROMs";
     settingsContent = (
       <PanelSection title="Advanced & library">
         {sectionBackRow}
@@ -4604,28 +4594,20 @@ function Content() {
           </ButtonItem>
         </PanelSectionRow>
         <PanelSectionRow>
-          <div style={{ ...muted, lineHeight: 1.5 }}>
-            RecompLauncher ROM folders are used automatically as the local ROM library.
-            Extra folders use the ES-DE per-system layout; the first extra folder becomes the
-            primary download destination.
+          <div style={{ ...muted, marginTop: 8, marginBottom: 2, overflowWrap: "anywhere", lineHeight: 1.5 }}>
+            Local ROMs: {localRoot}
           </div>
         </PanelSectionRow>
-        {(snapshot?.launcher?.rom_dirs ?? []).length > 0 && (
-          <PanelSectionRow>
-            <div style={{ ...muted, overflowWrap: "anywhere", lineHeight: 1.5 }}>
-              {snapshot?.launcher?.rom_dirs.map((dir) => (
-                <div key={dir}>RecompLauncher ROM folder: {dir}</div>
-              ))}
-            </div>
-          </PanelSectionRow>
-        )}
         {(localInfo?.warnings ?? []).map((warning) => (
           <PanelSectionRow key={warning}>
             <div style={warningStyle}>{warning}</div>
           </PanelSectionRow>
         ))}
         <PanelSectionRow>
-          <Focusable flow-children="right" style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
+          <Focusable
+            flow-children="right"
+            style={{ display: "flex", gap: 6, flexWrap: "wrap", marginTop: 4, marginBottom: 4 }}
+          >
             <Focusable
               role="button"
               className="recompdeck-focus-ring"
@@ -4646,109 +4628,72 @@ function Content() {
             </Focusable>
           </Focusable>
         </PanelSectionRow>
-        {dirs.length === 0 ? (
-          <PanelSectionRow>
-            <div style={{ ...muted, lineHeight: 1.5 }}>
-              No extra local ROM folders configured. RecompLauncher&apos;s ROM folder is used
-              automatically.
-            </div>
-          </PanelSectionRow>
-        ) : (
-          dirs.map((dir, index) => {
-            const info = scans.find((item) => item.path === dir);
-            const systems = info?.systems ? Object.keys(info.systems) : [];
-            return (
-              <div key={dir} style={cardStyle}>
-                <div style={{ display: "flex", alignItems: "center", gap: 6, flexWrap: "wrap" }}>
-                  <b style={{ overflowWrap: "anywhere" }}>{dir}</b>
-                  {index === 0 && <span style={pillStyle}>Primary</span>}
-                </div>
-                <div style={muted}>
-                  {info
-                    ? `${info.games} game${info.games === 1 ? "" : "s"} · ${systems.length} system${systems.length === 1 ? "" : "s"}${systems.length ? ` (${systems.slice(0, 4).join(", ")}${systems.length > 4 ? "…" : ""})` : ""}`
-                    : "Scan details unavailable."}
-                </div>
-                {info?.warnings?.map((warning) => (
-                  <div key={warning} style={warningStyle}>{warning}</div>
-                ))}
-                <Focusable flow-children="right" style={actionRowStyle}>
-                  {index > 0 && (
-                    <Focusable
-                      role="button"
-                      aria-label={`Make ${dir} primary ROM folder`}
-                      className="recompdeck-focus-ring"
-                      onClick={() =>
-                        void withAction(async () => {
-                          const next = [dir, ...dirs.filter((item) => item !== dir)];
-                          await saveSettings({ local_rom_dirs: next });
-                        })
-                      }
-                      onActivate={() =>
-                        void withAction(async () => {
-                          const next = [dir, ...dirs.filter((item) => item !== dir)];
-                          await saveSettings({ local_rom_dirs: next });
-                        })
-                      }
-                      style={{ ...inlineButtonStyle, opacity: busy ? 0.45 : 1 }}
-                    >
-                      Make primary
-                    </Focusable>
-                  )}
+        {dirs.map((dir, index) => {
+          const info = scans.find((item) => item.path === dir);
+          const systems = info?.systems ? Object.keys(info.systems) : [];
+          return (
+            <div key={dir} style={{ ...cardStyle, marginTop: 8 }}>
+              <div style={{ display: "flex", alignItems: "center", gap: 6, flexWrap: "wrap" }}>
+                <b style={{ overflowWrap: "anywhere" }}>{dir}</b>
+                {index === 0 && <span style={pillStyle}>Primary</span>}
+              </div>
+              <div style={muted}>
+                {info
+                  ? `${info.games} game${info.games === 1 ? "" : "s"} · ${systems.length} system${systems.length === 1 ? "" : "s"}${systems.length ? ` (${systems.slice(0, 4).join(", ")}${systems.length > 4 ? "…" : ""})` : ""}`
+                  : "Scan details unavailable."}
+              </div>
+              {info?.warnings?.map((warning) => (
+                <div key={warning} style={warningStyle}>{warning}</div>
+              ))}
+              <Focusable flow-children="right" style={actionRowStyle}>
+                {index > 0 && (
                   <Focusable
                     role="button"
-                    aria-label={`Remove ${dir}`}
-                    className="recompdeck-focus-ring recompdeck-danger-focus"
+                    aria-label={`Make ${dir} primary ROM folder`}
+                    className="recompdeck-focus-ring"
                     onClick={() =>
                       void withAction(async () => {
-                        await saveSettings({ local_rom_dirs: dirs.filter((item) => item !== dir) });
+                        const next = [dir, ...dirs.filter((item) => item !== dir)];
+                        await saveSettings({ local_rom_dirs: next });
                       })
                     }
                     onActivate={() =>
                       void withAction(async () => {
-                        await saveSettings({ local_rom_dirs: dirs.filter((item) => item !== dir) });
+                        const next = [dir, ...dirs.filter((item) => item !== dir)];
+                        await saveSettings({ local_rom_dirs: next });
                       })
                     }
-                    style={{ ...destructiveButtonStyle, marginTop: 0, opacity: busy ? 0.45 : 1 }}
+                    style={{ ...inlineButtonStyle, opacity: busy ? 0.45 : 1 }}
                   >
-                    <FaTrashAlt size={10} aria-hidden="true" /> Remove
+                    Make primary
                   </Focusable>
+                )}
+                <Focusable
+                  role="button"
+                  aria-label={`Remove ${dir}`}
+                  className="recompdeck-focus-ring recompdeck-danger-focus"
+                  onClick={() =>
+                    void withAction(async () => {
+                      await saveSettings({ local_rom_dirs: dirs.filter((item) => item !== dir) });
+                    })
+                  }
+                  onActivate={() =>
+                    void withAction(async () => {
+                      await saveSettings({ local_rom_dirs: dirs.filter((item) => item !== dir) });
+                    })
+                  }
+                  style={{ ...destructiveButtonStyle, marginTop: 0, opacity: busy ? 0.45 : 1 }}
+                >
+                  <FaTrashAlt size={10} aria-hidden="true" /> Remove
                 </Focusable>
-              </div>
-            );
-          })
-        )}
-        <PanelSectionRow>
-          <div style={{ ...muted, lineHeight: 1.5 }}>
-            RomM downloads are saved into{" "}
-            {settings.romm_download_dir
-              ? settings.romm_download_dir
-              : dirs.length > 0
-                ? `${dirs[0]}/<system folder>`
-                : (snapshot?.launcher?.rom_dirs?.length ?? 0) > 0
-                  ? `${snapshot?.launcher?.rom_dirs?.[0]}/<system folder>`
-                  : `~/ROMs/<system folder>`}
-            . RetroDECK emulation downloads go to RetroDECK&apos;s ES-DE system folder.
-          </div>
-        </PanelSectionRow>
-        {launcher?.found && (
+              </Focusable>
+            </div>
+          );
+        })}
+        {launcher?.found && launcher.library_dir && (
           <PanelSectionRow>
-            <div style={{ ...muted, overflowWrap: "anywhere", lineHeight: 1.5 }}>
-              <div>Source: {launcher.source}</div>
-              <div>Library: {launcher.library_dir || "unknown"}</div>
-              {launcher.library_dirs.length > 0 && (
-                <div>Additional library folders: {launcher.library_dirs.length}</div>
-              )}
-              <div>ROM folders: {launcher.rom_dirs.length}</div>
-              <div>ROM source: {romSourceText(launcher.roms_source)}</div>
-              <div>
-                Catalog:{" "}
-                {launcher.catalog_source === "recomp-launcher"
-                  ? "RecompLauncher cache"
-                  : launcher.catalog_source === "plugin-cache"
-                    ? "plugin cache"
-                    : "not loaded"}
-              </div>
-              <div>Version: {snapshot?.version}</div>
+            <div style={{ ...muted, marginTop: 8, marginBottom: 2, overflowWrap: "anywhere", lineHeight: 1.5 }}>
+              Library: {launcher.library_dir}
             </div>
           </PanelSectionRow>
         )}
@@ -4769,13 +4714,6 @@ function Content() {
           >
             Restart setup wizard
           </ButtonItem>
-        </PanelSectionRow>
-        <PanelSectionRow>
-          <div style={{ ...muted, lineHeight: 1.5 }}>
-            RecompLauncher must be closed while updating or installing recomps. RecompDeck
-            writes to the RecompLauncher library and library.json, adds Steam shortcuts, and
-            keeps its own caches and RetroDECK launcher scripts in the Decky plugin folder.
-          </div>
         </PanelSectionRow>
       </PanelSection>
     );

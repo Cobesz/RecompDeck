@@ -300,10 +300,11 @@ storage across modal/QAM remounts. Optional steps are labelled **Optional** and
 simply continue with **Next**; there is no separate Skip button. The Finish
 summary lists RecompLauncher, RetroDECK and RomM (not Local ROMs).
 `RomFolderModal` validates/creates a folder through `check_rom_dir` and saves
-extra `local_rom_dirs`; Settings → Advanced & library reuses it and shows the
-RecompLauncher ROM folder, extra folders, primary/remove actions, the download
-destination and **Open local ROMs folder**. The Install tab shows **Open local
-ROMs folder** next to **Connect RomM** when only local ROMs are present.
+extra `local_rom_dirs`; Settings → Advanced & library reuses it with the active
+local ROMs folder, Add/Open actions, optional extra folder rows with
+primary/remove actions and the RecompLauncher library path. The Install tab
+shows **Open local ROMs folder** next to **Connect RomM** when only local ROMs
+are present.
 
 The Install tab combines local and RomM games: `list_install_games` returns
 grouped games with source labels (`Local`, `RomM`, or both), platform metadata,

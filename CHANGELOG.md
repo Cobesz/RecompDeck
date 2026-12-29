@@ -1,5 +1,14 @@
 # Changelog
 
+## v0.5.3 — Compact Advanced & library settings
+
+- Trim Settings → Advanced & library to the essential rows: Refresh everything,
+  Rescan ROM folders, the local ROMs folder with Add/Open actions, optional
+  extra folder rows, the library path and Restart setup wizard. Remove the
+  explanatory paragraphs, the duplicate download-destination text, the raw
+  source/catalog/ROM-source diagnostics and the closing help paragraph.
+- Keep consistent spacing between the remaining paragraphs and rows.
+
 ## v0.5.2 — Leaner setup wizard and local ROM folder shortcuts
 
 - Shorten the wizard Welcome step to a brief purpose statement: recomp installs

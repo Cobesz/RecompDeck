@@ -355,39 +355,27 @@ RetroDECK is optional and only needed for emulation.
 
 #### Advanced & library
 
-- **Restart setup wizard** reopens the five-step first-run wizard. The wizard
-  itself and RecompLauncher remain required; optional RetroDECK and RomM steps
-  can be left for later again.
 - **Refresh everything** reloads the catalog, releases, updates and candidates,
   refreshes the RomM library when signed in, and re-detects RetroDECK, local ROM
   folders and its ROM folders.
-- **Rescan ROM folders** scans the configured RecompLauncher ROM folders,
-  local folders and RetroDECK system folders with the lightweight scanner. It is
-  mainly for an empty `library.roms`; RecompLauncher's own full scan remains
-  more accurate, and ES-DE folders are scanned with their declared extensions.
-- **RecompLauncher's ROM folder** is used automatically as your local ROM
-  library; choose a folder in RecompLauncher's welcome setup (ES-DE system
-  subfolders such as `snes/`, `psx/`, `n3ds/`, `gc/`, `switch/` are recommended).
-  Its cached local ROMs in `library.json` are also used.
+- **Rescan ROM folders** scans the configured RecompLauncher ROM folders, local
+  folders and RetroDECK system folders with the lightweight scanner.
+- **Local ROMs** shows the active local ROM folder (the first extra folder,
+  otherwise the RecompLauncher ROM folder, otherwise `~/ROMs`).
 - **Add ROM folder** adds an optional extra local folder: enter a path (or
   suggested path), optionally create it if missing. RecompDeck checks that it is
   a directory, writable, and not a network share, then scans it. Extra folders
   use the ES-DE per-system structure; existing other layouts are scanned with
   extension detection and warnings when files cannot be classified.
-- **Open local ROMs folder** opens the primary local ROM folder (first extra
-  folder, otherwise the RecompLauncher ROM folder, otherwise `~/ROMs`) in the
-  file manager so you can add ROM files.
+- **Open local ROMs folder** opens the active local ROM folder in the file
+  manager so you can add ROM files.
 - Each extra folder row shows its path, primary badge, game count, system count
-  and warnings. Use **Remove** or **Make primary**; the first extra folder
-  becomes the primary download folder. Network shares are skipped by the local
-  scanner.
-- RomM downloads for recomps go into the ES-DE system subfolder of the primary
-  extra folder if configured, otherwise the RecompLauncher ROM folder (or
-  `~/ROMs` if neither exists). A configured **ROM download folder** override in
-  RomM connection takes precedence. RetroDECK emulation downloads go to
-  RetroDECK's own ES-DE system folder.
-- Shows the detected sources, library path, ROM folder count, ROM source,
-  catalog source and plugin version.
+  and warnings, with **Make primary** and **Remove** actions. The first extra
+  folder is the primary download folder.
+- **Library** shows the RecompLauncher library path.
+- **Restart setup wizard** reopens the five-step first-run wizard. The wizard
+  itself and RecompLauncher remain required; optional RetroDECK and RomM steps
+  can be left for later again.
 
 ## What RecompDeck writes
 

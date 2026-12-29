@@ -22,7 +22,7 @@ required; RomM and RetroDECK are optional.
 
 | Settings overview | Advanced & library with local ROM folders |
 | --- | --- |
-| ![RecompDeck Settings overview with RomM connection, Save Sync, Firmware, RetroDECK, RecompLauncher and Advanced sections](docs/images/settings.png) | ![Advanced & library showing the RecompLauncher ROM folder, ES-DE layout, optional extra folders and local ROM folder actions](docs/images/settings-advanced.png) |
+| ![RecompDeck Settings overview with RomM connection, Save Sync, Firmware, RetroDECK, RecompLauncher and Advanced sections](docs/images/settings.png) | ![Advanced & library showing local ROMs folder actions, optional extra folders and the library path](docs/images/settings-advanced.png) |
 
 | Save Sync with per-shortcut saves | |
 | --- | --- |
