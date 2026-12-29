@@ -67,3 +67,7 @@ class RommNotFoundError(RommError):
 
 class RommDownloadError(RommError):
     """A ROM or other file could not be downloaded from RomM."""
+
+
+class SaveSyncError(RecompDeckError):
+    """A save file could not be read, backed up, uploaded or downloaded safely."""

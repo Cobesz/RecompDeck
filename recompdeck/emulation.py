@@ -202,6 +202,11 @@ def build_games(
         recomp_entries.sort(key=lambda item: item["name"].casefold())
         installed_entries.sort(key=lambda item: item["name"].casefold())
         shortcut_id = retrodeck.shortcut_id(system.name, name)
+        romm_ids: list[int] = []
+        for match in public_matches:
+            value = match.get("romm_id")
+            if isinstance(value, int) and value > 0 and value not in romm_ids:
+                romm_ids.append(value)
         out.append(
             {
                 "id": shortcut_id,
@@ -210,6 +215,8 @@ def build_games(
                 "retrodeck_system": system.name,
                 "selected_path": primary["path"],
                 "matches": public_matches,
+                "romm_id": primary.get("romm_id") or (romm_ids[0] if romm_ids else None),
+                "romm_ids": romm_ids,
                 "has_recomp": bool(recomp_entries or installed_entries),
                 "recomp_candidates": recomp_entries,
                 "installed_recomps": installed_entries,

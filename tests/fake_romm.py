@@ -10,8 +10,10 @@ from __future__ import annotations
 import base64
 import hashlib
 import json
+import re
 import threading
 import time
+from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, unquote, urlparse
 
@@ -34,6 +36,11 @@ class FakeRommServer:
         self.platforms: list[dict] = []
         self.roms: list[dict] = []
         self.contents: dict[tuple[int, str], bytes] = {}
+        self.saves: list[dict] = []
+        self.save_contents: dict[int, bytes] = {}
+        self.save_uploads: list[dict] = []
+        self.firmware_contents: dict[tuple[int, str], bytes] = {}
+        self._save_counter = 0
         self.tokens: dict[str, dict] = {}
         self.pairing_codes: dict[str, dict] = {}
         self.requests: list[dict] = []
@@ -147,6 +154,58 @@ class FakeRommServer:
                     return self._send_json(
                         200, {"id": 1, "username": info.get("username") or outer.username}
                     )
+
+                if path == "/api/saves":
+                    if not self._require_bearer():
+                        return
+                    query = parse_qs(parsed.query)
+                    rom_filter = query.get("rom_id", [None])[0]
+                    slot_filter = query.get("slot", [None])[0]
+                    items = []
+                    for save in outer.saves:
+                        if rom_filter is not None and str(save.get("rom_id")) != str(rom_filter):
+                            continue
+                        if slot_filter is not None and save.get("slot") != slot_filter:
+                            continue
+                        items.append({k: v for k, v in save.items() if not k.startswith("_")})
+                    return self._send_json(200, items)
+
+                if path.startswith("/api/saves/") and path.endswith("/content"):
+                    if not self._require_bearer():
+                        return
+                    id_text = path[len("/api/saves/") : -len("/content")]
+                    if not id_text.isdigit():
+                        return self._send_json(404, {"detail": "Save not found"})
+                    save_id = int(id_text)
+                    data = outer.save_contents.get(save_id)
+                    if data is None:
+                        return self._send_json(404, {"detail": "Save file not found"})
+                    self.send_response(200)
+                    self.send_header("Content-Type", "application/octet-stream")
+                    self.send_header("Content-Length", str(len(data)))
+                    self.end_headers()
+                    self.wfile.write(data)
+                    return
+
+                if path.startswith("/api/firmware/") and "/content/" in path:
+                    if not self._require_bearer():
+                        return
+                    rest = path[len("/api/firmware/") :]
+                    id_text, _, encoded_name = rest.partition("/content/")
+                    try:
+                        firmware_id = int(id_text)
+                    except ValueError:
+                        return self._send_json(404, {"detail": "Firmware not found"})
+                    filename = unquote(encoded_name)
+                    data = outer.firmware_contents.get((firmware_id, filename))
+                    if data is None:
+                        return self._send_json(404, {"detail": "Firmware file not found"})
+                    self.send_response(200)
+                    self.send_header("Content-Type", "application/octet-stream")
+                    self.send_header("Content-Length", str(len(data)))
+                    self.end_headers()
+                    self.wfile.write(data)
+                    return
 
                 if path == "/api/roms":
                     if not self._require_bearer():
@@ -266,6 +325,132 @@ class FakeRommServer:
                         },
                     )
 
+                if path == "/api/saves":
+                    info = self._require_bearer()
+                    if not info:
+                        return
+                    query = parse_qs(parsed.query)
+                    try:
+                        rom_id = int(query.get("rom_id", [""])[0])
+                    except (TypeError, ValueError):
+                        return self._send_json(422, {"detail": "rom_id is required"})
+                    rom = next((r for r in outer.roms if int(r.get("id") or 0) == rom_id), None)
+                    if rom is None:
+                        return self._send_json(404, {"detail": "Rom not found"})
+                    content_type = self.headers.get("Content-Type", "")
+                    match = re.search(r"boundary=([^;]+)", content_type)
+                    if not match:
+                        return self._send_json(400, {"detail": "Expected multipart upload"})
+                    boundary = match.group(1).strip('"').encode("utf-8")
+                    filename = ""
+                    content = b""
+                    for part in body.split(b"--" + boundary):
+                        if not part or part.startswith(b"--"):
+                            continue
+                        part = part.lstrip(b"\r\n")
+                        head, sep, payload = part.partition(b"\r\n\r\n")
+                        if not sep:
+                            continue
+                        if b'name="saveFile"' in head:
+                            fn_match = re.search(br'filename="([^"]*)"', head)
+                            if fn_match:
+                                filename = fn_match.group(1).decode("utf-8", "replace")
+                            if payload.endswith(b"\r\n"):
+                                payload = payload[:-2]
+                            content = payload
+                            break
+                    if not filename:
+                        return self._send_json(400, {"detail": "Save file has no filename"})
+                    emulator = (query.get("emulator") or [None])[0]
+                    slot = (query.get("slot") or [None])[0]
+                    digest = hashlib.md5(content).hexdigest()
+                    outer.save_uploads.append(
+                        {
+                            "rom_id": rom_id,
+                            "file_name": filename,
+                            "emulator": emulator,
+                            "slot": slot,
+                            "content_hash": digest,
+                            "query": query,
+                        }
+                    )
+                    existing = next(
+                        (
+                            item
+                            for item in outer.saves
+                            if int(item.get("rom_id") or 0) == rom_id
+                            and item.get("slot") == slot
+                            and item.get("content_hash") == digest
+                        ),
+                        None,
+                    )
+                    if existing is not None:
+                        return self._send_json(200, dict(existing))
+                    outer._save_counter += 1
+                    save_id = outer._save_counter
+                    version_count = len(
+                        [
+                            item
+                            for item in outer.saves
+                            if int(item.get("rom_id") or 0) == rom_id
+                            and item.get("slot") == slot
+                        ]
+                    )
+                    stored_name = filename
+                    if slot:
+                        stem, dot, ext = filename.rpartition(".")
+                        if not dot:
+                            stem, ext = filename, ""
+                        stored_name = f"{stem} (v{version_count + 1}){'.' + ext if ext else ''}"
+                    created = datetime.now(timezone.utc).isoformat()
+                    save = {
+                        "id": save_id,
+                        "rom_id": rom_id,
+                        "user_id": 1,
+                        "file_name": stored_name,
+                        "file_name_no_tags": filename.rsplit(".", 1)[0],
+                        "file_name_no_ext": filename.rsplit(".", 1)[0],
+                        "file_extension": ("." + filename.rsplit(".", 1)[1]) if "." in filename else "",
+                        "file_path": "saves",
+                        "file_size_bytes": len(content),
+                        "full_path": stored_name,
+                        "download_path": stored_name,
+                        "missing_from_fs": False,
+                        "created_at": created,
+                        "updated_at": created,
+                        "content_hash": digest,
+                        "channel_id": None,
+                        "emulator": emulator,
+                        "slot": slot,
+                        "appdata_hash": None,
+                        "is_public": False,
+                        "screenshot": None,
+                        "origin_device_id": None,
+                        "device_syncs": [],
+                        "is_favorite": False,
+                        "labels": [],
+                    }
+                    outer.saves.append(save)
+                    outer.save_contents[save_id] = content
+                    limit_value = (query.get("autocleanup_limit") or [None])[0]
+                    if slot and (query.get("autocleanup") or ["false"])[0] == "true" and limit_value:
+                        try:
+                            keep = max(1, int(limit_value))
+                        except ValueError:
+                            keep = 10
+                        same_slot = [
+                            item
+                            for item in outer.saves
+                            if int(item.get("rom_id") or 0) == rom_id
+                            and item.get("slot") == slot
+                        ]
+                        if len(same_slot) > keep:
+                            for old in same_slot[: len(same_slot) - keep]:
+                                if old is not save:
+                                    outer.saves.remove(old)
+                                    outer.save_contents.pop(int(old["id"]), None)
+                    return self._send_json(201, dict(save))
+
                 if path == "/api/client-tokens/exchange":
                     try:
                         payload = json.loads(body.decode("utf-8")) if body else {}
@@ -344,6 +529,89 @@ class FakeRommServer:
         rom.update(extra)
         self.roms.append(rom)
         return rom
+
+    def add_firmware(
+        self,
+        firmware_id: int,
+        *,
+        platform_id: int,
+        file_name: str,
+        data: bytes | None = None,
+        missing_from_fs: bool = False,
+        **extra,
+    ) -> dict:
+        platform = next((p for p in self.platforms if int(p.get("id") or 0) == platform_id), None)
+        if platform is None:
+            raise ValueError("platform not found")
+        firmware_list = platform.setdefault("firmware", [])
+        row = {
+            "id": firmware_id,
+            "file_name": file_name,
+            "file_size_bytes": len(data) if data is not None else 0,
+            "platform_id": platform_id,
+            "missing_from_fs": missing_from_fs or data is None,
+            "created_at": "2026-01-01T00:00:00+00:00",
+            "updated_at": "2026-01-01T00:00:00+00:00",
+        }
+        if data is not None:
+            hashes = rom_hashes(data)
+            row.update(
+                {
+                    "md5_hash": hashes["md5_hash"],
+                    "sha1_hash": hashes["sha1_hash"],
+                    "crc_hash": hashes["crc_hash"],
+                }
+            )
+            self.firmware_contents[(firmware_id, file_name)] = data
+        row.update(extra)
+        firmware_list.append(row)
+        return row
+
+    def add_save(
+        self,
+        save_id: int,
+        *,
+        rom_id: int,
+        file_name: str,
+        data: bytes,
+        emulator: str = "retrodeck",
+        slot: str | None = None,
+        updated_at: str = "2026-01-02T00:00:00+00:00",
+        **extra,
+    ) -> dict:
+        digest = hashlib.md5(data).hexdigest()
+        save = {
+            "id": save_id,
+            "rom_id": rom_id,
+            "user_id": 1,
+            "file_name": file_name,
+            "file_name_no_tags": file_name.rsplit(".", 1)[0],
+            "file_name_no_ext": file_name.rsplit(".", 1)[0],
+            "file_extension": ("." + file_name.rsplit(".", 1)[1]) if "." in file_name else "",
+            "file_path": "saves",
+            "file_size_bytes": len(data),
+            "full_path": file_name,
+            "download_path": file_name,
+            "missing_from_fs": False,
+            "created_at": updated_at,
+            "updated_at": updated_at,
+            "content_hash": digest,
+            "channel_id": None,
+            "emulator": emulator,
+            "slot": slot,
+            "appdata_hash": None,
+            "is_public": False,
+            "screenshot": None,
+            "origin_device_id": None,
+            "device_syncs": [],
+            "is_favorite": False,
+            "labels": [],
+        }
+        save.update(extra)
+        self.saves.append(save)
+        self.save_contents[save_id] = data
+        self._save_counter = max(self._save_counter, save_id)
+        return save
 
     def public_detail(self, rom_id: int) -> dict:
         rom = next(r for r in self.roms if int(r["id"]) == rom_id)

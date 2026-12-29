@@ -6,9 +6,10 @@
   "publish": {
     "tags": [
       "emulation",
+      "romm",
       "utility"
     ],
-    "description": "Install and update RecompLauncher recomps with Easy Setup, Steam shortcuts and controller-friendly Decky QAM navigation.",
+    "description": "Install and update RecompLauncher recomps, use RomM ROMs and saves, and add safe RetroDECK emulation shortcuts with controller-friendly Decky QAM navigation.",
     "image": ""
   }
 }

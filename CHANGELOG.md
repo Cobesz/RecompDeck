@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased — RomM library and download support
+## v0.3.0 — RomM, RetroDECK emulation, saves and firmware
 
 - Add optional RomM connection in Settings: server URL, optional insecure SSL for
   trusted self-signed servers, API-token/password/pairing sign-in and sign-out.
@@ -22,6 +22,16 @@
   RecompLauncher is not onboarded. Add or remove RecompDeck-owned RetroDECK
   Steam shortcuts through safe launcher wrappers, download RomM ROMs into ES-DE
   system folders, and skip games already covered by a Tender shortcut.
+- Add manual, backup-first RomM saves for RetroDECK games: upload a local save as
+  a new RomM backup version, or download a server save with size/MD5 checks,
+  backup of a different local file, and atomic replacement. Add an opt-in
+  automatic download of the newest RomM save when adding a RetroDECK shortcut
+  only if no local save exists.
+- Add RomM firmware/BIOS listing and checksum-verified downloads into RetroDECK's
+  BIOS folder with backups of replaced files. Discover key files in RetroDECK's
+  BIOS folder for recomp profiles, and support RomM DLC, update and single-file
+  multi-disc matches. Native recomp saves stay managed by RecompLauncher and are
+  not synced.
 
 ## v0.2.0 — Easy Setup, Steam tracking and RecompLauncher onboarding
 

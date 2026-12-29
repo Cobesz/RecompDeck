@@ -195,3 +195,41 @@ class Plugin:
     async def remove_emulation(self, shortcut_id: str) -> dict:
         service = await self._call(self._ensure_service)
         return await self._call(service.remove_emulation, shortcut_id)
+
+    async def get_emulation_saves(
+        self, game_id: str, input_path: str = "", romm_id: Optional[int] = None
+    ) -> dict:
+        service = await self._call(self._ensure_service)
+        return await self._call(service.get_emulation_saves, game_id, input_path, romm_id)
+
+    async def start_save_upload(
+        self,
+        game_id: str,
+        input_path: str = "",
+        local_name: str = "",
+        romm_id: Optional[int] = None,
+    ) -> dict:
+        service = await self._call(self._ensure_service)
+        return await self._call(
+            service.start_save_upload, game_id, input_path, local_name, romm_id
+        )
+
+    async def start_save_download(
+        self,
+        game_id: str,
+        input_path: str = "",
+        save_id: Optional[int] = None,
+        romm_id: Optional[int] = None,
+    ) -> dict:
+        service = await self._call(self._ensure_service)
+        return await self._call(
+            service.start_save_download, game_id, input_path, save_id, romm_id
+        )
+
+    async def list_firmware(self, query: str = "", limit: int = 100) -> dict:
+        service = await self._call(self._ensure_service)
+        return await self._call(service.list_firmware, query, int(limit))
+
+    async def start_firmware_download(self, firmware_id: int) -> dict:
+        service = await self._call(self._ensure_service)
+        return await self._call(service.start_firmware_download, int(firmware_id))

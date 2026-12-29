@@ -77,6 +77,62 @@ type RomMatch = {
   downloadable?: boolean;
 };
 
+type LocalSave = {
+  name: string;
+  size: number;
+  modified_at: number;
+  content_hash: string;
+};
+
+type RemoteSave = {
+  id: number;
+  file_name: string;
+  file_extension: string;
+  file_size_bytes: number;
+  emulator: string;
+  slot: string;
+  content_hash: string;
+  created_at: string;
+  updated_at: string;
+  is_favorite: boolean;
+  labels: string[];
+  local_name?: string;
+};
+
+type SavesInfo = {
+  game_id: string;
+  romm_id: number;
+  system: string;
+  retrodeck_system: string;
+  rom_filename: string;
+  local: LocalSave[];
+  remote: RemoteSave[];
+  error: string | null;
+  saves_dir: string | null;
+  target_dir: string | null;
+  auto_download: boolean;
+};
+
+type FirmwareItem = {
+  id: number;
+  file_name: string;
+  file_size_bytes: number;
+  md5_hash: string;
+  sha1_hash: string;
+  crc_hash: string;
+  platform_id: number | null;
+  platform_slug: string;
+  platform_fs_slug: string;
+  platform_name: string;
+};
+
+type FirmwareList = {
+  items: FirmwareItem[];
+  total: number;
+  limit: number;
+  bios_dir: string | null;
+};
+
 type CandidateInput = {
   id: string;
   label: string;
@@ -196,6 +252,8 @@ type EmulationGame = {
   has_recomp: boolean;
   recomp_candidates: { id: string; name: string; supported?: boolean }[];
   installed_recomps: { id: string; name: string; installed?: boolean }[];
+  romm_id?: number | null;
+  romm_ids?: number[];
   in_steam: boolean;
   in_steam_via: "recompdeck" | "tender" | null;
 };
@@ -231,6 +289,7 @@ type Snapshot = {
     romm_url?: string;
     romm_allow_insecure_ssl?: boolean;
     romm_download_dir?: string;
+    romm_saves_auto_download?: boolean;
   };
   romm?: RommInfo;
   retrodeck?: RetroDeckInfo;
@@ -276,6 +335,7 @@ const saveSettings = callable<
       romm_url?: string;
       romm_allow_insecure_ssl?: boolean;
       romm_download_dir?: string;
+      romm_saves_auto_download?: boolean;
     },
   ],
   Snapshot
@@ -290,6 +350,20 @@ const rommSignOut = callable<[], Snapshot>("romm_sign_out");
 const listEmulation = callable<[string, number, number], EmulationList>("list_emulation");
 const startEmulation = callable<[string, string, string], Job>("start_emulation");
 const removeEmulation = callable<[string], Job>("remove_emulation");
+const getEmulationSaves = callable<
+  [string, string, number | null],
+  SavesInfo
+>("get_emulation_saves");
+const startSaveUpload = callable<
+  [string, string, string, number | null],
+  Job
+>("start_save_upload");
+const startSaveDownload = callable<
+  [string, string, number | null, number | null],
+  Job
+>("start_save_download");
+const listFirmware = callable<[string, number], FirmwareList>("list_firmware");
+const startFirmwareDownload = callable<[number], Job>("start_firmware_download");
 
 type Tab = "updates" | "install" | "emulation" | "settings";
 const TAB_ORDER: Tab[] = ["updates", "install", "emulation", "settings"];
@@ -611,6 +685,46 @@ function confirmRemoveEmulation(name: string): Promise<boolean> {
           </div>
         }
         strOKButtonText="Remove shortcut"
+        strCancelButtonText="Cancel"
+        onOK={() => finish(true)}
+        onCancel={() => finish(false)}
+        onEscKeypress={() => finish(false)}
+      />,
+      undefined,
+      { bNeverPopOut: true },
+    );
+    modal.ClosedPromise.then(() => finish(false));
+  });
+}
+
+function confirmDownloadSave(
+  serverName: string,
+  localName: string,
+): Promise<boolean> {
+  return new Promise((resolve) => {
+    let settled = false;
+    const finish = (value: boolean) => {
+      if (!settled) {
+        settled = true;
+        resolve(value);
+      }
+    };
+    const modal = showModal(
+      <ConfirmModal
+        strTitle={`Download ${serverName}?`}
+        strDescription={
+          <div style={{ textAlign: "left" }}>
+            <p style={{ marginTop: 0 }}>
+              RecompDeck will download this RomM save into RetroDECK&apos;s save folder as{" "}
+              <b>{localName || serverName}</b>.
+            </p>
+            <p style={{ marginBottom: 0 }}>
+              If a different local save with that name exists, it is backed up first. A local
+              save that matches the download is left unchanged.
+            </p>
+          </div>
+        }
+        strOKButtonText="Download save"
         strCancelButtonText="Cancel"
         onOK={() => finish(true)}
         onCancel={() => finish(false)}
@@ -1145,6 +1259,18 @@ function Content() {
   const [rommPassword, setRommPassword] = useState("");
   const [rommToken, setRommToken] = useState("");
   const [rommPairing, setRommPairing] = useState("");
+  const [rommAutoSaves, setRommAutoSaves] = useState(false);
+  const [savesFor, setSavesFor] = useState<string | null>(null);
+  const [savesInfo, setSavesInfo] = useState<SavesInfo | null>(null);
+  const [savesLoading, setSavesLoading] = useState(false);
+  const [savesError, setSavesError] = useState<string | null>(null);
+  const [firmwareQuery, setFirmwareQuery] = useState("");
+  const [firmwareItems, setFirmwareItems] = useState<FirmwareItem[]>([]);
+  const [firmwareTotal, setFirmwareTotal] = useState(0);
+  const [firmwareBiosDir, setFirmwareBiosDir] = useState<string | null>(null);
+  const [firmwareLoading, setFirmwareLoading] = useState(false);
+  const [firmwareError, setFirmwareError] = useState<string | null>(null);
+  const [firmwareLoaded, setFirmwareLoaded] = useState(false);
   const [emulationQuery, setEmulationQuery] = useState("");
   const [emulationLimit, setEmulationLimit] = useState(INSTALL_PAGE_SIZE);
   const [emulationGames, setEmulationGames] = useState<EmulationGame[]>([]);
@@ -1186,6 +1312,7 @@ function Content() {
       setRommUrlText(next.settings.romm_url ?? "");
       setRommDownloadText(next.settings.romm_download_dir ?? "");
       setRommSsl(Boolean(next.settings.romm_allow_insecure_ssl));
+      setRommAutoSaves(Boolean(next.settings.romm_saves_auto_download));
     }
     const active = next.jobs.filter((j) => j.state === "queued" || j.state === "running").length;
     if (activeRef.current > 0 && active === 0) {
@@ -1231,6 +1358,41 @@ function Content() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
+  const loadEmulationSaves = async (
+    gameId: string,
+    path: string,
+    rommId: number | null,
+  ) => {
+    setSavesLoading(true);
+    setSavesError(null);
+    try {
+      const info = await getEmulationSaves(gameId, path, rommId);
+      setSavesInfo(info);
+    } catch (err) {
+      setSavesError(errorText(err));
+      setSavesInfo(null);
+    } finally {
+      setSavesLoading(false);
+    }
+  };
+
+  const loadFirmwareList = async () => {
+    setFirmwareLoading(true);
+    setFirmwareError(null);
+    try {
+      const result = await listFirmware(firmwareQuery.trim(), 100);
+      setFirmwareItems(result.items);
+      setFirmwareTotal(result.total);
+      setFirmwareBiosDir(result.bios_dir);
+      setFirmwareLoaded(true);
+    } catch (err) {
+      setFirmwareError(errorText(err));
+      setFirmwareLoaded(true);
+    } finally {
+      setFirmwareLoading(false);
+    }
+  };
+
   useEffect(() => {
     if (!snapshot || initialTabChosen.current) return;
     if (launcherReady) {
@@ -1273,6 +1435,27 @@ function Content() {
     snapshot?.romm?.last_refresh,
     emulationJobsKey,
   ]);
+
+  useEffect(() => {
+    if (!savesFor) return;
+    const active = (snapshot?.jobs ?? []).some(
+      (job) =>
+        job.target_id === savesFor &&
+        (job.kind === "save-upload" || job.kind === "save-download") &&
+        (job.state === "queued" || job.state === "running"),
+    );
+    if (active) return;
+    const game = emulationGames.find((item) => item.id === savesFor);
+    if (!game) return;
+    const chosenPath = emulationSelected[game.id] ?? game.selected_path;
+    const match = game.matches.find((item) => item.path === chosenPath) ?? game.matches[0];
+    const rommId = match?.romm_id ?? game.romm_id ?? null;
+    if (!rommId) return;
+    void loadEmulationSaves(savesFor, chosenPath, rommId);
+    // Intentionally tied to save job state changes; the button handlers also
+    // reload when the selected ROM changes.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [emulationJobsKey]);
 
   useEffect(() => {
     const button = pendingTabFocus.current;
@@ -2100,10 +2283,59 @@ function Content() {
               const blockedByDownload = needsDownload && chosenMatch?.downloadable === false;
               const rowDisabled =
                 busy || activeJobs.length > 0 || !retrodeckReady || blockedByDownload;
+              const rommId = chosenMatch?.romm_id ?? game.romm_id ?? null;
+              const savingUpload = activeJobs.some(
+                (j) =>
+                  j.target_id === game.id &&
+                  j.kind === "save-upload" &&
+                  (j.state === "queued" || j.state === "running"),
+              );
+              const savingDownload = activeJobs.some(
+                (j) =>
+                  j.target_id === game.id &&
+                  j.kind === "save-download" &&
+                  (j.state === "queued" || j.state === "running"),
+              );
+              const saveDisabled = busy || activeJobs.length > 0;
               const switchMatch = () => {
                 if (game.matches.length < 2) return;
                 const next = game.matches[(idx + 1) % game.matches.length];
                 setEmulationSelected((prev) => ({ ...prev, [game.id]: next.path }));
+                if (savesFor === game.id) {
+                  setSavesInfo(null);
+                  void loadEmulationSaves(
+                    game.id,
+                    next.path,
+                    next.romm_id ?? game.romm_id ?? null,
+                  );
+                }
+              };
+              const toggleSaves = () => {
+                if (savesFor === game.id) {
+                  setSavesFor(null);
+                  return;
+                }
+                setSavesFor(game.id);
+                setSavesInfo(null);
+                setSavesError(null);
+                void loadEmulationSaves(game.id, chosenPath, rommId);
+              };
+              const uploadSave = (name: string) => {
+                if (saveDisabled || !rommId) return;
+                void withAction(() =>
+                  startSaveUpload(game.id, chosenPath, name, rommId),
+                );
+              };
+              const downloadSave = async (save: RemoteSave) => {
+                if (saveDisabled || !rommId) return;
+                const ok = await confirmDownloadSave(
+                  save.file_name,
+                  save.local_name || save.file_name,
+                );
+                if (!ok) return;
+                void withAction(() =>
+                  startSaveDownload(game.id, chosenPath, save.id, rommId),
+                );
               };
               const addShortcut = async () => {
                 if (rowDisabled) return;
@@ -2246,6 +2478,150 @@ function Content() {
                         >
                           {running ? "Adding..." : "Add to Steam with RetroDECK"}
                         </ButtonItem>
+                      )}
+                      {rommId ? (
+                        <div style={{ marginTop: 8 }}>
+                          <ButtonItem layout="below" onClick={toggleSaves}>
+                            {savesFor === game.id ? "Hide RomM saves" : "RomM saves"}
+                          </ButtonItem>
+                          {savesFor === game.id && (
+                            <div style={{ marginTop: 6 }}>
+                              {savesLoading ? (
+                                <div style={muted}>Loading saves...</div>
+                              ) : savesError ? (
+                                <div style={errorStyle}>{savesError}</div>
+                              ) : savesInfo ? (
+                                <>
+                                  {savesInfo.error && (
+                                    <div style={warningStyle}>{savesInfo.error}</div>
+                                  )}
+                                  <div
+                                    style={{
+                                      fontSize: 11,
+                                      fontWeight: 600,
+                                      color: "#dce6ef",
+                                    }}
+                                  >
+                                    Local saves
+                                    {savesInfo.target_dir ? ` · ${savesInfo.target_dir}` : ""}
+                                  </div>
+                                  {savesInfo.local.length === 0 ? (
+                                    <div style={muted}>No local saves found for this ROM.</div>
+                                  ) : (
+                                    savesInfo.local.map((localSave) => (
+                                      <div
+                                        key={localSave.name}
+                                        style={{
+                                          display: "flex",
+                                          alignItems: "center",
+                                          gap: 6,
+                                          flexWrap: "wrap",
+                                          marginTop: 4,
+                                        }}
+                                      >
+                                        <div style={{ flex: 1, minWidth: 120 }}>
+                                          <div style={{ fontSize: 11, color: "#dce6ef", overflowWrap: "anywhere" }}>
+                                            {localSave.name}
+                                          </div>
+                                          <div style={muted}>
+                                            {humanSize(localSave.size)}
+                                            {localSave.content_hash
+                                              ? ` · ${localSave.content_hash.slice(0, 8)}`
+                                              : ""}
+                                          </div>
+                                        </div>
+                                        <Focusable
+                                          role="button"
+                                          aria-label={`Upload ${localSave.name} to RomM`}
+                                          className="recompdeck-focus-ring"
+                                          onClick={() => uploadSave(localSave.name)}
+                                          onActivate={() => uploadSave(localSave.name)}
+                                          style={{
+                                            ...smallButtonStyle,
+                                            opacity: saveDisabled ? 0.45 : 1,
+                                          }}
+                                        >
+                                          {savingUpload ? "Uploading..." : "Upload to RomM"}
+                                        </Focusable>
+                                      </div>
+                                    ))
+                                  )}
+                                  <div
+                                    style={{
+                                      fontSize: 11,
+                                      fontWeight: 600,
+                                      color: "#dce6ef",
+                                      marginTop: 8,
+                                    }}
+                                  >
+                                    RomM saves
+                                  </div>
+                                  {savesInfo.remote.length === 0 ? (
+                                    <div style={muted}>
+                                      No RomM saves for this ROM yet. Upload a local save to
+                                      create a backup on RomM.
+                                    </div>
+                                  ) : (
+                                    savesInfo.remote.map((remoteSave) => (
+                                      <div
+                                        key={remoteSave.id}
+                                        style={{
+                                          display: "flex",
+                                          alignItems: "center",
+                                          gap: 6,
+                                          flexWrap: "wrap",
+                                          marginTop: 4,
+                                        }}
+                                      >
+                                        <div style={{ flex: 1, minWidth: 120 }}>
+                                          <div style={{ fontSize: 11, color: "#dce6ef", overflowWrap: "anywhere" }}>
+                                            {remoteSave.file_name}
+                                          </div>
+                                          <div style={muted}>
+                                            {remoteSave.emulator || "save"}
+                                            {remoteSave.slot ? ` · ${remoteSave.slot}` : ""}
+                                            {remoteSave.file_size_bytes
+                                              ? ` · ${humanSize(remoteSave.file_size_bytes)}`
+                                              : ""}
+                                            {remoteSave.updated_at
+                                              ? ` · ${remoteSave.updated_at.slice(0, 10)}`
+                                              : ""}
+                                          </div>
+                                          {remoteSave.local_name && (
+                                            <div style={muted}>
+                                              Restores as {remoteSave.local_name}
+                                            </div>
+                                          )}
+                                        </div>
+                                        <Focusable
+                                          role="button"
+                                          aria-label={`Download ${remoteSave.file_name} from RomM`}
+                                          className="recompdeck-focus-ring"
+                                          onClick={() => void downloadSave(remoteSave)}
+                                          onActivate={() => void downloadSave(remoteSave)}
+                                          style={{
+                                            ...smallButtonStyle,
+                                            opacity: saveDisabled ? 0.45 : 1,
+                                          }}
+                                        >
+                                          {savingDownload ? "Downloading..." : "Download save"}
+                                        </Focusable>
+                                      </div>
+                                    ))
+                                  )}
+                                  <div style={{ ...muted, marginTop: 6 }}>
+                                    Uploading creates a new backup version on RomM. Downloading
+                                    backs up a different local save before replacing it.
+                                  </div>
+                                </>
+                              ) : null}
+                            </div>
+                          )}
+                        </div>
+                      ) : (
+                        <div style={{ ...muted, marginTop: 6 }}>
+                          RomM saves unavailable: this game is not matched to a RomM ROM.
+                        </div>
                       )}
                     </div>
                   )}
@@ -2462,6 +2838,17 @@ function Content() {
           />
         </PanelSectionRow>
         <PanelSectionRow>
+          <ToggleField
+            label="Download a RomM save when adding a RetroDECK shortcut"
+            description="Only when no local save exists for that game. Local saves are never overwritten automatically."
+            checked={rommAutoSaves}
+            onChange={(value) => {
+              setRommAutoSaves(value);
+              setRommTouched(true);
+            }}
+          />
+        </PanelSectionRow>
+        <PanelSectionRow>
           <ButtonItem
             layout="below"
             disabled={busy}
@@ -2472,6 +2859,7 @@ function Content() {
                   romm_url: rommUrlText,
                   romm_download_dir: rommDownloadText,
                   romm_allow_insecure_ssl: rommSsl,
+                  romm_saves_auto_download: rommAutoSaves,
                 });
                 setSettingsTouched(false);
                 setRommTouched(false);
@@ -2584,6 +2972,103 @@ function Content() {
               </ButtonItem>
             </PanelSectionRow>
           </>
+        )}
+      </PanelSection>
+      <PanelSection title="RomM firmware">
+        <PanelSectionRow>
+          <div style={muted}>
+            {snapshot?.romm?.signed_in
+              ? `Firmware/BIOS files are downloaded to RetroDECK's BIOS folder${
+                  firmwareBiosDir ?? snapshot?.retrodeck?.bios_dir
+                    ? `: ${firmwareBiosDir ?? snapshot?.retrodeck?.bios_dir}`
+                    : " (not configured)"
+                }. Existing different files are backed up first.`
+              : "Sign in to RomM to list and download firmware or BIOS files."}
+          </div>
+        </PanelSectionRow>
+        <PanelSectionRow>
+          <TextField
+            label="Search firmware"
+            placeholder="File name or platform"
+            value={firmwareQuery}
+            onChange={(e) => setFirmwareQuery(e.currentTarget.value)}
+          />
+        </PanelSectionRow>
+        <PanelSectionRow>
+          <ButtonItem
+            layout="below"
+            disabled={busy || firmwareLoading || !snapshot?.romm?.signed_in}
+            onClick={() => void loadFirmwareList()}
+          >
+            {firmwareLoading ? "Checking..." : "Check RomM firmware"}
+          </ButtonItem>
+        </PanelSectionRow>
+        {firmwareError && (
+          <PanelSectionRow>
+            <div style={errorStyle}>{firmwareError}</div>
+          </PanelSectionRow>
+        )}
+        {firmwareLoaded &&
+          !firmwareError &&
+          (firmwareItems.length === 0 ? (
+            <PanelSectionRow>
+              <div style={muted}>No firmware files found in RomM.</div>
+            </PanelSectionRow>
+          ) : (
+            firmwareItems.map((item) => {
+              const downloading = activeJobs.some(
+                (j) =>
+                  j.target_id === `firmware:${item.id}` &&
+                  (j.state === "queued" || j.state === "running"),
+              );
+              const disabled =
+                busy ||
+                activeJobs.length > 0 ||
+                !(firmwareBiosDir ?? snapshot?.retrodeck?.bios_dir);
+              return (
+                <div key={item.id} style={cardStyle}>
+                  <div>
+                    <b>{item.file_name}</b>{" "}
+                    <span style={pillStyle}>{item.platform_name || item.platform_slug || "firmware"}</span>
+                  </div>
+                  <div style={muted}>
+                    {humanSize(item.file_size_bytes)}
+                    {item.md5_hash ? ` · MD5 ${item.md5_hash.slice(0, 8)}` : ""}
+                    {item.sha1_hash ? ` · SHA1 ${item.sha1_hash.slice(0, 8)}` : ""}
+                  </div>
+                  {downloading ? (
+                    <span style={inSteamStyle}>Downloading...</span>
+                  ) : (
+                    <Focusable
+                      role="button"
+                      aria-label={`Download ${item.file_name} to RetroDECK BIOS`}
+                      className="recompdeck-focus-ring"
+                      onClick={() => {
+                        if (!disabled) {
+                          void withAction(() => startFirmwareDownload(item.id));
+                        }
+                      }}
+                      onActivate={() => {
+                        if (!disabled) {
+                          void withAction(() => startFirmwareDownload(item.id));
+                        }
+                      }}
+                      style={{ ...smallButtonStyle, opacity: disabled ? 0.45 : 1 }}
+                    >
+                      Download to BIOS
+                    </Focusable>
+                  )}
+                </div>
+              );
+            })
+          ))}
+        {firmwareLoaded && firmwareTotal > firmwareItems.length && (
+          <PanelSectionRow>
+            <div style={muted}>
+              Showing {firmwareItems.length} of {firmwareTotal} files; search to narrow the
+              list.
+            </div>
+          </PanelSectionRow>
         )}
       </PanelSection>
     </Focusable>

@@ -11,6 +11,7 @@ from __future__ import annotations
 import base64
 import json
 import re
+import secrets
 import ssl
 import urllib.error
 import urllib.parse
@@ -54,6 +55,7 @@ ROMM_TOKEN_SCOPES = [
 ]
 
 MAX_DOWNLOAD_BYTES = 64 * 1024 * 1024 * 1024
+MAX_SAVE_UPLOAD_BYTES = 256 * 1024 * 1024
 
 
 def _host_netloc(parsed: urllib.parse.SplitResult) -> str:
@@ -234,18 +236,26 @@ class RommClient:
             headers.update(extra)
         return headers
 
-    def _request_json(
+    def _request_raw(
         self,
         method: str,
         path: str,
         *,
-        body: Any = None,
+        data: Optional[bytes] = None,
+        content_type: Optional[str] = None,
         auth: bool = True,
+        accept: str = "application/json",
         extra_headers: Optional[dict[str, str]] = None,
         timeout: Optional[float] = None,
     ) -> Any:
-        data = json.dumps(body).encode("utf-8") if body is not None else None
-        headers = self._headers(auth=auth, json_body=body is not None, extra=extra_headers)
+        headers = self._headers(
+            auth=auth,
+            json_body=False,
+            accept=accept,
+            extra=extra_headers,
+        )
+        if content_type:
+            headers["Content-Type"] = content_type
         req = urllib.request.Request(self.base_url + path, data=data, headers=headers, method=method)
         try:
             with self._opener_instance.open(req, timeout=timeout or self.timeout) as resp:
@@ -278,12 +288,41 @@ class RommClient:
                 ) from exc
             if exc.code == 404:
                 raise RommNotFoundError(f"RomM could not find the requested item (404).{suffix}".strip()) from exc
+            if exc.code == 409:
+                raise RommError(
+                    f"RomM reported a conflict (409).{suffix}".strip()
+                ) from exc
+            if exc.code == 413:
+                raise RommError(f"RomM rejected the file because it is too large (413).{suffix}".strip()) from exc
+            if exc.code == 422:
+                raise RommError(f"RomM rejected the request (422).{suffix}".strip()) from exc
             if exc.code == 429:
                 raise RommError("RomM is rate-limiting requests. Wait a moment and try again.") from exc
             raise RommError(f"RomM returned an error ({exc.code}).{suffix}".strip()) from exc
         except (urllib.error.URLError, TimeoutError, OSError) as exc:
             reason = getattr(exc, "reason", exc)
             raise RommError(f"Cannot reach RomM at {self.base_url}: {reason}") from exc
+
+    def _request_json(
+        self,
+        method: str,
+        path: str,
+        *,
+        body: Any = None,
+        auth: bool = True,
+        extra_headers: Optional[dict[str, str]] = None,
+        timeout: Optional[float] = None,
+    ) -> Any:
+        data = json.dumps(body).encode("utf-8") if body is not None else None
+        return self._request_raw(
+            method,
+            path,
+            data=data,
+            content_type="application/json" if body is not None else None,
+            auth=auth,
+            extra_headers=extra_headers,
+            timeout=timeout,
+        )
 
     def _basic_request(
         self,
@@ -454,6 +493,173 @@ class RommClient:
             raise RommError("RomM's ROM details have an unexpected format.")
         return result
 
+    # ---- saves ----
+
+    def list_saves(self, rom_id: int) -> list[dict[str, Any]]:
+        result = self._request_json("GET", f"/api/saves?rom_id={int(rom_id)}")
+        if isinstance(result, dict):
+            items = result.get("items")
+            if isinstance(items, list):
+                result = items
+        if not isinstance(result, list):
+            raise RommError("RomM's save list has an unexpected format.")
+        return [item for item in result if isinstance(item, dict)]
+
+    def download_save_content(
+        self,
+        save_id: int,
+        dest: Path,
+        *,
+        progress: Optional[Callable[[int, int], None]] = None,
+        cancel=None,
+    ) -> int:
+        return self.download_to(
+            f"/api/saves/{int(save_id)}/content",
+            dest,
+            progress=progress,
+            cancel=cancel,
+        )
+
+    def upload_save(
+        self,
+        rom_id: int,
+        file_path: Path,
+        *,
+        emulator: str = "recompdeck",
+        slot: Optional[str] = "recompdeck",
+        overwrite: bool = False,
+        autocleanup: bool = True,
+        autocleanup_limit: int = 10,
+        content_hash: Optional[str] = None,
+        cancel=None,
+    ) -> dict[str, Any]:
+        file_path = Path(file_path)
+        if not file_path.is_file():
+            raise RommError("The save file to upload no longer exists.")
+        try:
+            size = file_path.stat().st_size
+        except OSError as exc:
+            raise RommError(f"The save file could not be read: {exc}") from exc
+        if size > MAX_SAVE_UPLOAD_BYTES:
+            raise RommError("The save file is larger than RecompDeck allows to upload.")
+        if cancel is not None and cancel.is_set():
+            raise Cancelled("Upload cancelled.")
+        try:
+            data = file_path.read_bytes()
+        except OSError as exc:
+            raise RommError(f"The save file could not be read: {exc}") from exc
+        if cancel is not None and cancel.is_set():
+            raise Cancelled("Upload cancelled.")
+        filename = file_path.name.replace("\r", "").replace("\n", "").replace('"', "_").replace("\\", "_")
+        filename = filename.strip() or "save.bin"
+        boundary = "----RecompDeck" + secrets.token_hex(16)
+        head = (
+            f"--{boundary}\r\n"
+            f'Content-Disposition: form-data; name="saveFile"; filename="{filename}"\r\n'
+            "Content-Type: application/octet-stream\r\n\r\n"
+        ).encode("utf-8")
+        tail = f"\r\n--{boundary}--\r\n".encode("utf-8")
+        body = head + data + tail
+        params: list[tuple[str, str]] = [
+            ("rom_id", str(int(rom_id))),
+            ("emulator", str(emulator or "recompdeck")),
+        ]
+        if slot:
+            params.append(("slot", str(slot)))
+        if overwrite:
+            params.append(("overwrite", "true"))
+        if content_hash:
+            params.append(("content_hash", str(content_hash)))
+        if autocleanup and slot:
+            params.append(("autocleanup", "true"))
+            params.append(("autocleanup_limit", str(max(1, int(autocleanup_limit)))))
+        query = urllib.parse.urlencode(params)
+        result = self._request_raw(
+            "POST",
+            f"/api/saves?{query}",
+            data=body,
+            content_type=f"multipart/form-data; boundary={boundary}",
+            auth=True,
+            accept="application/json",
+        )
+        if not isinstance(result, dict):
+            raise RommError("RomM's save upload response has an unexpected format.")
+        return result
+
+    # ---- firmware ----
+
+    def list_firmware(self) -> list[dict[str, Any]]:
+        platforms = self.list_platforms()
+        by_id = {
+            int(item["id"]): item
+            for item in platforms
+            if isinstance(item.get("id"), int) or str(item.get("id", "")).isdigit()
+        }
+        out: list[dict[str, Any]] = []
+        seen: set[tuple[int, str, str]] = set()
+        for platform in platforms:
+            firmware_list = platform.get("firmware")
+            if not isinstance(firmware_list, list):
+                continue
+            for raw in firmware_list:
+                if not isinstance(raw, dict) or raw.get("missing_from_fs"):
+                    continue
+                try:
+                    firmware_id = int(raw.get("id"))
+                except (TypeError, ValueError):
+                    continue
+                if firmware_id <= 0:
+                    continue
+                file_name = raw.get("file_name")
+                if not isinstance(file_name, str) or not file_name.strip():
+                    continue
+                owner = platform
+                raw_platform_id = raw.get("platform_id")
+                if raw_platform_id is not None:
+                    try:
+                        owner = by_id.get(int(raw_platform_id), platform)
+                    except (TypeError, ValueError):
+                        owner = platform
+                fs_slug = str(owner.get("fs_slug") or owner.get("slug") or "").strip()
+                slug = str(owner.get("slug") or "").strip()
+                if not fs_slug:
+                    continue
+                key = (firmware_id, file_name.strip(), fs_slug)
+                if key in seen:
+                    continue
+                seen.add(key)
+                row = dict(raw)
+                row.update(
+                    {
+                        "id": firmware_id,
+                        "file_name": file_name.strip(),
+                        "platform_id": owner.get("id"),
+                        "platform_slug": slug,
+                        "platform_fs_slug": fs_slug,
+                        "platform_name": str(owner.get("name") or slug or fs_slug),
+                    }
+                )
+                out.append(row)
+        out.sort(key=lambda item: (str(item.get("platform_name") or "").casefold(), str(item.get("file_name") or "").casefold(), int(item.get("id") or 0)))
+        return out
+
+    def download_firmware(
+        self,
+        firmware_id: int,
+        filename: str,
+        dest: Path,
+        *,
+        progress: Optional[Callable[[int, int], None]] = None,
+        cancel=None,
+    ) -> int:
+        encoded = urllib.parse.quote(filename, safe="")
+        return self.download_to(
+            f"/api/firmware/{int(firmware_id)}/content/{encoded}",
+            dest,
+            progress=progress,
+            cancel=cancel,
+        )
+
     # ---- downloads ----
 
     def download_to(
@@ -474,7 +680,7 @@ class RommClient:
                 length_header = resp.headers.get("Content-Length")
                 total = int(length_header) if length_header and length_header.isdigit() else 0
                 if total > MAX_DOWNLOAD_BYTES:
-                    raise RommDownloadError("The ROM file is larger than RecompDeck allows.")
+                    raise RommDownloadError("The RomM file is larger than RecompDeck allows.")
                 done = 0
                 with open(dest, "wb") as handle:
                     while True:
@@ -486,7 +692,7 @@ class RommClient:
                         handle.write(chunk)
                         done += len(chunk)
                         if done > MAX_DOWNLOAD_BYTES:
-                            raise RommDownloadError("The ROM file is larger than RecompDeck allows.")
+                            raise RommDownloadError("The RomM file is larger than RecompDeck allows.")
                         if progress is not None:
                             progress(done, total or done)
                     handle.flush()

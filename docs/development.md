@@ -40,6 +40,9 @@ with the required top-level `RecompDeck/` folder in `release/`.
 | `recompdeck/romm_downloads.py` | Safe single-file RomM downloads with size/hash verification and conflict protection |
 | `recompdeck/retrodeck.py` | Read-only RetroDECK/ES-DE detection, system parsing, ROM scanning and safe launcher wrappers |
 | `recompdeck/emulation.py` | Emulation game grouping and the owner-only RetroDECK shortcut registry |
+| `recompdeck/saves.py` | Backup-first local/remote save detection, upload and verified download helpers |
+| `recompdeck/firmware.py` | Checksum-verified firmware/BIOS downloads into RetroDECK's BIOS folder |
+| `recompdeck/checksums.py` | Streaming MD5/SHA-1/CRC32 helpers used by save and firmware transfers |
 | `recompdeck/manifest.py` | `recomplauncher.json` parser, validation and placeholder expansion |
 | `recompdeck/setup.py` | `prepare` step execution with progress, logs and cancellation |
 | `recompdeck/archives.py` | Safe ZIP/tar/7z/AppImage extraction (never runs AppImages) |
@@ -172,6 +175,49 @@ duplicate. `refresh()` also has an emulation-only path when no RecompLauncher
 `library.json` exists, so RetroDECK-only use works without onboarding
 RecompLauncher.
 
+### Saves, firmware and native recomp saves
+
+Save handling is intentionally narrow and backup-first:
+
+- `saves.list_local_saves()` finds single-file saves in
+  `<saves_path>/<ES-DE system>/` whose stem matches the ROM and whose extension
+  is a known save sidecar. `saves.download_target_name()` restores a server save
+  as `<ROM stem>.<extension>`, not a version-tagged RomM filename, so emulators
+  find it.
+- Uploads call `RommClient.upload_save()` (multipart `saveFile`) with
+  `slot=recompdeck`, `autocleanup=true` and a 10-version limit, plus the local MD5
+  as `content_hash`. RomM therefore creates a new backup version or returns an
+  existing identical one instead of overwriting a server save.
+- Downloads call `RommClient.download_save_content()` into a hidden `.part` file,
+  check size and MD5, compare an existing target's MD5, copy a different existing
+  target to `<runtime>/file-backups/save-backups/`, and only then atomically
+  replace. Symlink/non-regular targets are refused. `RecompService` exposes
+  `get_emulation_saves`, `start_save_upload` and `start_save_download`; save
+  operations are serial jobs shown in Activity.
+- `SettingsStore` keeps `romm_saves_auto_download` (default off). When enabled,
+  `start_emulation` tries to download the newest RomM save for a RomM-matched
+  game **only when no local save exists for that ROM**. Skips and failures are
+  logged and never block adding the shortcut; a cancel still cancels the job.
+- `RommClient.list_firmware()` flattens the firmware lists carried by RomM's
+  `/api/platforms` response (skipping `missing_from_fs`, resolving each file's
+  owning platform by `platform_id`). `firmware.download_firmware()` requires at
+  least one RomM checksum (MD5/SHA-1/CRC32), downloads to a `.part` file, verifies
+  it, reuses an identical existing file and backs up a different one to
+  `<runtime>/file-backups/firmware-backups/` before replacing it in RetroDECK's
+  `bios_path`. `list_firmware`/`start_firmware_download` expose this in Settings.
+
+**Native recomp saves were researched before writing any sync code.** In
+RecompLauncher, a recomp's saves are declared by its `recomplauncher.json`
+`save`/`saves` entries (often under `{install}/recompdata` or beside the
+executable), can be changed by a player pick or a pinned release profile, and
+are already backed up and optionally cloud-synced by RecompLauncher itself
+(including pre-update backups and conflict handling). RecompDeck only reads the
+subset of `recomplauncher.json` needed for setup and preserves `recompdata/` and
+user files during updates; it has no stable RecompLauncher save-location or
+cloud-save contract to mirror into RomM. Native recomp saves are therefore left
+to RecompLauncher and are never imported into RomM by RecompDeck. Only
+RetroDECK/ES-DE emulation save files are offered in the manual RomM saves panel.
+
 ### Frontend
 
 The QAM is a small React/TypeScript screen using `@decky/api` callables and
@@ -202,9 +248,13 @@ badges, download awareness and ROM switching, and lists RecompDeck's own
 RetroDECK shortcuts with confirmation before removal. The Settings tab includes
 the RomM URL, SSL and download-folder fields plus password, API-token and
 pairing-code sign-in actions; password and token fields use masked text inputs
-and are cleared after submission. It also shows a read-only RetroDECK status
-panel. When RecompLauncher is not ready but RetroDECK is, the QAM opens on
-Emulation and keeps RecompLauncher setup available inside Updates/Install.
+and are cleared after submission. The RomM panel also has the opt-in automatic
+save download toggle and a **RomM firmware** section that lists/downloads BIOS
+files to RetroDECK. Expanded Emulation rows have a per-game **RomM saves** panel
+for listing local/server saves, uploading a backup version and confirming a
+backup-first download. The Settings tab shows a read-only RetroDECK status panel.
+When RecompLauncher is not ready but RetroDECK is, the QAM opens on Emulation
+and keeps RecompLauncher setup available inside Updates/Install.
 
 ## Manifest and profile support
 
@@ -248,6 +298,11 @@ The default suite uses synthetic data only:
   RecompDeck shortcut ownership/update/removal and end-to-end emulation jobs
   (local and RomM, including no-RecompLauncher mode, cancellation and conflict
   errors);
+- `tests/test_phase3.py` covers RomM save listing/upload/download, multipart and
+  dedup behavior, local backups on conflict, checksum/size/symlink refusals,
+  opt-in automatic save downloads, firmware listing/checksum/backup/conflict and
+  auth errors, RetroDECK BIOS key discovery and RomM DLC/update/multi-disc
+  candidate matching;
 - `tests/test_steam.py` covers binary VDF parsing/writing, preserving existing
   shortcuts, launch-script detection, shortcut removal, multi-account updates,
   invalid-file refusal, launcher discovery and Steam restart sequencing with

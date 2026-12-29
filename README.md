@@ -38,6 +38,14 @@ shortcut.
   then adds its own safe Steam shortcut that starts the game through RetroDECK.
   You can choose a recomp when one exists, or use RetroDECK even when no recomp
   exists or RecompLauncher is not set up yet.
+- Manage RetroDECK saves with RomM from the same Emulation panel: upload a local
+  save as a new RomM backup version, or download a RomM save with checksum
+  verification and an automatic local backup before any replacement. Optionally
+  download the newest RomM save when adding a RetroDECK shortcut, but only when
+  no local save exists yet.
+- Download RomM firmware/BIOS files into RetroDECK's BIOS folder with checksum
+  verification and local backups. Recomp profiles can also use RomM DLC, update
+  and single-file multi-disc matches alongside local ROMs and keys.
 - Add an installed recomp to Steam with **Add to Steam**. Once it is there,
   RecompDeck shows **In Steam** instead.
 - Remove an installed recomp with the red **Delete** button. It always asks
@@ -106,7 +114,9 @@ release ZIP:
    game, check the selected ROM, then select **Add to Steam with RetroDECK** and
    confirm. RecompDeck adds a shortcut tagged **RecompDeck** that starts
    RetroDECK for that game, and restarts Steam. If a recomp exists for the game,
-   it is marked **Recomp** and you can install it from **Install** instead.
+   it is marked **Recomp** and you can install it from **Install** instead. Expand
+   a game matched to a RomM ROM and select **RomM saves** to upload or download
+   saves safely.
 6. **Activity** shows download and install progress, with **Cancel** if you change
    your mind. **Settings** lets you pick the RecompLauncher folder, connect RomM,
    choose a ROM download folder, or refresh and rescan when something is not found.
@@ -144,6 +154,15 @@ See the [user guide](docs/user-guide.md) for more details and troubleshooting.
   a RecompDeck-owned launcher wrapper and a **RecompDeck** tag; RecompDeck never
   edits or removes Tender's shortcuts and does not add a duplicate when a Tender
   shortcut with the same name already exists.
+- Save transfers are manual and confirm-first. Uploads create a new backup version
+  on RomM instead of overwriting server saves. Downloads verify RomM's checksum,
+  write via a temporary file and copy an existing different local save into
+  RecompDeck's plugin backup folder before replacing it. The optional automatic
+  save download only runs when no local save exists. RecompDeck does not upload
+  automatically in the background or touch RecompLauncher's own native recomp
+  saves and cloud sync.
+- Firmware/BIOS downloads require a RomM checksum, write through a temporary file
+  and back up an existing different file before replacing it.
 - RecompDeck does not change your library while RecompLauncher is running,
   keeps backups, and preserves files and fields it does not own.
 - **Delete** removes the recomp's release files and library entry. Your own

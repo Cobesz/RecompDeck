@@ -646,7 +646,14 @@ class ServiceRommTests(unittest.TestCase):
         self.assertEqual(info["download_dir"], str(self.rom_dirs))
         self.assertIsNone(info["error"])
         self.assertEqual(
-            set(snap["settings"]), {"data_dir", "romm_url", "romm_allow_insecure_ssl", "romm_download_dir"}
+            set(snap["settings"]),
+            {
+                "data_dir",
+                "romm_url",
+                "romm_allow_insecure_ssl",
+                "romm_download_dir",
+                "romm_saves_auto_download",
+            },
         )
         settings_path = self.settings_dir / "settings.json"
         self.assertEqual(stat.S_IMODE(settings_path.stat().st_mode), 0o600)
@@ -705,6 +712,87 @@ class ServiceRommTests(unittest.TestCase):
             lib["installed"]["newgame"]["setup_inputs"]["game"],
             str(custom / "New Game (Europe).sfc"),
         )
+
+    def test_install_downloads_main_romm_dlc_and_update_inputs(self):
+        manifest = make_manifest()
+        manifest["inputs"].extend(
+            [
+                {"id": "dlc", "label": "DLC", "role": "dlc", "formats": [{"type": "file", "extensions": ["sfc"]}]},
+                {"id": "update", "label": "Update", "role": "update", "formats": [{"type": "file", "extensions": ["sfc"]}]},
+            ]
+        )
+        zip_bytes = make_release_zip("v1.0.0", manifest=manifest)
+        asset = self.release_server.asset("Extra-v1.0.0-linux-x64.zip", zip_bytes)
+        self.release_server.catalog["apps"].append(
+            {
+                "id": "extra",
+                "name": "Extra",
+                "game": "New Game",
+                "origin": "snes",
+                "repo": "acme/extra",
+                "author": "Acme",
+                "systems": ["linux"],
+                "assets": {"linux": "Extra-*-linux-x64.zip"},
+                "tag": "v1.0.0",
+                "version": "1.0.0",
+                "launcher": manifest,
+                "launcher_from": "release",
+            }
+        )
+        self.release_server.releases["acme/extra"] = [
+            {
+                "tag_name": "v1.0.0",
+                "name": "Extra 1.0.0",
+                "published_at": "2026-12-20T10:00:00Z",
+                "prerelease": False,
+                "draft": False,
+                "body": "",
+                "assets": [asset],
+            }
+        ]
+        self.romm_server.add_rom(
+            40,
+            name="New Game [DLC]",
+            fs_name="New Game [DLC].sfc",
+            platform_id=1,
+            data=b"dlc-data",
+        )
+        self.romm_server.add_rom(
+            41,
+            name="New Game (Update)",
+            fs_name="New Game (Update).sfc",
+            platform_id=1,
+            data=b"update-data",
+        )
+        service = self.make_service()
+        snap = self.sign_in(service)
+        candidate = next(c for c in snap["candidates"] if c["id"] == "extra")
+        self.assertTrue(candidate["supported"], candidate.get("unsupported_reason"))
+        inputs = {item["id"]: item for item in candidate["inputs"]}
+        self.assertEqual(set(inputs), {"game", "dlc", "update"})
+        self.assertEqual(inputs["game"]["selected_path"], "romm://10/New Game (USA).sfc")
+        self.assertEqual(inputs["dlc"]["selected_path"], "romm://40/New Game [DLC].sfc")
+        self.assertEqual(inputs["update"]["selected_path"], "romm://41/New Game (Update).sfc")
+        paths = {key: value["selected_path"] for key, value in inputs.items()}
+        job = service.start_install(
+            "extra", paths["game"], input_paths=paths, add_to_steam=False
+        )
+        done = self.wait_job(service, job["id"])
+        self.assertEqual(done["state"], "done", done)
+        self.assertEqual((self.rom_dirs / "New Game (USA).sfc").read_bytes(), b"rom-data-new")
+        self.assertEqual((self.rom_dirs / "New Game [DLC].sfc").read_bytes(), b"dlc-data")
+        self.assertEqual((self.rom_dirs / "New Game (Update).sfc").read_bytes(), b"update-data")
+        lib = json.loads((self.data_dir / "library.json").read_text())
+        entry = lib["installed"]["extra"]
+        self.assertEqual(
+            entry["setup_inputs"],
+            {
+                "game": str(self.rom_dirs / "New Game (USA).sfc"),
+                "dlc": str(self.rom_dirs / "New Game [DLC].sfc"),
+                "update": str(self.rom_dirs / "New Game (Update).sfc"),
+            },
+        )
+        self.assertEqual((Path(entry["path"]) / "built.txt").read_bytes(), b"rom-data-new")
 
     def test_local_rom_preferred_over_duplicate_romm_entry(self):
         local_file = self.rom_dirs / "New Game (USA).sfc"

@@ -109,8 +109,32 @@ and unsupported entries show the reason.
   `.m3u`) that need sibling files, are marked as not downloadable yet and show a
   clear error. Existing files are never overwritten; a matching file is reused
   after size/hash verification.
-- RomM saves, firmware, DLC/update packages and multi-disc downloads are not
-  part of this version yet.
+- Manual RomM save transfer is available for RetroDECK games matched to a RomM
+  ROM: upload a local save as a new `recompdeck` slot backup version, or download
+  a server save with size/MD5 verification and a backup of any different local
+  file first. Saves are single files in `<RetroDECK saves_path>/<system>/`
+  matching the ROM name and a save-sidecar extension; multi-file memory cards,
+  save-state files, automatic background upload, sync conflict resolution across
+  devices and after-game-exit hooks are not implemented. The optional automatic
+  save download only bootstraps a newest RomM save when adding a RetroDECK
+  shortcut and no local save exists.
+- Native recomp saves are deliberately not synced with RomM. RecompLauncher owns
+  them through manifest/profile save entries, its own backups and cloud saves;
+  RecompDeck has no stable save-location contract for pinned or player-adjusted
+  recomp profiles. RecompDeck preserves `recompdata/` and user files during
+  updates and does not read or modify RecompLauncher's native saves or cloud
+  data.
+- RomM firmware/BIOS files can be listed and downloaded to RetroDECK's configured
+  `bios_path`, verified against a RomM checksum and backed up when replacing a
+  different file. RecompDeck does not link firmware into emulator-specific
+  folders, change emulator settings or verify that a particular emulator expects
+  a given filename; it does not create a missing BIOS root whose parent drive is
+  absent.
+- DLC, update and multi-disc inputs work through RecompLauncher profiles from
+  local files and single-file RomM ROM matches. Multi-file RomM packages/folders
+  and disc descriptor sets are still not downloaded. Key inputs are discovered in
+  RecompLauncher's configured ROM folders and RetroDECK's BIOS folder; RomM
+  firmware files downloaded there can be used as key inputs.
 - RetroDECK emulation shortcuts use RetroDECK's default emulator for the selected
   ES-DE system via `flatpak run net.retrodeck.retrodeck -s <system> <path>`.
   RecompDeck does not offer per-game core/emulator selection or edit ES-DE

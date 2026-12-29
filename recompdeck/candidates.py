@@ -36,6 +36,11 @@ def _rom_public(rom: dict) -> dict:
         "size": int(rom.get("size") or 0),
         "source": "romm" if rom.get("source") == "romm" else "local",
     }
+    if rom.get("romm_id"):
+        try:
+            out["romm_id"] = int(rom.get("romm_id") or 0)
+        except (TypeError, ValueError):
+            pass
     if rom.get("source") == "romm":
         out["romm_id"] = int(rom.get("romm_id") or 0)
         out["downloadable"] = not bool(rom.get("romm_multi_file"))

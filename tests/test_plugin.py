@@ -118,6 +118,26 @@ class PluginEntrypointTests(unittest.TestCase):
                 calls.append(("emulation-remove", shortcut_id))
                 return {"id": "job7"}
 
+            def get_emulation_saves(self, game_id, input_path="", romm_id=None):
+                calls.append(("saves-list", game_id, input_path, romm_id))
+                return {"local": [], "remote": []}
+
+            def start_save_upload(self, game_id, input_path="", local_name="", romm_id=None):
+                calls.append(("saves-upload", game_id, input_path, local_name, romm_id))
+                return {"id": "job8"}
+
+            def start_save_download(self, game_id, input_path="", save_id=None, romm_id=None):
+                calls.append(("saves-download", game_id, input_path, save_id, romm_id))
+                return {"id": "job9"}
+
+            def list_firmware(self, query="", limit=100):
+                calls.append(("firmware-list", query, limit))
+                return {"items": [], "total": 0}
+
+            def start_firmware_download(self, firmware_id):
+                calls.append(("firmware-download", firmware_id))
+                return {"id": "job10"}
+
         old = plugin_module.Plugin._service
         plugin_module.Plugin._service = FakeService()
         try:
@@ -138,6 +158,11 @@ class PluginEntrypointTests(unittest.TestCase):
                 r12 = await plugin.list_emulation("mario", 4, 8)
                 r13 = await plugin.start_emulation("/rom/game.sfc", "Game", "snes")
                 r14 = await plugin.remove_emulation("rd-snes-game-12345678")
+                r15 = await plugin.get_emulation_saves("game1", "/rom/game.sfc", 10)
+                r16 = await plugin.start_save_upload("game1", "/rom/game.sfc", "Game.srm", 10)
+                r17 = await plugin.start_save_download("game1", "/rom/game.sfc", 55, 10)
+                r18 = await plugin.list_firmware("bios", 25)
+                r19 = await plugin.start_firmware_download(7)
                 assert r1 == {"id": "job1"}
                 assert r2 == {"id": "job2"}
                 assert r3 == {"id": "job1"}
@@ -152,6 +177,11 @@ class PluginEntrypointTests(unittest.TestCase):
                 assert r12 == {"items": [], "total": 0}
                 assert r13 == {"id": "job6"}
                 assert r14 == {"id": "job7"}
+                assert r15 == {"local": [], "remote": []}
+                assert r16 == {"id": "job8"}
+                assert r17 == {"id": "job9"}
+                assert r18 == {"items": [], "total": 0}
+                assert r19 == {"id": "job10"}
 
             asyncio.run(flow())
             self.assertEqual(
@@ -171,6 +201,11 @@ class PluginEntrypointTests(unittest.TestCase):
                     ("emulation-list", "mario", 4, 8),
                     ("emulation-start", "/rom/game.sfc", "Game", "snes"),
                     ("emulation-remove", "rd-snes-game-12345678"),
+                    ("saves-list", "game1", "/rom/game.sfc", 10),
+                    ("saves-upload", "game1", "/rom/game.sfc", "Game.srm", 10),
+                    ("saves-download", "game1", "/rom/game.sfc", 55, 10),
+                    ("firmware-list", "bios", 25),
+                    ("firmware-download", 7),
                 ],
             )
         finally:

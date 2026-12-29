@@ -91,8 +91,10 @@ print('progress 0.5 Building', flush=True)
 """
 
 
-def make_release_zip(version: str, *, fail_setup: bool = False) -> bytes:
-    manifest = make_manifest()
+def make_release_zip(
+    version: str, *, fail_setup: bool = False, manifest: dict | None = None
+) -> bytes:
+    manifest = manifest if manifest is not None else make_manifest()
     if fail_setup:
         script = "#!/usr/bin/env python3\nimport sys\nprint('wrong-input game kapot')\nsys.exit(4)\n"
     else:

@@ -10,11 +10,20 @@ from pathlib import Path
 from typing import Any, Optional
 
 from . import __version__
-from . import discovery, emulation as emulation_lib, launcher, retrodeck as retrodeck_lib, roms
+from . import (
+    discovery,
+    emulation as emulation_lib,
+    firmware as firmware_lib,
+    launcher,
+    retrodeck as retrodeck_lib,
+    roms,
+    saves as saves_lib,
+)
 from .candidates import find_candidates
 from .catalog import CatalogData, CatalogService, app_by_id, normalize_catalog
 from .errors import (
     BusyError,
+    Cancelled,
     LibraryError,
     NetworkError,
     RecompDeckError,
@@ -58,18 +67,20 @@ class SettingsStore:
         "romm_user",
         "romm_server_version",
     )
-    BOOL_KEYS = ("romm_allow_insecure_ssl",)
+    BOOL_KEYS = ("romm_allow_insecure_ssl", "romm_saves_auto_download")
 
     def __init__(self, settings_dir: Path):
         self.settings_dir = Path(settings_dir)
         self.path = self.settings_dir / "settings.json"
         self.data = {key: "" for key in self.STRING_KEYS}
         self.data["romm_allow_insecure_ssl"] = False
+        self.data["romm_saves_auto_download"] = False
         self.load()
 
     def load(self) -> None:
         defaults = {key: "" for key in self.STRING_KEYS}
         defaults["romm_allow_insecure_ssl"] = False
+        defaults["romm_saves_auto_download"] = False
         try:
             raw = read_json(self.path)
             if isinstance(raw, dict):
@@ -102,6 +113,7 @@ class SettingsStore:
             "romm_url": self.data.get("romm_url", ""),
             "romm_allow_insecure_ssl": bool(self.data.get("romm_allow_insecure_ssl", False)),
             "romm_download_dir": self.data.get("romm_download_dir", ""),
+            "romm_saves_auto_download": bool(self.data.get("romm_saves_auto_download", False)),
         }
 
 
@@ -293,19 +305,37 @@ class RecompService:
             added_retrodeck += 1
         add_source("retrodeck", added_retrodeck)
 
-        local_keys: set[tuple[str, str]] = set()
+        local_items_by_key: dict[tuple[str, str], list[dict]] = {}
         for item in local:
             if item.get("source") == "romm":
                 continue
             filename = str(item.get("name") or Path(str(item.get("path") or "")).name)
-            local_keys.add((str(item.get("system") or ""), filename.casefold()))
+            key = (str(item.get("system") or ""), filename.casefold())
+            local_items_by_key.setdefault(key, []).append(item)
+        romm_by_key: dict[tuple[str, str], dict] = {}
+        for item in self._romm_roms:
+            key = (
+                str(item.get("system") or ""),
+                str(item.get("romm_file_name") or item.get("name") or "").casefold(),
+            )
+            romm_by_key.setdefault(key, item)
+        # Keep local files preferred, but remember the RomM id when the same
+        # file also exists in RomM so saves can still be matched to that ROM.
+        for key, local_items in local_items_by_key.items():
+            romm_item = romm_by_key.get(key)
+            if romm_item is None:
+                continue
+            for local_item in local_items:
+                if not local_item.get("romm_id") and romm_item.get("romm_id"):
+                    local_item["romm_id"] = romm_item.get("romm_id")
+                    local_item["romm_file_name"] = romm_item.get("romm_file_name") or local_item.get("name")
         added_romm = 0
         for item in self._romm_roms:
             key = (
                 str(item.get("system") or ""),
                 str(item.get("romm_file_name") or item.get("name") or "").casefold(),
             )
-            if key in local_keys:
+            if key in local_items_by_key:
                 continue
             local.append(copy.deepcopy(item))
             added_romm += 1
@@ -589,11 +619,14 @@ class RecompService:
         self._combined_roms = combined
         return combined, source
 
-    def _aux_files_for_matching(self, lib: LibraryFile) -> list[dict]:
-        rom_dirs = lib.settings.get("rom_dirs")
-        if not isinstance(rom_dirs, list):
-            return []
-        dirs = [str(d) for d in rom_dirs if isinstance(d, str) and d.strip()]
+    def _aux_files_for_matching(self, lib: Optional[LibraryFile]) -> list[dict]:
+        dirs: list[str] = []
+        if lib is not None:
+            rom_dirs = lib.settings.get("rom_dirs")
+            if isinstance(rom_dirs, list):
+                dirs.extend(str(d) for d in rom_dirs if isinstance(d, str) and d.strip())
+        if self._retrodeck.bios_dir is not None:
+            dirs.append(str(self._retrodeck.bios_dir))
         if not dirs:
             return []
         return roms.find_aux_key_files(dirs)
@@ -1033,6 +1066,16 @@ class RecompService:
         if not display_name:
             raise RecompDeckError("The game needs a name for its Steam shortcut.")
         shortcut_id = retrodeck_lib.shortcut_id(resolved.name, display_name)
+        romm_id: Optional[int] = None
+        if remote:
+            romm_id = parsed[0]
+        elif known is not None:
+            try:
+                candidate_romm_id = int(known.get("romm_id") or 0)
+                if candidate_romm_id > 0:
+                    romm_id = candidate_romm_id
+            except (TypeError, ValueError):
+                romm_id = None
         return {
             "input_path": raw_path,
             "remote": remote,
@@ -1040,6 +1083,7 @@ class RecompService:
             "display_name": display_name,
             "system": resolved,
             "shortcut_id": shortcut_id,
+            "romm_id": romm_id,
         }
 
     def start_emulation(self, input_path: str, name: str = "", system: str = "") -> dict:
@@ -1102,6 +1146,59 @@ class RecompService:
                 if not local_path.is_file():
                     raise RecompDeckError("The selected ROM file no longer exists.")
             ctx.check_cancel()
+            auto_save: Optional[dict[str, Any]] = None
+            romm_id = request.get("romm_id")
+            if (
+                bool(self.settings.data.get("romm_saves_auto_download", False))
+                and isinstance(romm_id, int)
+                and romm_id > 0
+                and info.saves_dir is not None
+                and info.saves_dir.is_dir()
+            ):
+                try:
+                    save_client = self._romm_client(require_token=True)
+                    remote_saves = save_client.list_saves(romm_id)
+                    if remote_saves:
+                        existing_local = saves_lib.list_local_saves(
+                            info, resolved, local_path.name
+                        )
+                        if existing_local:
+                            auto_save = {
+                                "skipped": "A local save already exists; nothing was overwritten."
+                            }
+                            ctx.log(
+                                "Automatic RomM save download skipped: a local save already exists."
+                            )
+                        else:
+                            latest = saves_lib.newest_save(remote_saves)
+                            if latest is not None:
+                                ctx.phase("save", "Downloading newest RomM save...")
+                                ctx.progress(0.35, "Downloading newest RomM save...")
+
+                                def on_save_progress(done: int, total: int) -> None:
+                                    fraction = (done / total) if total else 0.0
+                                    ctx.progress(
+                                        0.35 + 0.1 * fraction,
+                                        "Downloading newest RomM save...",
+                                    )
+
+                                auto_save = saves_lib.download_save(
+                                    save_client,
+                                    latest,
+                                    info=info,
+                                    system=resolved,
+                                    rom_filename=local_path.name,
+                                    runtime_dir=self.runtime_dir,
+                                    progress=on_save_progress,
+                                    cancel=ctx.cancel_event,
+                                    log=ctx.log,
+                                )
+                except Cancelled:
+                    raise
+                except Exception as exc:
+                    auto_save = {"error": str(exc)}
+                    ctx.log(f"Automatic RomM save download skipped: {exc}")
+            ctx.check_cancel()
             wrapper = retrodeck_lib.wrapper_path(self.settings_dir, shortcut_id)
             if wrapper.is_symlink():
                 raise RecompDeckError("The RetroDECK launcher path is a symbolic link.")
@@ -1162,6 +1259,8 @@ class RecompService:
                 "steam": steam_result,
                 "rom_path": str(local_path),
             }
+            if auto_save is not None:
+                result["auto_save"] = auto_save
             if steam_result.get("restart_error"):
                 result["steam_error"] = str(steam_result["restart_error"])
                 ctx.log(
@@ -1233,6 +1332,352 @@ class RecompService:
             return result
 
         return self.jobs.start("emulation-remove", shortcut_id, name, work)
+
+    # ---- RomM saves and firmware ----
+    def _resolve_save_context(
+        self, game_id: str, input_path: str = "", romm_id: Optional[int] = None
+    ) -> dict[str, Any]:
+        if not isinstance(game_id, str) or not game_id:
+            raise RecompDeckError("Unknown game. Refresh the game list and try again.")
+        game = next(
+            (item for item in self._emulation_games if str(item.get("id") or "") == game_id),
+            None,
+        )
+        if game is None:
+            raise RecompDeckError("This game is no longer in the list. Refresh and try again.")
+        selected = str(input_path or game.get("selected_path") or "").strip()
+        matches = game.get("matches") or []
+        match = next(
+            (item for item in matches if isinstance(item, dict) and item.get("path") == selected),
+            None,
+        )
+        if match is None:
+            if input_path:
+                raise RecompDeckError(
+                    "The selected ROM match is no longer available. Refresh the game list."
+                )
+            match = matches[0] if matches else {}
+            selected = str(match.get("path") or selected)
+        allowed_ids: list[int] = []
+        for value in [
+            match.get("romm_id"),
+            game.get("romm_id"),
+            *(game.get("romm_ids") or []),
+        ]:
+            try:
+                number = int(value) if value is not None else 0
+            except (TypeError, ValueError):
+                number = 0
+            if number > 0 and number not in allowed_ids:
+                allowed_ids.append(number)
+        if romm_id is not None:
+            try:
+                requested = int(romm_id)
+            except (TypeError, ValueError) as exc:
+                raise RecompDeckError("The RomM ROM id for this save is invalid.") from exc
+            if requested <= 0 or requested not in allowed_ids:
+                raise RecompDeckError("This save does not belong to the selected ROM.")
+            chosen_romm_id = requested
+        else:
+            if not allowed_ids:
+                raise RecompDeckError(
+                    "Connect this game to a RomM ROM before managing its saves."
+                )
+            chosen_romm_id = allowed_ids[0]
+        info = self._retrodeck
+        system = info.systems.get(str(game.get("retrodeck_system") or ""))
+        if system is None:
+            raise RecompDeckError("RetroDECK's save folder for this system is not available.")
+        if selected.startswith(romm_library.ROMM_VIRTUAL_PREFIX):
+            rom_filename = romm_library.parse_virtual_rom_path(selected)[1]
+        else:
+            rom_filename = Path(selected).name
+        if not rom_filename:
+            raise RecompDeckError("The ROM file name is missing.")
+        return {
+            "game": game,
+            "match": match,
+            "input_path": selected,
+            "romm_id": chosen_romm_id,
+            "info": info,
+            "system": system,
+            "rom_filename": rom_filename,
+        }
+
+    def get_emulation_saves(
+        self, game_id: str, input_path: str = "", romm_id: Optional[int] = None
+    ) -> dict:
+        ctx = self._resolve_save_context(game_id, input_path, romm_id)
+        info = ctx["info"]
+        system = ctx["system"]
+        rom_filename = ctx["rom_filename"]
+        try:
+            local = saves_lib.list_local_saves(info, system, rom_filename)
+            local_error = None
+        except Exception as exc:
+            local = []
+            local_error = str(exc)
+        remote: list[dict[str, Any]] = []
+        error: Optional[str] = local_error
+        try:
+            client = self._romm_client(require_token=True)
+            raw_saves = client.list_saves(ctx["romm_id"])
+            raw_saves.sort(
+                key=lambda item: (
+                    str(item.get("updated_at") or item.get("created_at") or ""),
+                    int(item.get("id") or 0),
+                ),
+                reverse=True,
+            )
+            for raw in raw_saves:
+                public = saves_lib.save_public(raw)
+                try:
+                    public["local_name"] = saves_lib.download_target_name(raw, rom_filename)
+                except Exception:
+                    public["local_name"] = ""
+                remote.append(public)
+        except RommError as exc:
+            error = str(exc)
+        target_dir: Optional[Path] = None
+        if info.saves_dir is not None:
+            target_dir = info.saves_dir / system.name
+        return {
+            "game_id": ctx["game"]["id"],
+            "romm_id": ctx["romm_id"],
+            "system": system.recomp_system,
+            "retrodeck_system": system.name,
+            "rom_filename": rom_filename,
+            "local": local,
+            "remote": remote,
+            "error": error,
+            "saves_dir": str(info.saves_dir) if info.saves_dir else None,
+            "target_dir": str(target_dir) if target_dir else None,
+            "auto_download": bool(self.settings.data.get("romm_saves_auto_download", False)),
+        }
+
+    def start_save_upload(
+        self,
+        game_id: str,
+        input_path: str = "",
+        local_name: str = "",
+        romm_id: Optional[int] = None,
+    ) -> dict:
+        self._configure_launcher()
+        ctx = self._resolve_save_context(game_id, input_path, romm_id)
+        self._romm_client(require_token=True)
+        info = ctx["info"]
+        system = ctx["system"]
+        local = saves_lib.list_local_saves(info, system, ctx["rom_filename"])
+        chosen = next((item for item in local if item.get("name") == local_name), None)
+        if chosen is None:
+            raise RecompDeckError("Choose one of the detected local save files first.")
+        target_dir = saves_lib.save_folder(info, system)
+        local_path = target_dir / str(chosen["name"])
+        if local_path.is_symlink() or not local_path.is_file():
+            raise RecompDeckError("The local save file no longer exists or is not a regular file.")
+        active = any(
+            j.get("target_id") == game_id
+            and j.get("kind") in ("save-upload", "save-download")
+            and j.get("state") in ("queued", "running")
+            for j in self.jobs.list()
+        )
+        if active:
+            raise RecompDeckError("A save transfer is already running for this game.")
+        name = str(ctx["game"].get("name") or game_id)
+        romm_id_value = int(ctx["romm_id"])
+
+        def work(ctx_job):
+            ctx_job.phase("upload", f"Uploading {chosen['name']} to RomM...")
+            ctx_job.progress(0.1, f"Uploading {chosen['name']} to RomM...")
+            client = self._romm_client(require_token=True)
+            try:
+                result = saves_lib.upload_save(
+                    client, romm_id_value, local_path, log=ctx_job.log
+                )
+            except RommError as exc:
+                raise RecompDeckError(str(exc)) from exc
+            ctx_job.log(f"Uploaded {chosen['name']} as a new RomM save backup version.")
+            ctx_job.phase("done", "Save uploaded to RomM.")
+            ctx_job.progress(1.0, "Save uploaded to RomM.")
+            return result
+
+        return self.jobs.start("save-upload", game_id, f"Upload save for {name}", work)
+
+    def start_save_download(
+        self,
+        game_id: str,
+        input_path: str = "",
+        save_id: Optional[int] = None,
+        romm_id: Optional[int] = None,
+    ) -> dict:
+        self._configure_launcher()
+        try:
+            chosen_save_id = int(save_id) if save_id is not None else 0
+        except (TypeError, ValueError) as exc:
+            raise RecompDeckError("The RomM save id is invalid.") from exc
+        if chosen_save_id <= 0:
+            raise RecompDeckError("Choose a RomM save to download first.")
+        ctx = self._resolve_save_context(game_id, input_path, romm_id)
+        self._romm_client(require_token=True)
+        info = ctx["info"]
+        system = ctx["system"]
+        romm_id_value = int(ctx["romm_id"])
+        rom_filename = ctx["rom_filename"]
+        active = any(
+            j.get("target_id") == game_id
+            and j.get("kind") in ("save-upload", "save-download")
+            and j.get("state") in ("queued", "running")
+            for j in self.jobs.list()
+        )
+        if active:
+            raise RecompDeckError("A save transfer is already running for this game.")
+        name = str(ctx["game"].get("name") or game_id)
+
+        def work(ctx_job):
+            ctx_job.phase("download", "Fetching RomM save...")
+            ctx_job.progress(0.05, "Fetching RomM save...")
+            client = self._romm_client(require_token=True)
+            remote = client.list_saves(romm_id_value)
+            save = next(
+                (
+                    item
+                    for item in remote
+                    if str(item.get("id") or "") == str(chosen_save_id)
+                ),
+                None,
+            )
+            if save is None:
+                raise RecompDeckError(
+                    "That RomM save no longer exists. Refresh the save list and try again."
+                )
+
+            def on_progress(done: int, total: int) -> None:
+                fraction = (done / total) if total else 0.0
+                ctx_job.progress(0.05 + 0.85 * fraction, "Downloading save from RomM...")
+
+            result = saves_lib.download_save(
+                client,
+                save,
+                info=info,
+                system=system,
+                rom_filename=rom_filename,
+                runtime_dir=self.runtime_dir,
+                progress=on_progress,
+                cancel=ctx_job.cancel_event,
+                log=ctx_job.log,
+            )
+            result["save"] = saves_lib.save_public(save)
+            message = (
+                "That local save is already identical to the RomM save."
+                if result.get("unchanged")
+                else "Save downloaded from RomM."
+            )
+            ctx_job.phase("done", message)
+            ctx_job.progress(1.0, message)
+            return result
+
+        return self.jobs.start("save-download", game_id, f"Download save for {name}", work)
+
+    def list_firmware(self, query: str = "", limit: int = 100) -> dict:
+        self._configure_launcher()
+        client = self._romm_client(require_token=True)
+        rows = client.list_firmware()
+        tokens = [token for token in str(query or "").casefold().split() if token]
+        if tokens:
+            rows = [
+                row
+                for row in rows
+                if all(
+                    token
+                    in " ".join(
+                        [
+                            str(row.get("file_name") or ""),
+                            str(row.get("platform_name") or ""),
+                            str(row.get("platform_slug") or ""),
+                            str(row.get("platform_fs_slug") or ""),
+                        ]
+                    ).casefold()
+                    for token in tokens
+                )
+            ]
+        total = len(rows)
+        try:
+            lim = max(1, min(200, int(limit)))
+        except (TypeError, ValueError):
+            lim = 100
+        return {
+            "items": [firmware_lib.firmware_public(row) for row in rows[:lim]],
+            "total": total,
+            "limit": lim,
+            "bios_dir": str(self._retrodeck.bios_dir) if self._retrodeck.bios_dir else None,
+        }
+
+    def start_firmware_download(self, firmware_id: int) -> dict:
+        self._configure_launcher()
+        try:
+            chosen_id = int(firmware_id)
+        except (TypeError, ValueError) as exc:
+            raise RecompDeckError("The RomM firmware id is invalid.") from exc
+        if chosen_id <= 0:
+            raise RecompDeckError("The RomM firmware id is invalid.")
+        self._romm_client(require_token=True)
+        if not self._retrodeck.found:
+            raise RecompDeckError("RetroDECK was not detected on this device.")
+        if self._retrodeck.bios_dir is None:
+            raise RecompDeckError("RetroDECK's BIOS folder is not configured (no bios_path).")
+        target_id = f"firmware:{chosen_id}"
+        active = any(
+            j.get("target_id") == target_id and j.get("state") in ("queued", "running")
+            for j in self.jobs.list()
+        )
+        if active:
+            raise RecompDeckError("This firmware file is already downloading.")
+        info = self._retrodeck
+
+        def work(ctx_job):
+            ctx_job.phase("prepare", "Reading RomM firmware list...")
+            client = self._romm_client(require_token=True)
+            rows = client.list_firmware()
+            row = next(
+                (item for item in rows if int(item.get("id") or 0) == chosen_id), None
+            )
+            if row is None:
+                raise RecompDeckError("RomM no longer lists this firmware file.")
+            ctx_job.phase("download", f"Downloading {row.get('file_name') or 'firmware'}...")
+            ctx_job.progress(0.05, f"Downloading {row.get('file_name') or 'firmware'}...")
+
+            def on_progress(done: int, total: int) -> None:
+                fraction = (done / total) if total else 0.0
+                ctx_job.progress(
+                    0.05 + 0.9 * fraction,
+                    f"Downloading {row.get('file_name') or 'firmware'}...",
+                )
+
+            try:
+                result = firmware_lib.download_firmware(
+                    client,
+                    row,
+                    info=info,
+                    runtime_dir=self.runtime_dir,
+                    progress=on_progress,
+                    cancel=ctx_job.cancel_event,
+                    log=ctx_job.log,
+                )
+            except RommError as exc:
+                raise RecompDeckError(str(exc)) from exc
+            result["firmware"] = firmware_lib.firmware_public(row)
+            message = (
+                "Firmware file is already up to date."
+                if not result.get("downloaded")
+                else "Firmware downloaded to RetroDECK's BIOS folder."
+            )
+            ctx_job.phase("done", message)
+            ctx_job.progress(1.0, message)
+            return result
+
+        return self.jobs.start(
+            "firmware", target_id, f"RomM firmware {chosen_id}", work
+        )
 
     def start_update(
         self,
@@ -1568,6 +2013,8 @@ class RecompService:
             clean["romm_download_dir"] = patch["romm_download_dir"].strip()
         if isinstance(patch.get("romm_allow_insecure_ssl"), bool):
             clean["romm_allow_insecure_ssl"] = patch["romm_allow_insecure_ssl"]
+        if isinstance(patch.get("romm_saves_auto_download"), bool):
+            clean["romm_saves_auto_download"] = patch["romm_saves_auto_download"]
         old_url = str(self.settings.data.get("romm_url") or "").strip()
         old_origin = ""
         if old_url:

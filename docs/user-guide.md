@@ -216,6 +216,46 @@ used without RecompLauncher once RetroDECK is set up.
 - If Steam has no signed-in account or its `userdata` folder is missing,
   adding a shortcut fails with a clear message; your ROM file is still kept.
 
+#### RomM saves
+
+Games matched to a RomM ROM (including a local ROM whose filename matches a RomM
+entry) show **RomM saves** in their expanded Emulation row. This is a manual,
+backup-first save transfer for RetroDECK's ES-DE/emulator save files; it does not
+touch RecompLauncher's own native recomp saves or cloud backups.
+
+- RecompDeck finds local save files for the selected ROM in
+  `<RetroDECK saves_path>/<es-de system>/`. Save-sidecar extensions such as
+  `.srm`, `.sav`, `.rtc`, `.dsv`, `.mpk`, `.mcd`, `.psv` and similar files whose
+  name matches the ROM name are listed. Symlinks are ignored.
+- **Upload to RomM** sends the chosen local save as a *new backup version* in the
+  `recompdeck` slot (with a 10-version server retention limit). It never
+  overwrites an existing RomM save; identical uploads return the existing entry.
+- **RomM saves** lists the server copies newest first, including their emulator,
+  slot, size and date. **Download save** asks for confirmation and restores the
+  file as `<ROM name>.<extension>` in the ES-DE system's save folder (so a
+  version-tagged RomM filename does not end up under a name the emulator cannot
+  load).
+- Downloads are written to a temporary file and checked against RomM's size and
+  MD5 checksum before anything is replaced. If a different local save already has
+  that filename, RecompDeck first copies it into its plugin runtime backup folder
+  under `file-backups/save-backups/`; a local save with the same content is left
+  unchanged. A symlink at the target is refused.
+- When **Download a RomM save when adding a RetroDECK shortcut** is enabled in
+  Settings, adding a RetroDECK shortcut for a RomM-matched game downloads the
+  newest RomM save first, but *only if no local save exists for that ROM*. If a
+  local save exists (or no RomM save exists), nothing is written and the shortcut
+  is still added. An automatic download failure is logged and does not block the
+  shortcut.
+- Uploads and downloads run as **Activity** jobs. The save folder comes from
+  RetroDECK's `saves_path`; RecompDeck will not create a missing saves root (for
+  example an unplugged SD card), though it creates the system subfolder inside an
+  existing root.
+- Native recomp saves are not synced here. RecompLauncher manages those through
+  `recomplauncher.json` save entries, its own backups and its cloud saves, and
+  may be pinned to a release's manifest or a player-chosen folder. Use
+  RecompLauncher for native recomp saves; RecompDeck only updates its installations
+  while preserving `recompdata/` and user files.
+
 ### Activity
 
 - Shows the queue and active job with progress bar, phase, log tail and a
@@ -241,6 +281,18 @@ used without RecompLauncher once RetroDECK is set up.
   mainly for an empty `library.roms`; RecompLauncher's own full scan remains more
   accurate, and ES-DE folders are scanned with their declared extensions.
 
+#### RomM firmware
+
+The **RomM firmware** panel lists firmware/BIOS files RomM exposes on its
+platform list, with a search field and **Check RomM firmware**. Select
+**Download to BIOS** to fetch one into RetroDECK's configured BIOS folder
+(`bios_path`). RecompDeck verifies the file's RomM checksum (MD5, SHA-1 or
+CRC32), writes through a temporary file, reuses an identical existing file and
+copies a different existing file into `file-backups/firmware-backups/` before
+replacing it. A file with no RomM checksum is refused. RecompDeck does not link
+files into emulator folders or change RetroDECK/ES-DE settings; RetroDECK reads
+its BIOS folder itself.
+
 #### RetroDECK
 
 The **RetroDECK** panel shows whether RetroDECK was detected from
@@ -264,6 +316,10 @@ The **RomM** panel in Settings connects RecompDeck to an optional RomM server
 - **ROM download folder**: where downloaded ROM files are saved. Leave empty to
   use the first ROM folder RecompLauncher knows. Select **Save RomM settings** to
   keep changes. Changing the server origin clears the stored sign-in.
+- **Download a RomM save when adding a RetroDECK shortcut**: off by default. When
+  on, only a game with no local save gets the newest RomM save automatically
+  before its shortcut is added; existing saves are never overwritten by this
+  option. Manual save upload/download is always available from the Emulation tab.
 - **Sign in with password**: enter your RomM username and password once.
   RecompDeck uses them to create a scoped Client API Token in RomM; the password
   is not stored. The token excludes token-management permission.
@@ -306,9 +362,18 @@ The **RomM** panel in Settings connects RecompDeck to an optional RomM server
 - For RetroDECK shortcuts: `emulation.json` in the plugin settings folder and one
   small executable launcher script per shortcut under `retrodeck-launcher/`.
   A Steam non-Steam shortcut tagged **RecompDeck** is added for each one.
+- Downloaded RomM saves in RetroDECK's ES-DE system save folder
+  (`saves_path/<system>/<ROM name>.<extension>`), and downloaded firmware/BIOS
+  files in RetroDECK's `bios_path` folder.
+- Backup copies of files replaced by a save or firmware download under the
+  Decky plugin runtime folder in `file-backups/save-backups/` and
+  `file-backups/firmware-backups/`.
 
-RecompDeck never writes to `account.json`, `install.id`, `play.id`, saves or cloud
-data, and does not modify RecompLauncher's configuration or onboarding.
+RecompDeck never writes to RecompLauncher's `account.json`, `install.id`,
+`play.id`, native recomp saves or cloud data, and does not modify RecompLauncher's
+configuration or onboarding. Its only writes to RetroDECK-related data are
+downloaded saves and firmware/BIOS files you explicitly confirm, plus its own
+launcher scripts and shortcut registry.
 
 ## Privacy and safety
 
@@ -319,8 +384,11 @@ settings or Tender's shortcuts. If you connect RomM, it talks only to the server
 URL you entered, using a scoped Client API Token bound to that server origin; it
 refuses cross-origin redirects, does not put credentials in URLs, and never
 writes the token or password to snapshots, logs or reports. Passwords are used
-once to mint a token and are not stored. It does not read accounts, cloud saves,
-or send telemetry.
+once to mint a token and are not stored. Save and firmware transfers only happen
+when you choose them (or through the opt-in automatic save download), are
+checksum-checked, and never overwrite a different local save or firmware file
+without first copying it into RecompDeck's runtime backup folder. RecompDeck
+does not read accounts, cloud saves, or send telemetry.
 
 RecompLauncher AppImage downloads are verified against the official SHA-256 before
 being made executable. RecompDeck executes the `prepare` step shipped in a
@@ -366,6 +434,15 @@ is running.
 | Tender already has a Steam shortcut named ... | Tender already owns that Steam entry. Remove it in Tender first if you want RecompDeck's RetroDECK shortcut instead. |
 | Multi-file RomM entry cannot be downloaded yet | Select another single-file RomM match or put the ROM in RetroDECK's system folder yourself. |
 | Steam shortcut was not added / Sign in to Steam once | Sign in to Steam once so its `userdata` folder exists, then try adding the RetroDECK shortcut again. |
+| Connect this game to a RomM ROM before managing its saves | Only games matched to a RomM ROM can use save sync. Connect RomM and refresh so the game has a RomM match, or keep using local saves. |
+| RetroDECK's saves folder ... does not exist | The saves root from `retrodeck.json` (`saves_path`) is missing. Insert the SD card or drive, or fix RetroDECK's settings, then refresh. |
+| The downloaded save does not match RomM's MD5 checksum | The download was damaged or differs on the server. Nothing was replaced; try again. |
+| The downloaded save is incomplete | The file size did not match RomM's metadata. Nothing was replaced; try again. |
+| A different file or link already exists at ... | The target is a symlink or non-regular file. RecompDeck refuses to replace it; move it aside yourself. |
+| RomM lists no checksum for this firmware file | RecompDeck will not install an unverifiable BIOS/firmware file. Add it manually through RetroDECK if you trust the source. |
+| The downloaded firmware does not match its RomM ... checksum | The file was damaged. Nothing was replaced; try again. |
+| Save or firmware upload/download requires sign-in | Open **Settings → RomM** and sign in, then retry. |
+| A save transfer is already running for this game | Wait for the current Activity job for that game to finish, then try again. |
 
 See [compatibility and limitations](compatibility.md) for supported profiles,
 tools and features. For a suspected vulnerability, use the [security policy](../SECURITY.md) for private reporting.
