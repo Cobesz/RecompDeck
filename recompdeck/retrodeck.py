@@ -8,15 +8,19 @@ reads those files for RecompDeck's emulation fallback; it never edits them.
 
 from __future__ import annotations
 
+import glob
 import json
 import os
 import re
 import shutil
+import subprocess
+import time
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Mapping, Optional
 
 from . import roms
+from .errors import Cancelled, RecompDeckError
 from .util import atomic_write_bytes
 
 RETRODECK_APP_ID = "net.retrodeck.retrodeck"
@@ -119,6 +123,8 @@ class RetroDeckSystem:
     folder: Optional[Path]
     extensions: tuple[str, ...] = ()
     fullname: str = ""
+    commands: tuple[str, ...] = ()
+    emulator_available: bool = False
 
     def public(self) -> dict[str, Any]:
         return {
@@ -127,12 +133,14 @@ class RetroDeckSystem:
             "fullname": self.fullname or self.name,
             "rom_dir": str(self.folder) if self.folder else None,
             "extensions": list(self.extensions),
+            "emulator_available": self.emulator_available,
         }
 
 
 @dataclass
 class RetroDeckInfo:
     found: bool = False
+    installed: bool = False
     ready: bool = False
     flatpak_available: bool = False
     flatpak_path: str = ""
@@ -147,6 +155,7 @@ class RetroDeckInfo:
     def public(self) -> dict[str, Any]:
         return {
             "found": self.found,
+            "installed": self.installed,
             "ready": self.ready,
             "flatpak_available": self.flatpak_available,
             "home_dir": str(self.home_path) if self.home_path else None,
@@ -344,6 +353,15 @@ def parse_es_systems(
             continue
         raw_folder = tag_text(block, "path")
         folder = _system_folder(raw_folder, rom_root, raw_name)
+        commands: list[str] = []
+        for command_match in re.finditer(
+            r"<\s*command\b[^>]*>(.*?)<\s*/\s*command\s*>",
+            block,
+            re.IGNORECASE | re.DOTALL,
+        ):
+            command = _xml_unescape(command_match.group(1)).strip()
+            if command:
+                commands.append(command)
         if folder is None:
             warnings.append(
                 f"{location} names a folder for '{raw_name}' outside the RetroDECK ROM folder."
@@ -359,21 +377,272 @@ def parse_es_systems(
             folder=folder,
             extensions=tuple(extensions),
             fullname=tag_text(block, "fullname") or raw_name,
+            commands=tuple(commands),
         )
     return systems, warnings
 
 
-def _es_systems_candidates(env: Mapping[str, str], home: Path) -> list[Path]:
+def flatpak_app_bases(env: Mapping[str, str], home: Optional[Path] = None) -> list[Path]:
+    env = env
+    home_path = Path(home) if home is not None else _home(env)
+    bases: list[Path] = []
     xdg_data = env.get("XDG_DATA_HOME", "").strip()
-    users = []
     if xdg_data:
-        users.append(Path(xdg_data) / "flatpak" / "app")
-    users.append(home / ".local" / "share" / "flatpak" / "app")
+        bases.append(Path(xdg_data) / "flatpak" / "app")
+    bases.append(home_path / ".local" / "share" / "flatpak" / "app")
+    bases.append(Path("/var/lib/flatpak/app"))
+    out: list[Path] = []
+    for base in bases:
+        if base not in out:
+            out.append(base)
+    return out
+
+
+def deployment_files_root(env: Mapping[str, str], home: Optional[Path] = None) -> Optional[Path]:
+    """The host path that RetroDECK's sandbox sees as ``/app``."""
+    home_path = Path(home) if home is not None else _home(env)
+    for base in flatpak_app_bases(env, home_path):
+        app = base / RETRODECK_APP_ID
+        candidates = [app / "current" / "active" / "files"]
+        try:
+            for found in sorted(glob.glob(str(app / "*" / "*" / "active" / "files"))):
+                candidates.append(Path(found))
+        except OSError:
+            pass
+        for candidate in candidates:
+            if candidate.is_dir():
+                return candidate
+    return None
+
+
+def parse_es_find_rules(text: str) -> tuple[dict[str, dict[str, list[str]]], dict[str, list[str]]]:
+    """Parse ES-DE es_find_rules.xml into emulator and core lookup rules."""
+    cleaned = re.sub(r"<!--.*?-->", "", text, flags=re.DOTALL)
+    emulators: dict[str, dict[str, list[str]]] = {}
+    cores: dict[str, list[str]] = {}
+
+    def entries_in(block: str) -> list[str]:
+        out: list[str] = []
+        for match in re.finditer(r"<\s*entry\b[^>]*>(.*?)<\s*/\s*entry\s*>", block, re.IGNORECASE | re.DOTALL):
+            value = _xml_unescape(re.sub(r"<!\[CDATA\[(.*?)\]\]>", r"\1", match.group(1), flags=re.DOTALL)).strip()
+            if value:
+                out.append(value)
+        return out
+
+    for match in re.finditer(
+        r"<\s*emulator\b([^>]*)>(.*?)<\s*/\s*emulator\s*>",
+        cleaned,
+        re.IGNORECASE | re.DOTALL,
+    ):
+        name = _xml_attrs(match.group(1)).get("name", "").strip().upper()
+        if not name:
+            continue
+        rules = emulators.setdefault(name, {"staticpath": [], "systempath": []})
+        for rule_match in re.finditer(
+            r"<\s*rule\b([^>]*)>(.*?)<\s*/\s*rule\s*>",
+            match.group(2),
+            re.IGNORECASE | re.DOTALL,
+        ):
+            kind = _xml_attrs(rule_match.group(1)).get("type", "").strip().lower()
+            values = entries_in(rule_match.group(2))
+            if kind in rules and values:
+                for value in values:
+                    if value not in rules[kind]:
+                        rules[kind].append(value)
+    for match in re.finditer(
+        r"<\s*core\b([^>]*)>(.*?)<\s*/\s*core\s*>",
+        cleaned,
+        re.IGNORECASE | re.DOTALL,
+    ):
+        name = _xml_attrs(match.group(1)).get("name", "").strip().upper()
+        if not name:
+            continue
+        values = cores.setdefault(name, [])
+        for rule_match in re.finditer(
+            r"<\s*rule\b[^>]*>(.*?)<\s*/\s*rule\s*>",
+            match.group(2),
+            re.IGNORECASE | re.DOTALL,
+        ):
+            for value in entries_in(rule_match.group(1)):
+                if value not in values:
+                    values.append(value)
+    return emulators, cores
+
+
+def _merge_find_rules(
+    target: tuple[dict[str, dict[str, list[str]]], dict[str, list[str]]],
+    extra: tuple[dict[str, dict[str, list[str]]], dict[str, list[str]]],
+) -> None:
+    emulators, cores = target
+    extra_emulators, extra_cores = extra
+    for name, rules in extra_emulators.items():
+        current = emulators.setdefault(name, {"staticpath": [], "systempath": []})
+        for kind in ("staticpath", "systempath"):
+            for value in rules.get(kind, []):
+                if value not in current[kind]:
+                    current[kind].append(value)
+    for name, values in extra_cores.items():
+        current_core = cores.setdefault(name, [])
+        for value in values:
+            if value not in current_core:
+                current_core.append(value)
+
+
+def _sandbox_path(
+    value: str, env: Mapping[str, str], home: Path, files_root: Optional[Path]
+) -> Path:
+    text = value.strip()
+    if text == "~":
+        text = str(home)
+    elif text.startswith("~/"):
+        text = str(home) + text[1:]
+    if files_root is not None:
+        if text == "/app":
+            text = str(files_root)
+        elif text.startswith("/app/"):
+            text = str(files_root) + text[len("/app"):]
+    app_config = home / ".var" / "app" / RETRODECK_APP_ID / "config"
+    app_data = home / ".var" / "app" / RETRODECK_APP_ID / "data"
+    if text == "/var/config":
+        text = str(app_config)
+    elif text.startswith("/var/config/"):
+        text = str(app_config) + text[len("/var/config"):]
+    elif text == "/var/data":
+        text = str(app_data)
+    elif text.startswith("/var/data/"):
+        text = str(app_data) + text[len("/var/data"):]
+    return Path(text)
+
+
+def _path_exists_with_glob(path: Path, *, want_dir: bool = False) -> bool:
+    text = str(path)
+    if any(ch in text for ch in "*?["):
+        try:
+            matches = glob.glob(text)
+        except OSError:
+            return False
+        return any((Path(m).is_dir() if want_dir else Path(m).is_file()) for m in matches)
+    return path.is_dir() if want_dir else path.is_file()
+
+
+def _system_command_exists(
+    entry: str, env: Mapping[str, str], home: Path, files_root: Optional[Path]
+) -> bool:
+    if shutil.which(entry, path=env.get("PATH")):
+        return True
+    for base in (
+        Path("/var/lib/flatpak/exports/bin"),
+        home / ".local" / "share" / "flatpak" / "exports" / "bin",
+        home / ".local" / "bin",
+        Path("/usr/bin"),
+        Path("/usr/local/bin"),
+        Path("/bin"),
+    ):
+        candidate = base / entry
+        if candidate.exists():
+            return True
+    return False
+
+
+def _resolve_symlinked_dir(
+    base: Path, files_root: Optional[Path]
+) -> Path:
+    """Resolve a Flatpak-sandbox symlink to its host path when needed."""
+    try:
+        if base.is_symlink():
+            target = Path(os.readlink(base))
+            text = str(target)
+            if not target.is_absolute():
+                return (base.parent / target).resolve()
+            if files_root is not None and (text == "/app" or text.startswith("/app/")):
+                return Path(str(files_root) + text[len("/app") :])
+            if text == "/var/config":
+                return base.parent
+            if text.startswith("/var/config/"):
+                # Callers pass host ~/.var/app paths; remap only if a link
+                # inside the sandbox points at /var/config itself.
+                return Path(str(base.parent) + text[len("/var/config") :])
+    except OSError:
+        pass
+    return base
+
+
+def command_emulator_available(
+    command: str,
+    emulators: dict[str, dict[str, list[str]]],
+    cores: dict[str, list[str]],
+    env: Mapping[str, str],
+    home: Path,
+    files_root: Optional[Path],
+) -> bool:
+    """Whether every emulator/core placeholder in one ES-DE command is installed."""
+    tokens = re.findall(r"%EMULATOR_([A-Za-z0-9_-]+)%", command)
+    if not tokens:
+        return False
+    for token in tokens:
+        rules = emulators.get(token.upper())
+        if not rules:
+            return False
+        available = False
+        for entry in rules.get("staticpath", []):
+            if _path_exists_with_glob(_sandbox_path(entry, env, home, files_root)):
+                available = True
+                break
+        if not available:
+            for entry in rules.get("systempath", []):
+                if _system_command_exists(entry, env, home, files_root):
+                    available = True
+                    break
+        if not available:
+            return False
+    for match in re.finditer(r"%CORE_([A-Za-z0-9_-]+)%(?:/([^\s\"']+))?", command):
+        name = match.group(1).upper()
+        relative = match.group(2)
+        directories = cores.get(name) or []
+        if not directories:
+            return False
+        found = False
+        for entry in directories:
+            base = _resolve_symlinked_dir(
+                _sandbox_path(entry, env, home, files_root), files_root
+            )
+            if relative:
+                candidate = base / relative.lstrip("/")
+                if _path_exists_with_glob(candidate):
+                    found = True
+                    break
+            elif base.is_dir():
+                found = True
+                break
+        if not found:
+            return False
+    return True
+
+
+def _es_systems_candidates(env: Mapping[str, str], home: Path) -> list[Path]:
     roots: list[Path] = []
-    for base in [*users, Path("/var/lib/flatpak/app")]:
-        root = base / RETRODECK_APP_ID / "current" / "active" / "files" / "retrodeck" / "components" / "es-de" / "share" / "es-de" / "resources" / "systems"
+    files_root = deployment_files_root(env, home)
+    bases: list[Path] = []
+    if files_root is not None:
+        bases.append(files_root / "retrodeck" / "components" / "es-de" / "share" / "es-de" / "resources" / "systems")
+    for base in flatpak_app_bases(env, home):
+        bases.append(
+            base
+            / RETRODECK_APP_ID
+            / "current"
+            / "active"
+            / "files"
+            / "retrodeck"
+            / "components"
+            / "es-de"
+            / "share"
+            / "es-de"
+            / "resources"
+            / "systems"
+        )
+    for systems_dir in bases:
         for flavour in ("linux", "unix"):
-            path = root / flavour / "es_systems.xml"
+            path = systems_dir / flavour / "es_systems.xml"
             if path not in roots:
                 roots.append(path)
     return roots
@@ -463,9 +732,14 @@ def detect(env: Mapping[str, str], *, home: Optional[Path] = None) -> RetroDeckI
         env["HOME"] = str(home)
     home_path = _home(env)
     flatpak = flatpak_command(env)
+    files_root = deployment_files_root(env, home_path)
     config = _config_dir(env)
     marker = config / "retrodeck" / "retrodeck.json"
-    info = RetroDeckInfo(flatpak_available=bool(flatpak), flatpak_path=flatpak)
+    info = RetroDeckInfo(
+        installed=bool(files_root) or marker.is_file(),
+        flatpak_available=bool(flatpak),
+        flatpak_path=flatpak,
+    )
     if not marker.is_file():
         return info
     info.found = True
@@ -503,6 +777,20 @@ def detect(env: Mapping[str, str], *, home: Optional[Path] = None) -> RetroDeckI
     systems: dict[str, RetroDeckSystem] = {}
     found_any = False
     bundled_found = False
+    emulators: dict[str, dict[str, list[str]]] = {}
+    cores: dict[str, list[str]] = {}
+
+    def add_rules(path: Path) -> None:
+        if not path.is_file():
+            return
+        try:
+            rules_text = path.read_text(encoding="utf-8", errors="replace")
+        except OSError as exc:
+            info.warnings.append(f"ES-DE find rules could not be read: {exc}")
+            return
+        parsed_rules = parse_es_find_rules(rules_text)
+        _merge_find_rules((emulators, cores), parsed_rules)
+
     for candidate in _es_systems_candidates(env, home_path):
         if not candidate.is_file():
             continue
@@ -515,8 +803,10 @@ def detect(env: Mapping[str, str], *, home: Optional[Path] = None) -> RetroDeckI
         parsed, warnings = parse_es_systems(xml_text, rom_root=info.roms_dir, location=candidate.name)
         info.warnings.extend(warnings)
         systems.update(parsed)
+        add_rules(candidate.with_name("es_find_rules.xml"))
         break
-    custom = config / "ES-DE" / "custom_systems" / "es_systems.xml"
+    custom_dir = config / "ES-DE" / "custom_systems"
+    custom = custom_dir / "es_systems.xml"
     if custom.is_file():
         found_any = True
         try:
@@ -527,8 +817,16 @@ def detect(env: Mapping[str, str], *, home: Optional[Path] = None) -> RetroDeckI
             parsed, warnings = parse_es_systems(xml_text, rom_root=info.roms_dir, location="custom_systems/es_systems.xml")
             info.warnings.extend(warnings)
             systems.update(parsed)
+        add_rules(custom_dir / "es_find_rules.xml")
     elif bundled_found:
         found_any = True
+    for system in systems.values():
+        system.emulator_available = any(
+            command_emulator_available(
+                command, emulators, cores, env, home_path, files_root
+            )
+            for command in system.commands
+        )
     info.systems = systems
 
     reasons: list[str] = []
@@ -700,3 +998,163 @@ def system_accepts_file(system: RetroDeckSystem, filename: str) -> bool:
         return True
     extension = Path(filename).suffix.lower().lstrip(".")
     return extension in set(system.extensions)
+
+
+def install_retrodeck(
+    env: Mapping[str, str],
+    *,
+    progress=None,
+    log=None,
+    cancel=None,
+) -> dict[str, Any]:
+    """Install RetroDECK from Flathub as a per-user Flatpak."""
+    env_copy = dict(env)
+    flatpak = flatpak_command(env_copy)
+    if not flatpak:
+        raise RecompDeckError(
+            "The flatpak command was not found, so RetroDECK cannot be installed."
+        )
+    steps = [
+        (
+            "Flathub",
+            "Ensuring the Flathub remote is configured...",
+            [
+                flatpak,
+                "remote-add",
+                "--user",
+                "--if-not-exists",
+                "flathub",
+                "https://flathub.org/repo/flathub.flatpakrepo",
+            ],
+        ),
+        (
+            "RetroDECK",
+            "Installing RetroDECK from Flathub...",
+            [
+                flatpak,
+                "install",
+                "--user",
+                "-y",
+                "--noninteractive",
+                "flathub",
+                RETRODECK_APP_ID,
+            ],
+        ),
+    ]
+    tail: list[str] = []
+    for index, (_name, message, command) in enumerate(steps):
+        if cancel is not None and cancel.is_set():
+            raise Cancelled("RetroDECK installation cancelled.")
+        if log:
+            log(message)
+        if progress:
+            progress(0.01 if index == 0 else 0.03, message)
+        try:
+            proc = subprocess.Popen(
+                command,
+                env=env_copy,
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.STDOUT,
+                text=True,
+                errors="replace",
+                start_new_session=True,
+                close_fds=True,
+            )
+        except OSError as exc:
+            raise RecompDeckError(f"Could not run flatpak: {exc}") from exc
+        cancelled = False
+        try:
+            assert proc.stdout is not None
+            for raw_line in proc.stdout:
+                if cancel is not None and cancel.is_set():
+                    cancelled = True
+                    try:
+                        proc.terminate()
+                    except OSError:
+                        pass
+                    break
+                line = raw_line.strip()
+                if not line:
+                    continue
+                tail.append(line)
+                if len(tail) > 40:
+                    tail = tail[-40:]
+                if progress:
+                    match = re.search(r"(\d{1,3})%", line)
+                    if match:
+                        percent = max(0, min(100, int(match.group(1))))
+                        fraction = (percent / 100.0)
+                        if index == 0:
+                            progress(min(0.02, 0.02 * fraction), message)
+                        else:
+                            progress(0.03 + 0.95 * fraction, message)
+                if log and any(
+                    word in line.lower()
+                    for word in ("installing", "downloading", "error", "failed", "installed")
+                ):
+                    log(line[:400])
+            if cancelled:
+                try:
+                    proc.wait(timeout=5)
+                except subprocess.TimeoutExpired:
+                    proc.kill()
+                    proc.wait(timeout=5)
+                raise Cancelled("RetroDECK installation cancelled.")
+            code = proc.wait()
+        finally:
+            try:
+                if proc.stdout is not None:
+                    proc.stdout.close()
+            except Exception:
+                pass
+            try:
+                if proc.poll() is None:
+                    proc.kill()
+                    proc.wait(timeout=5)
+            except Exception:
+                pass
+        if code != 0:
+            detail = " | ".join(tail[-4:])
+            raise RecompDeckError(
+                f"Flatpak could not install RetroDECK (exit code {code})."
+                + (f" {detail}" if detail else "")
+            )
+    info = detect(env_copy)
+    if not info.installed:
+        raise RecompDeckError(
+            "Flatpak finished, but RetroDECK was not found afterwards. Check the Decky logs."
+        )
+    if progress:
+        progress(1.0, "RetroDECK installed.")
+    return {
+        "installed": True,
+        "app_id": RETRODECK_APP_ID,
+        "flatpak": flatpak,
+        "version": "",
+    }
+
+
+def open_retrodeck(env: Mapping[str, str]) -> dict[str, Any]:
+    """Launch RetroDECK through Flatpak for its first-run setup."""
+    env_copy = dict(env)
+    flatpak = flatpak_command(env_copy)
+    if not flatpak:
+        raise RecompDeckError("The flatpak command was not found.")
+    info = detect(env_copy)
+    if not info.installed:
+        raise RecompDeckError("RetroDECK is not installed yet.")
+    command = [flatpak, "run", RETRODECK_APP_ID]
+    try:
+        subprocess.Popen(
+            command,
+            env=env_copy,
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            start_new_session=True,
+            close_fds=True,
+        )
+    except OSError as exc:
+        raise RecompDeckError(f"Could not open RetroDECK: {exc}") from exc
+    return {"launched": True, "kind": "flatpak", "app_id": RETRODECK_APP_ID, "command": command}

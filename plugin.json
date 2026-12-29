@@ -6,10 +6,11 @@
   "publish": {
     "tags": [
       "emulation",
+      "retrodeck",
       "romm",
       "utility"
     ],
-    "description": "Install and update RecompLauncher recomps, use RomM ROMs and saves, and add safe RetroDECK emulation shortcuts with controller-friendly Decky QAM navigation.",
+    "description": "Install and update RecompLauncher recomps, browse RomM games and choose a recomp or RetroDECK emulation, manage saves, firmware and RetroDECK from a controller-friendly Decky QAM.",
     "image": ""
   }
 }

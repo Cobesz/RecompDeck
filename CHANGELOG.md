@@ -1,5 +1,33 @@
 # Changelog
 
+## v0.4.0 — Three-tab redesign, RomM game installs and Tender-style Settings
+
+- Redesign the QAM to three tabs: **Updates**, **Install** and **Settings**. The
+  Updates tab is unchanged; the separate Emulation tab is gone.
+- Make **Install** a RomM-driven game list. Games from RomM are grouped and shown
+  with their original platform label; installed recomps and existing
+  RecompDeck/Tender Steam shortcuts are hidden. Expand a game to choose between a
+  native **Recomp** and **RetroDECK emulation**.
+- Label every recomp option **Easy Install**, **Manual** or **Unsupported**, keep
+  the **Show non-Easy recomps** filter (with a hidden-count hint), and show a
+  clear **Emulator not installed** (or unsupported file type) label instead of
+  offering RetroDECK emulation when that system has no installed emulator.
+- Derive emulator availability from ES-DE's `es_systems.xml` commands,
+  `es_find_rules.xml`, bundled RetroDECK components, component symlinks and
+  installed RetroDECK cores/emulators. Reject RetroDECK emulation in the backend
+  when the emulator for that system is not installed.
+- Add RetroDECK installation from Flathub (`flatpak install --user`) with the
+  same setup flow as RecompLauncher: detect installed vs ready, install or open
+  RetroDECK to finish its first-run setup, with a Discover/Bazaar fallback hint.
+  The setup panel now shows both RecompLauncher and RetroDECK cards.
+- Redesign **Settings** after RomM-Tender: a section overview (RomM connection,
+  Save Sync, Firmware & BIOS, RetroDECK, RecompLauncher, Advanced & library)
+  with drill-down sections and edit modals instead of one long scrolling list.
+  RomM sign-in is a modal with pairing-code, password and API-token modes and
+  inline validation; URL, download folder and data folder use edit modals.
+  Save Sync manages saves per installed RetroDECK shortcut in a modal, and
+  RetroDECK settings include install/open/check and shortcut removal.
+
 ## v0.3.0 — RomM, RetroDECK emulation, saves and firmware
 
 - Add optional RomM connection in Settings: server URL, optional insecure SSL for

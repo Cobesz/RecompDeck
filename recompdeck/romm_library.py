@@ -150,7 +150,14 @@ def _hashes(rom: dict[str, Any]) -> dict[str, str]:
     return out
 
 
-def rom_to_entry(rom: dict[str, Any], system: str) -> Optional[dict[str, Any]]:
+def rom_to_entry(
+    rom: dict[str, Any],
+    system: str,
+    *,
+    platform_name: str = "",
+    platform_slug: str = "",
+    platform_fs_slug: str = "",
+) -> Optional[dict[str, Any]]:
     try:
         rom_id = int(rom.get("id"))
     except (TypeError, ValueError):
@@ -196,6 +203,9 @@ def rom_to_entry(rom: dict[str, Any], system: str) -> Optional[dict[str, Any]]:
         "romm_tags": [str(t) for t in (rom.get("tags") or []) if isinstance(t, str)],
         "romm_revision": str(rom.get("revision") or ""),
         "romm_version": str(rom.get("version") or ""),
+        "platform_name": platform_name or str(rom.get("platform_name") or ""),
+        "platform_slug": platform_slug or str(rom.get("platform_slug") or ""),
+        "platform_fs_slug": platform_fs_slug or str(rom.get("platform_fs_slug") or ""),
     }
 
 
@@ -240,6 +250,9 @@ def fetch_library(client: RommClient) -> RommLibraryData:
             continue
         platforms.append(summary)
         platform_id = summary["id"]
+        platform_name = summary["name"]
+        platform_slug = summary["slug"]
+        platform_fs_slug = summary["fs_slug"]
         offset = 0
         while len(roms) < MAX_ROMS:
             page = client.list_roms([platform_id], limit=PAGE_SIZE, offset=offset, with_files=False)
@@ -249,7 +262,13 @@ def fetch_library(client: RommClient) -> RommLibraryData:
             for raw in items:
                 if not isinstance(raw, dict):
                     continue
-                entry = rom_to_entry(raw, system)
+                entry = rom_to_entry(
+                    raw,
+                    system,
+                    platform_name=platform_name,
+                    platform_slug=platform_slug,
+                    platform_fs_slug=platform_fs_slug,
+                )
                 if entry is not None:
                     roms.append(entry)
             if len(items) < PAGE_SIZE:

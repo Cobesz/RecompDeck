@@ -178,6 +178,7 @@ class RecompService:
         self._retrodeck_roms: list[dict] = []
         self._combined_roms: list[dict] = []
         self._emulation_games: list[dict] = []
+        self._install_groups: list[dict] = []
         self._emulation_store = emulation_lib.EmulationShortcutStore(self.settings_dir)
 
     # ---- launcher state ----
@@ -705,11 +706,15 @@ class RecompService:
         if lib is None:
             roms_list, source = self._roms_for_matching(None)
             games = emulation_lib.build_games(roms_list, self._retrodeck, [], {})
+            install_groups = emulation_lib.build_install_games(
+                self._romm_roms, roms_list, self._retrodeck, [], {}
+            )
             with self._lock:
                 self._candidates = []
                 self._update_results = {}
                 self._roms_source = source
                 self._emulation_games = games
+                self._install_groups = install_groups
                 self._last_refresh = int(time.time())
                 self._refresh_error = None
             return self.get_snapshot()
@@ -731,6 +736,9 @@ class RecompService:
             else []
         )
         games = emulation_lib.build_games(roms_list, self._retrodeck, candidates, lib.installed)
+        install_groups = emulation_lib.build_install_games(
+            self._romm_roms, roms_list, self._retrodeck, candidates, lib.installed
+        )
         with self._lock:
             if catalog_data is not None:
                 self._last_catalog = catalog_data
@@ -738,6 +746,7 @@ class RecompService:
             self._candidates = candidates
             self._roms_source = source
             self._emulation_games = games
+            self._install_groups = install_groups
             self._last_refresh = int(time.time())
             self._refresh_error = refresh_error
         return self.get_snapshot()
@@ -764,13 +773,18 @@ class RecompService:
             if catalog and lib is not None
             else []
         )
+        installed_map = lib.installed if lib is not None else {}
         games = emulation_lib.build_games(
-            roms_list, self._retrodeck, candidates, lib.installed if lib is not None else {}
+            roms_list, self._retrodeck, candidates, installed_map
+        )
+        install_groups = emulation_lib.build_install_games(
+            self._romm_roms, roms_list, self._retrodeck, candidates, installed_map
         )
         with self._lock:
             self._candidates = candidates
             self._roms_source = source
             self._emulation_games = games
+            self._install_groups = install_groups
         return self.get_snapshot()
 
     def get_snapshot(self) -> dict:
@@ -1051,6 +1065,11 @@ class RecompService:
             )
         if requested_resolved is not None and requested_resolved.name != resolved.name:
             raise RecompDeckError("The selected ROM does not belong to that RetroDECK system.")
+        if not resolved.emulator_available:
+            label = resolved.fullname or resolved.name
+            raise RecompDeckError(
+                f"Emulator for {label} is not installed in RetroDECK."
+            )
         if resolved.folder is None:
             raise RecompDeckError(
                 f"RetroDECK's ROM folder for '{resolved.name}' is not configured."
@@ -1343,6 +1362,11 @@ class RecompService:
             (item for item in self._emulation_games if str(item.get("id") or "") == game_id),
             None,
         )
+        if game is None:
+            game = next(
+                (item for item in self._install_groups if str(item.get("id") or "") == game_id),
+                None,
+            )
         if game is None:
             raise RecompDeckError("This game is no longer in the list. Refresh and try again.")
         selected = str(input_path or game.get("selected_path") or "").strip()
@@ -1678,6 +1702,163 @@ class RecompService:
         return self.jobs.start(
             "firmware", target_id, f"RomM firmware {chosen_id}", work
         )
+
+    # ---- RomM game list for the Install tab ----
+    def list_install_games(
+        self,
+        query: str = "",
+        offset: int = 0,
+        limit: int = 12,
+        include_non_easy: bool = False,
+    ) -> dict:
+        tokens = [token for token in str(query or "").casefold().split() if token]
+        steam_root = steam_dir(self.env)
+        try:
+            markers = emulation_marker_ids(steam_root)
+        except Exception:
+            markers = set()
+        try:
+            tender_names = tender_shortcut_names(steam_root)
+        except Exception:
+            tender_names = set()
+        filtered: list[dict] = []
+        non_easy_total = 0
+        for group in self._install_groups:
+            if group.get("installed_recomp"):
+                continue
+            shortcut_id = str(group.get("id") or "")
+            if shortcut_id in markers:
+                continue
+            candidate_names = [str(group.get("name") or "")]
+            for match in group.get("matches") or []:
+                candidate_names.extend(
+                    [str(match.get("title") or ""), str(match.get("name") or "")]
+                )
+            if any(
+                normalise_shortcut_name(value) in tender_names
+                for value in candidate_names
+                if value
+            ):
+                continue
+            recomps_all = group.get("recomps_all") or []
+            if tokens:
+                parts = [
+                    str(group.get("name") or ""),
+                    str(group.get("system") or ""),
+                    str(group.get("platform_name") or ""),
+                    str(group.get("platform_slug") or ""),
+                    str(group.get("retrodeck_system") or ""),
+                    str(group.get("emulator_label") or ""),
+                ]
+                for match in group.get("matches") or []:
+                    parts.extend(
+                        [
+                            str(match.get("name") or ""),
+                            str(match.get("title") or ""),
+                        ]
+                    )
+                for recomp in recomps_all:
+                    parts.append(str(recomp.get("name") or ""))
+                haystack = " ".join(parts).casefold()
+                if not all(token in haystack for token in tokens):
+                    continue
+            non_easy_total += sum(
+                1
+                for item in recomps_all
+                if not (item.get("supported", True) and item.get("easy_install"))
+            )
+            if include_non_easy:
+                recomps = list(recomps_all)
+            else:
+                recomps = [
+                    item
+                    for item in recomps_all
+                    if item.get("supported", True) and item.get("easy_install")
+                ]
+            hidden_non_easy = len(recomps_all) - len(recomps)
+            item = copy.deepcopy(group)
+            item.pop("recomps_all", None)
+            item["recomps"] = copy.deepcopy(recomps)
+            item["hidden_non_easy_recomps"] = hidden_non_easy
+            item["include_non_easy"] = bool(include_non_easy)
+            item["has_easy_recomp"] = bool(group.get("has_easy_recomp"))
+            filtered.append(item)
+        total = len(filtered)
+        try:
+            off = max(0, int(offset))
+        except (TypeError, ValueError):
+            off = 0
+        try:
+            lim = max(1, min(50, int(limit)))
+        except (TypeError, ValueError):
+            lim = 12
+        signed_in = bool(self._romm_public().get("signed_in"))
+        return {
+            "items": filtered[off : off + lim],
+            "total": total,
+            "offset": off,
+            "limit": lim,
+            "include_non_easy": bool(include_non_easy),
+            "romm_signed_in": signed_in,
+            "romm_configured": bool(str(self.settings.data.get("romm_url") or "").strip()),
+            "romm_error": self._romm_error,
+            "romm_games": len(self._install_groups),
+            "platforms": len(self._romm_platforms),
+            "non_easy_total": non_easy_total,
+        }
+
+    # ---- RetroDECK installation ----
+    def start_retrodeck_install(self) -> dict:
+        self._configure_launcher()
+        self._refresh_retrodeck()
+        if self._retrodeck.installed:
+            raise RecompDeckError(
+                "RetroDECK is already installed. Open it once to finish setup if needed."
+            )
+        active = any(
+            j.get("target_id") == "retrodeck"
+            and j.get("kind") == "retrodeck-install"
+            and j.get("state") in ("queued", "running")
+            for j in self.jobs.list()
+        )
+        if active:
+            raise RecompDeckError("RetroDECK is already being installed.")
+
+        def work(ctx):
+            ctx.phase("install", "Installing RetroDECK from Flathub...")
+            ctx.progress(0.0, "Installing RetroDECK from Flathub...")
+            try:
+                result = retrodeck_lib.install_retrodeck(
+                    self.env,
+                    progress=ctx.progress,
+                    log=ctx.log,
+                    cancel=ctx.cancel_event,
+                )
+            except Cancelled:
+                raise
+            self._refresh_retrodeck()
+            info = self._retrodeck
+            result["installed"] = bool(info.installed)
+            result["ready"] = bool(info.ready)
+            if info.installed and not info.ready:
+                ctx.log("Installed RetroDECK. Open it once to finish its first-run setup.")
+            ctx.phase(
+                "done",
+                "RetroDECK installed. Open it once to finish setup."
+                if info.installed and not info.ready
+                else "RetroDECK installed.",
+            )
+            ctx.progress(1.0, "RetroDECK installed.")
+            return result
+
+        return self.jobs.start("retrodeck-install", "retrodeck", "RetroDECK", work)
+
+    def open_retrodeck(self) -> dict:
+        self._configure_launcher()
+        self._refresh_retrodeck()
+        if not self._retrodeck.installed:
+            raise RecompDeckError("RetroDECK is not installed yet.")
+        return retrodeck_lib.open_retrodeck(self.env)
 
     def start_update(
         self,
@@ -2057,6 +2238,7 @@ class RecompService:
                 self._update_results = {}
                 self._candidates = []
                 self._emulation_games = []
+                self._install_groups = []
                 self._last_refresh = None
                 self._refresh_error = None
             self._configure_launcher()
@@ -2071,6 +2253,7 @@ class RecompService:
                 self._romm_from_cache = False
                 self._candidates = []
                 self._emulation_games = []
+                self._install_groups = []
                 self._last_refresh = None
         return self.get_snapshot()
 

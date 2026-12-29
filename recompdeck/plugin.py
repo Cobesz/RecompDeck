@@ -233,3 +233,27 @@ class Plugin:
     async def start_firmware_download(self, firmware_id: int) -> dict:
         service = await self._call(self._ensure_service)
         return await self._call(service.start_firmware_download, int(firmware_id))
+
+    async def list_install_games(
+        self,
+        query: str = "",
+        offset: int = 0,
+        limit: int = 12,
+        include_non_easy: bool = False,
+    ) -> dict:
+        service = await self._call(self._ensure_service)
+        return await self._call(
+            service.list_install_games,
+            query,
+            int(offset),
+            int(limit),
+            bool(include_non_easy),
+        )
+
+    async def install_retrodeck(self) -> dict:
+        service = await self._call(self._ensure_service)
+        return await self._call(service.start_retrodeck_install)
+
+    async def open_retrodeck(self) -> dict:
+        service = await self._call(self._ensure_service)
+        return await self._call(service.open_retrodeck)

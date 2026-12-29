@@ -2,8 +2,11 @@ import { callable, definePlugin } from "@decky/api";
 import {
   ButtonItem,
   ConfirmModal,
+  DialogButton,
+  Field,
   Focusable,
   GamepadButton,
+  ModalRoot,
   NavEntryPositionPreferences,
   PanelSection,
   PanelSectionRow,
@@ -20,9 +23,19 @@ import {
   useState,
   type ComponentProps,
   type ComponentType,
+  type ReactNode,
   type RefObject,
 } from "react";
-import { FaCheck, FaChevronDown, FaChevronUp, FaDownload, FaSyncAlt, FaTrashAlt } from "react-icons/fa";
+import {
+  FaCheck,
+  FaChevronDown,
+  FaChevronLeft,
+  FaChevronRight,
+  FaChevronUp,
+  FaDownload,
+  FaSyncAlt,
+  FaTrashAlt,
+} from "react-icons/fa";
 
 
 type Job = {
@@ -226,10 +239,12 @@ type RetroDeckSystemInfo = {
   fullname: string;
   rom_dir: string | null;
   extensions: string[];
+  emulator_available: boolean;
 };
 
 type RetroDeckInfo = {
   found: boolean;
+  installed: boolean;
   ready: boolean;
   flatpak_available: boolean;
   home_dir: string | null;
@@ -242,20 +257,40 @@ type RetroDeckInfo = {
   warnings: string[];
 };
 
-type EmulationGame = {
+type InstallGame = {
   id: string;
   name: string;
   system: string;
-  retrodeck_system: string;
+  retrodeck_system: string | null;
+  platform_name: string;
+  platform_slug: string;
+  platform_fs_slug: string;
+  romm_id: number | null;
+  romm_ids: number[];
   selected_path: string;
   matches: RomMatch[];
-  has_recomp: boolean;
-  recomp_candidates: { id: string; name: string; supported?: boolean }[];
-  installed_recomps: { id: string; name: string; installed?: boolean }[];
-  romm_id?: number | null;
-  romm_ids?: number[];
-  in_steam: boolean;
-  in_steam_via: "recompdeck" | "tender" | null;
+  recomps: Candidate[];
+  has_easy_recomp: boolean;
+  hidden_non_easy_recomps: number;
+  include_non_easy: boolean;
+  installed_recomp: boolean;
+  emulator_available: boolean;
+  emulator_reason: string;
+  emulator_label: string;
+};
+
+type InstallList = {
+  items: InstallGame[];
+  total: number;
+  offset: number;
+  limit: number;
+  include_non_easy: boolean;
+  romm_signed_in: boolean;
+  romm_configured: boolean;
+  romm_error: string | null;
+  romm_games: number;
+  platforms: number;
+  non_easy_total: number;
 };
 
 type EmulationShortcut = {
@@ -268,14 +303,6 @@ type EmulationShortcut = {
   created_at: number;
   updated_at: number;
   in_steam: boolean;
-};
-
-type EmulationList = {
-  items: EmulationGame[];
-  total: number;
-  offset: number;
-  limit: number;
-  available: boolean;
 };
 
 type Snapshot = {
@@ -347,7 +374,16 @@ const rommSignInPassword = callable<
 const rommSignInToken = callable<[string, string, boolean], Snapshot>("romm_sign_in_token");
 const rommSignInPairing = callable<[string, string, boolean], Snapshot>("romm_sign_in_pairing");
 const rommSignOut = callable<[], Snapshot>("romm_sign_out");
-const listEmulation = callable<[string, number, number], EmulationList>("list_emulation");
+const listInstallGames = callable<
+  [string, number, number, boolean],
+  InstallList
+>("list_install_games");
+const installRetrodeck = callable<[], Job>("install_retrodeck");
+const openRetrodeck = callable<
+  [],
+  { launched: boolean; kind: string; app_id: string; command: string[] }
+>("open_retrodeck");
+const getJob = callable<[string, boolean], Job | null>("get_job");
 const startEmulation = callable<[string, string, string], Job>("start_emulation");
 const removeEmulation = callable<[string], Job>("remove_emulation");
 const getEmulationSaves = callable<
@@ -365,8 +401,15 @@ const startSaveDownload = callable<
 const listFirmware = callable<[string, number], FirmwareList>("list_firmware");
 const startFirmwareDownload = callable<[number], Job>("start_firmware_download");
 
-type Tab = "updates" | "install" | "emulation" | "settings";
-const TAB_ORDER: Tab[] = ["updates", "install", "emulation", "settings"];
+type Tab = "updates" | "install" | "settings";
+const TAB_ORDER: Tab[] = ["updates", "install", "settings"];
+type SettingsSectionId =
+  | "connections"
+  | "saves"
+  | "firmware"
+  | "retrodeck"
+  | "launcher"
+  | "advanced";
 const INSTALL_PAGE_SIZE = 8;
 const PLATFORM_LABELS: Record<string, string> = {
   snes: "SNES",
@@ -404,18 +447,6 @@ function platformLabel(origin: string): string {
 function truncate(text: string, max: number): string {
   const clean = text.replace(/\s+/g, " ").trim();
   return clean.length > max ? `${clean.slice(0, max).trimEnd()}…` : clean;
-}
-
-function candidateHaystack(candidate: Candidate): string {
-  const parts = [candidate.name, candidate.game, candidate.author, candidate.origin, candidate.blurb || ""];
-  for (const input of candidate.inputs ?? []) {
-    parts.push(input.label, input.id, baseName(input.selected_path || ""));
-    for (const match of input.matches ?? []) {
-      parts.push(match.name, match.title, baseName(match.path || ""));
-    }
-  }
-  parts.push(candidate.input_label || "", baseName(candidate.selected_path || ""));
-  return parts.join(" ").toLowerCase();
 }
 
 function errorText(err: unknown): string {
@@ -546,6 +577,28 @@ const unsupportedPillStyle = {
   background: "rgba(255,107,107,0.16)",
   color: "#ffb4ab",
 };
+const warningPillStyle = {
+  ...pillStyle,
+  background: "rgba(255,178,83,0.16)",
+  color: "#ffd08a",
+};
+const choiceBoxStyle = {
+  marginTop: 8,
+  padding: "8px 9px 10px",
+  borderRadius: 8,
+  border: "1px solid rgba(255,255,255,0.09)",
+  background: "rgba(255,255,255,0.03)",
+};
+const settingsRowStyle = {
+  display: "flex",
+  alignItems: "center",
+  gap: 8,
+  padding: "10px 4px",
+  minHeight: 48,
+  borderBottom: "1px solid rgba(255,255,255,0.08)",
+  borderRadius: 6,
+  cursor: "pointer",
+};
 const inSteamStyle = {
   ...inlineButtonStyle,
   cursor: "default",
@@ -664,6 +717,47 @@ function confirmEmulationSteam(
   });
 }
 
+function confirmInstallRetrodeck(): Promise<boolean> {
+  return new Promise((resolve) => {
+    let settled = false;
+    const finish = (value: boolean) => {
+      if (!settled) {
+        settled = true;
+        resolve(value);
+      }
+    };
+    const modal = showModal(
+      <ConfirmModal
+        strTitle="Install RetroDECK from Flathub?"
+        strDescription={
+          <div style={{ textAlign: "left" }}>
+            <p style={{ marginTop: 0 }}>
+              RecompDeck will install <b>RetroDECK</b> as a Flatpak from Flathub. This
+              downloads several gigabytes and needs an internet connection.
+            </p>
+            <p>
+              After installing, open RetroDECK once and finish its first-run setup so
+              RecompDeck can detect its systems and emulators. You can also install it
+              from Discover or Bazaar instead.
+            </p>
+            <p style={{ marginBottom: 0 }}>
+              Nothing else on this device is changed.
+            </p>
+          </div>
+        }
+        strOKButtonText="Install from Flathub"
+        strCancelButtonText="Cancel"
+        onOK={() => finish(true)}
+        onCancel={() => finish(false)}
+        onEscKeypress={() => finish(false)}
+      />,
+      undefined,
+      { bNeverPopOut: true },
+    );
+    modal.ClosedPromise.then(() => finish(false));
+  });
+}
+
 function confirmRemoveEmulation(name: string): Promise<boolean> {
   return new Promise((resolve) => {
     let settled = false;
@@ -685,46 +779,6 @@ function confirmRemoveEmulation(name: string): Promise<boolean> {
           </div>
         }
         strOKButtonText="Remove shortcut"
-        strCancelButtonText="Cancel"
-        onOK={() => finish(true)}
-        onCancel={() => finish(false)}
-        onEscKeypress={() => finish(false)}
-      />,
-      undefined,
-      { bNeverPopOut: true },
-    );
-    modal.ClosedPromise.then(() => finish(false));
-  });
-}
-
-function confirmDownloadSave(
-  serverName: string,
-  localName: string,
-): Promise<boolean> {
-  return new Promise((resolve) => {
-    let settled = false;
-    const finish = (value: boolean) => {
-      if (!settled) {
-        settled = true;
-        resolve(value);
-      }
-    };
-    const modal = showModal(
-      <ConfirmModal
-        strTitle={`Download ${serverName}?`}
-        strDescription={
-          <div style={{ textAlign: "left" }}>
-            <p style={{ marginTop: 0 }}>
-              RecompDeck will download this RomM save into RetroDECK&apos;s save folder as{" "}
-              <b>{localName || serverName}</b>.
-            </p>
-            <p style={{ marginBottom: 0 }}>
-              If a different local save with that name exists, it is backed up first. A local
-              save that matches the download is left unchanged.
-            </p>
-          </div>
-        }
-        strOKButtonText="Download save"
         strCancelButtonText="Cancel"
         onOK={() => finish(true)}
         onCancel={() => finish(false)}
@@ -812,6 +866,586 @@ function confirmDelete(name: string, inSteam: boolean, local: boolean): Promise<
     );
     modal.ClosedPromise.then(() => finish(false));
   });
+}
+
+type ModalShellProps = {
+  title: string;
+  error?: string | null;
+  note?: string | null;
+  busy?: boolean;
+  submitLabel?: string;
+  submitDisabled?: boolean;
+  onSubmit?: () => void;
+  closeModal?: () => void;
+  children?: ReactNode;
+};
+
+function ModalShell({
+  title,
+  error,
+  note,
+  busy = false,
+  submitLabel = "Save",
+  submitDisabled = false,
+  onSubmit,
+  closeModal,
+  children,
+}: ModalShellProps) {
+  const cancel = () => {
+    if (!busy) closeModal?.();
+  };
+  return (
+    <ModalRoot
+      {...(closeModal !== undefined ? { closeModal } : {})}
+      onCancel={cancel}
+      onEscKeypress={cancel}
+      bDisableBackgroundDismiss={busy}
+      {...(onSubmit
+        ? {
+            onOK: () => {
+              if (!submitDisabled && !busy) onSubmit();
+            },
+            bOKDisabled: Boolean(submitDisabled || busy),
+            bCloseAfterOK: false,
+          }
+        : {})}
+    >
+      <div style={{ padding: 16, minWidth: 300, maxWidth: 520, boxSizing: "border-box" }}>
+        <div style={{ fontSize: 16, fontWeight: 700, marginBottom: 10, color: "#fff" }}>
+          {title}
+        </div>
+        {children}
+        {error && (
+          <div
+            role="alert"
+            style={{
+              color: "#ffb4ab",
+              fontSize: 12,
+              marginTop: 10,
+              overflowWrap: "anywhere",
+            }}
+          >
+            {error}
+          </div>
+        )}
+        {note && <div style={{ ...muted, marginTop: 8 }}>{note}</div>}
+        <Focusable flow-children="right" style={{ display: "flex", gap: 8, marginTop: 14 }}>
+          {onSubmit ? (
+            <>
+              <DialogButton
+                style={{ flex: 1, minWidth: 0 }}
+                disabled={Boolean(submitDisabled || busy)}
+                onClick={() => {
+                  if (!submitDisabled && !busy) onSubmit();
+                }}
+              >
+                {busy ? "Please wait..." : submitLabel}
+              </DialogButton>
+              <DialogButton style={{ flex: 1, minWidth: 0 }} disabled={busy} onClick={cancel}>
+                Cancel
+              </DialogButton>
+            </>
+          ) : (
+            <DialogButton style={{ flex: 1, minWidth: 0 }} disabled={busy} onClick={cancel}>
+              Close
+            </DialogButton>
+          )}
+        </Focusable>
+      </div>
+    </ModalRoot>
+  );
+}
+
+function TextInputModal({
+  title,
+  label,
+  initial,
+  placeholder,
+  description,
+  allowEmpty = false,
+  password = false,
+  submitLabel = "Save",
+  onSave,
+  closeModal,
+}: {
+  title: string;
+  label?: string;
+  initial: string;
+  placeholder?: string;
+  description?: string;
+  allowEmpty?: boolean;
+  password?: boolean;
+  submitLabel?: string;
+  onSave: (value: string) => Promise<void>;
+  closeModal?: () => void;
+}) {
+  const [value, setValue] = useState(initial);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const canSubmit = allowEmpty || value.trim() !== "";
+  const submit = async () => {
+    if (!canSubmit || busy) return;
+    setBusy(true);
+    setError(null);
+    try {
+      await onSave(value.trim());
+      closeModal?.();
+    } catch (err) {
+      setError(errorText(err));
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <ModalShell
+      title={title}
+      error={error}
+      busy={busy}
+      submitDisabled={!canSubmit}
+      submitLabel={submitLabel}
+      onSubmit={() => void submit()}
+      closeModal={closeModal}
+    >
+      <TextField
+        focusOnMount={true}
+        label={label ?? title}
+        description={description}
+        placeholder={placeholder}
+        value={value}
+        bIsPassword={password}
+        onChange={(e) => setValue(e.currentTarget.value)}
+      />
+    </ModalShell>
+  );
+}
+
+type SignInMode = "pairing" | "password" | "token";
+
+function ConnectRommModal({
+  url,
+  allowInsecureSsl,
+  onConnectPassword,
+  onConnectToken,
+  onConnectPairing,
+  closeModal,
+}: {
+  url: string;
+  allowInsecureSsl: boolean;
+  onConnectPassword: (
+    username: string,
+    password: string,
+    url: string,
+    ssl: boolean,
+  ) => Promise<void>;
+  onConnectToken: (token: string, url: string, ssl: boolean) => Promise<void>;
+  onConnectPairing: (code: string, url: string, ssl: boolean) => Promise<void>;
+  closeModal?: () => void;
+}) {
+  const [mode, setMode] = useState<SignInMode>("pairing");
+  const [username, setUsername] = useState("");
+  const [password, setPassword] = useState("");
+  const [token, setToken] = useState("");
+  const [pairing, setPairing] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const hasUrl = url.trim() !== "";
+  const ready =
+    hasUrl &&
+    (mode === "pairing"
+      ? pairing.trim() !== ""
+      : mode === "token"
+        ? token.trim() !== ""
+        : username.trim() !== "" && password !== "");
+  const submit = async () => {
+    if (!ready || busy) return;
+    setBusy(true);
+    setError(null);
+    try {
+      if (mode === "pairing") {
+        await onConnectPairing(pairing.trim(), url, allowInsecureSsl);
+      } else if (mode === "token") {
+        await onConnectToken(token.trim(), url, allowInsecureSsl);
+      } else {
+        await onConnectPassword(username.trim(), password, url, allowInsecureSsl);
+      }
+      closeModal?.();
+    } catch (err) {
+      setError(errorText(err));
+    } finally {
+      setBusy(false);
+    }
+  };
+  const modeButton = (id: SignInMode, label: string) => {
+    const active = mode === id;
+    return (
+      <Focusable
+        role="button"
+        aria-pressed={active}
+        className="recompdeck-focus-ring"
+        onClick={() => {
+          if (busy) return;
+          setMode(id);
+          setError(null);
+        }}
+        onActivate={() => {
+          if (busy) return;
+          setMode(id);
+          setError(null);
+        }}
+        style={{
+          flex: 1,
+          minWidth: 0,
+          textAlign: "center",
+          padding: "6px 4px",
+          borderRadius: 5,
+          border: active
+            ? "1px solid rgba(102,192,244,0.72)"
+            : "1px solid rgba(255,255,255,0.10)",
+          background: active ? "rgba(38,111,158,0.55)" : "rgba(255,255,255,0.04)",
+          color: active ? "#ffffff" : "#a7b7c5",
+          fontSize: 11,
+          fontWeight: 600,
+          cursor: "pointer",
+        }}
+      >
+        {label}
+      </Focusable>
+    );
+  };
+  return (
+    <ModalShell
+      title="Sign in to RomM"
+      error={error}
+      busy={busy}
+      submitLabel="Sign in"
+      submitDisabled={!ready}
+      onSubmit={() => void submit()}
+      closeModal={closeModal}
+      note={
+        hasUrl
+          ? `Server: ${url}${allowInsecureSsl ? " · insecure SSL allowed" : ""}`
+          : "Set the RomM server URL first in Settings → RomM connection."
+      }
+    >
+      <Focusable flow-children="right" style={{ display: "flex", gap: 5, marginBottom: 10 }}>
+        {modeButton("pairing", "Pairing code")}
+        {modeButton("password", "Password")}
+        {modeButton("token", "API token")}
+      </Focusable>
+      {mode === "pairing" && (
+        <TextField
+          focusOnMount={true}
+          label="Pairing code"
+          description="Create a short-lived code in RomM under Settings → API Tokens → Pair."
+          placeholder="ABCD-EFGH"
+          value={pairing}
+          onChange={(e) => setPairing(e.currentTarget.value)}
+        />
+      )}
+      {mode === "password" && (
+        <>
+          <TextField
+            focusOnMount={true}
+            label="Username"
+            value={username}
+            onChange={(e) => setUsername(e.currentTarget.value)}
+          />
+          <TextField
+            bIsPassword={true}
+            label="Password"
+            description="Used once to create a token; the password is never stored."
+            value={password}
+            onChange={(e) => setPassword(e.currentTarget.value)}
+          />
+        </>
+      )}
+      {mode === "token" && (
+        <TextField
+          focusOnMount={true}
+          bIsPassword={true}
+          label="Client API token"
+          description="For OIDC/SSO accounts. Stored only on this device."
+          value={token}
+          onChange={(e) => setToken(e.currentTarget.value)}
+        />
+      )}
+    </ModalShell>
+  );
+}
+
+function SaveManagerModal({
+  gameId,
+  name,
+  romPath,
+  rommId,
+  closeModal,
+}: {
+  gameId: string;
+  name: string;
+  romPath: string;
+  rommId: number | null;
+  closeModal?: () => void;
+}) {
+  const [info, setInfo] = useState<SavesInfo | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [message, setMessage] = useState<string | null>(null);
+  const [pendingDownload, setPendingDownload] = useState<RemoteSave | null>(null);
+
+  const load = async () => {
+    try {
+      const next = await getEmulationSaves(gameId, romPath, rommId);
+      setInfo(next);
+      setError(null);
+    } catch (err) {
+      setError(errorText(err));
+      setInfo(null);
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  useEffect(() => {
+    void load();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [gameId, romPath, rommId]);
+
+  const waitForJob = async (job: Job) => {
+    if (!job || !job.id) return;
+    for (let attempt = 0; attempt < 240; attempt += 1) {
+      await new Promise((resolve) => window.setTimeout(resolve, 500));
+      const current = await getJob(job.id, false);
+      if (!current) return;
+      if (current.state === "error") {
+        throw new Error(current.error || "The save sync job failed.");
+      }
+      if (current.state === "cancelled") {
+        throw new Error("The save sync job was cancelled.");
+      }
+      if (current.state === "done") return;
+      setMessage(current.message || `${Math.round(current.progress * 100)}%`);
+    }
+    throw new Error("The save sync job did not finish in time.");
+  };
+
+  const run = async (start: () => Promise<Job>, initialMessage: string) => {
+    if (busy) return;
+    setBusy(true);
+    setError(null);
+    setMessage(initialMessage);
+    try {
+      const job = await start();
+      await waitForJob(job);
+      await load();
+    } catch (err) {
+      setError(errorText(err));
+    } finally {
+      setBusy(false);
+      setMessage(null);
+      setPendingDownload(null);
+    }
+  };
+
+  const upload = (localName: string) => {
+    void run(
+      () => startSaveUpload(gameId, romPath, localName, rommId),
+      `Uploading ${localName}...`,
+    );
+  };
+  const download = (save: RemoteSave) => {
+    void run(
+      () => startSaveDownload(gameId, romPath, save.id, rommId),
+      `Downloading ${save.file_name}...`,
+    );
+  };
+
+  return (
+    <ModalShell title={`Saves · ${name}`} error={error} busy={busy} note={message} closeModal={closeModal}>
+      <div style={{ maxHeight: "52vh", overflowY: "auto", paddingRight: 2 }}>
+        {loading ? (
+          <div style={muted}>Loading saves...</div>
+        ) : info ? (
+          <>
+            {info.error && <div style={warningStyle}>{info.error}</div>}
+            <div style={{ fontSize: 11, fontWeight: 600, color: "#dce6ef", marginBottom: 4 }}>
+              Local saves{info.target_dir ? ` · ${info.target_dir}` : ""}
+            </div>
+            {info.local.length === 0 ? (
+              <div style={muted}>No local saves found for this ROM.</div>
+            ) : (
+              info.local.map((localSave) => (
+                <div
+                  key={localSave.name}
+                  style={{
+                    display: "flex",
+                    alignItems: "center",
+                    gap: 6,
+                    flexWrap: "wrap",
+                    marginBottom: 5,
+                  }}
+                >
+                  <div style={{ flex: 1, minWidth: 120 }}>
+                    <div style={{ fontSize: 11, color: "#dce6ef", overflowWrap: "anywhere" }}>
+                      {localSave.name}
+                    </div>
+                    <div style={muted}>
+                      {humanSize(localSave.size)}
+                      {localSave.content_hash ? ` · ${localSave.content_hash.slice(0, 8)}` : ""}
+                    </div>
+                  </div>
+                  <Focusable
+                    role="button"
+                    aria-label={`Upload ${localSave.name} to RomM`}
+                    className="recompdeck-focus-ring"
+                    onClick={() => upload(localSave.name)}
+                    onActivate={() => upload(localSave.name)}
+                    style={{ ...smallButtonStyle, opacity: busy ? 0.45 : 1 }}
+                  >
+                    Upload to RomM
+                  </Focusable>
+                </div>
+              ))
+            )}
+            <div
+              style={{
+                fontSize: 11,
+                fontWeight: 600,
+                color: "#dce6ef",
+                marginTop: 8,
+                marginBottom: 4,
+              }}
+            >
+              RomM saves
+            </div>
+            {info.remote.length === 0 ? (
+              <div style={muted}>
+                No RomM saves for this ROM yet. Upload a local save to create a backup on RomM.
+              </div>
+            ) : (
+              info.remote.map((remoteSave) => {
+                const confirming = pendingDownload?.id === remoteSave.id;
+                return (
+                  <div key={remoteSave.id} style={{ marginBottom: 6 }}>
+                    <div style={{ display: "flex", alignItems: "center", gap: 6, flexWrap: "wrap" }}>
+                      <div style={{ flex: 1, minWidth: 120 }}>
+                        <div style={{ fontSize: 11, color: "#dce6ef", overflowWrap: "anywhere" }}>
+                          {remoteSave.file_name}
+                        </div>
+                        <div style={muted}>
+                          {remoteSave.emulator || "save"}
+                          {remoteSave.slot ? ` · ${remoteSave.slot}` : ""}
+                          {remoteSave.file_size_bytes
+                            ? ` · ${humanSize(remoteSave.file_size_bytes)}`
+                            : ""}
+                          {remoteSave.updated_at ? ` · ${remoteSave.updated_at.slice(0, 10)}` : ""}
+                        </div>
+                        {remoteSave.local_name && (
+                          <div style={muted}>Restores as {remoteSave.local_name}</div>
+                        )}
+                      </div>
+                      <Focusable
+                        role="button"
+                        aria-label={`Download ${remoteSave.file_name} from RomM`}
+                        className="recompdeck-focus-ring"
+                        onClick={() => setPendingDownload(remoteSave)}
+                        onActivate={() => setPendingDownload(remoteSave)}
+                        style={{ ...smallButtonStyle, opacity: busy ? 0.45 : 1 }}
+                      >
+                        Download save
+                      </Focusable>
+                    </div>
+                    {confirming && (
+                      <div
+                        style={{
+                          marginTop: 5,
+                          padding: "6px 8px",
+                          borderRadius: 6,
+                          background: "rgba(255,178,83,0.10)",
+                          border: "1px solid rgba(255,178,83,0.30)",
+                        }}
+                      >
+                        <div style={{ ...muted, marginBottom: 5 }}>
+                          Download into RetroDECK&apos;s save folder? A different local save with
+                          this name is backed up first.
+                        </div>
+                        <Focusable flow-children="right" style={{ display: "flex", gap: 6 }}>
+                          <Focusable
+                            role="button"
+                            className="recompdeck-focus-ring"
+                            onClick={() => download(remoteSave)}
+                            onActivate={() => download(remoteSave)}
+                            style={{ ...smallButtonStyle, marginTop: 0 }}
+                          >
+                            Confirm download
+                          </Focusable>
+                          <Focusable
+                            role="button"
+                            className="recompdeck-focus-ring"
+                            onClick={() => setPendingDownload(null)}
+                            onActivate={() => setPendingDownload(null)}
+                            style={{ ...smallButtonStyle, marginTop: 0 }}
+                          >
+                            Cancel
+                          </Focusable>
+                        </Focusable>
+                      </div>
+                    )}
+                  </div>
+                );
+              })
+            )}
+            <div style={{ ...muted, marginTop: 8 }}>
+              Uploading creates a new backup version on RomM. Downloading backs up a different
+              local save before replacing it.
+            </div>
+          </>
+        ) : (
+          <div style={muted}>Saves could not be loaded.</div>
+        )}
+      </div>
+    </ModalShell>
+  );
+}
+
+function SettingsNavRow({
+  title,
+  summary,
+  onOpen,
+}: {
+  title: string;
+  summary: string;
+  onOpen: () => void;
+}) {
+  return (
+    <Focusable
+      role="button"
+      aria-label={`${title}: ${summary}`}
+      className="recompdeck-focus-ring recompdeck-row-focus"
+      onClick={onOpen}
+      onActivate={onOpen}
+      style={settingsRowStyle}
+    >
+      <div style={{ flex: 1, minWidth: 0 }}>
+        <div style={{ color: "#f0f6fa", fontSize: 13, fontWeight: 600 }}>{title}</div>
+        <div
+          style={{
+            color: "#9fb0be",
+            fontSize: 11,
+            marginTop: 2,
+            overflow: "hidden",
+            textOverflow: "ellipsis",
+            whiteSpace: "nowrap",
+          }}
+        >
+          {summary}
+        </div>
+      </div>
+      <span style={{ color: "#8fa4b5", flexShrink: 0 }} aria-hidden="true">
+        <FaChevronRight size={11} />
+      </span>
+    </Focusable>
+  );
 }
 
 type SteamFocusableHandle = {
@@ -1026,21 +1660,18 @@ function PluginTabs({
   onChange,
   updateCount,
   installCount,
-  emulationCount,
   tabNavRefs,
 }: {
   active: Tab;
   onChange: (tab: Tab) => void;
   updateCount: number;
   installCount: number;
-  emulationCount: number;
   tabNavRefs: Record<Tab, RefObject<SteamFocusableHandle | null>>;
 }) {
   const controllerPrompt = useControllerPrompt();
   const items: { id: Tab; label: string; badge?: number }[] = [
     { id: "updates", label: "Updates", badge: updateCount },
     { id: "install", label: "Install", badge: installCount },
-    { id: "emulation", label: "Emulation", badge: emulationCount },
     { id: "settings", label: "Settings" },
   ];
   const showBumpers = controllerPrompt.connected;
@@ -1054,8 +1685,8 @@ function PluginTabs({
         style={{
           display: "grid",
           gridTemplateColumns: showBumpers
-            ? "18px repeat(4, minmax(0, 1fr)) 18px"
-            : "repeat(4, minmax(0, 1fr))",
+            ? "18px repeat(3, minmax(0, 1fr)) 18px"
+            : "repeat(3, minmax(0, 1fr))",
           alignItems: "stretch",
           gap: 3,
           padding: 3,
@@ -1204,7 +1835,9 @@ function JobView({
                     ? "RetroDECK shortcut"
                     : job.kind === "emulation-remove"
                       ? "Remove RetroDECK shortcut"
-                      : "Install"}
+                      : job.kind === "retrodeck-install"
+                        ? "RetroDECK install"
+                        : "Install"}
           : {job.name}
         </b>
       </div>
@@ -1243,27 +1876,51 @@ function JobView({
   );
 }
 
+const TAB_STORAGE_KEY = "recompdeck.tab";
+const SETTINGS_STORAGE_KEY = "recompdeck.settingsSection";
+
+function initialTab(): Tab {
+  try {
+    const value = window.sessionStorage.getItem(TAB_STORAGE_KEY);
+    if (value === "updates" || value === "install" || value === "settings") {
+      return value;
+    }
+  } catch {
+    /* session storage is optional */
+  }
+  return "updates";
+}
+
+function initialSettingsSection(): SettingsSectionId | null {
+  try {
+    const value = window.sessionStorage.getItem(SETTINGS_STORAGE_KEY);
+    if (
+      value === "connections" ||
+      value === "saves" ||
+      value === "firmware" ||
+      value === "retrodeck" ||
+      value === "launcher" ||
+      value === "advanced"
+    ) {
+      return value;
+    }
+  } catch {
+    /* session storage is optional */
+  }
+  return null;
+}
+
 function Content() {
+  const initialTabValue = useRef<Tab>(initialTab());
+  const initialSectionValue = useRef<SettingsSectionId | null>(initialSettingsSection());
   const [snapshot, setSnapshot] = useState<Snapshot | null>(null);
-  const [tab, setTab] = useState<Tab>("updates");
+  const [tab, setTab] = useState<Tab>(initialTabValue.current);
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState(false);
   const [actionError, setActionError] = useState<string | null>(null);
-  const [settingsText, setSettingsText] = useState("");
-  const [settingsTouched, setSettingsTouched] = useState(false);
-  const [rommUrlText, setRommUrlText] = useState("");
-  const [rommDownloadText, setRommDownloadText] = useState("");
-  const [rommSsl, setRommSsl] = useState(false);
-  const [rommTouched, setRommTouched] = useState(false);
-  const [rommUsername, setRommUsername] = useState("");
-  const [rommPassword, setRommPassword] = useState("");
-  const [rommToken, setRommToken] = useState("");
-  const [rommPairing, setRommPairing] = useState("");
-  const [rommAutoSaves, setRommAutoSaves] = useState(false);
-  const [savesFor, setSavesFor] = useState<string | null>(null);
-  const [savesInfo, setSavesInfo] = useState<SavesInfo | null>(null);
-  const [savesLoading, setSavesLoading] = useState(false);
-  const [savesError, setSavesError] = useState<string | null>(null);
+  const [settingsSection, setSettingsSection] = useState<SettingsSectionId | null>(
+    initialSectionValue.current,
+  );
   const [firmwareQuery, setFirmwareQuery] = useState("");
   const [firmwareItems, setFirmwareItems] = useState<FirmwareItem[]>([]);
   const [firmwareTotal, setFirmwareTotal] = useState(0);
@@ -1271,49 +1928,43 @@ function Content() {
   const [firmwareLoading, setFirmwareLoading] = useState(false);
   const [firmwareError, setFirmwareError] = useState<string | null>(null);
   const [firmwareLoaded, setFirmwareLoaded] = useState(false);
-  const [emulationQuery, setEmulationQuery] = useState("");
-  const [emulationLimit, setEmulationLimit] = useState(INSTALL_PAGE_SIZE);
-  const [emulationGames, setEmulationGames] = useState<EmulationGame[]>([]);
-  const [emulationTotal, setEmulationTotal] = useState(0);
-  const [emulationLoading, setEmulationLoading] = useState(false);
-  const [emulationError, setEmulationError] = useState<string | null>(null);
-  const [expandedEmulationId, setExpandedEmulationId] = useState<string | null>(null);
-  const [emulationSelected, setEmulationSelected] = useState<Record<string, string>>({});
-  const [showAllRecomps, setShowAllRecomps] = useState(false);
-  const [searchQuery, setSearchQuery] = useState("");
+  const [installQuery, setInstallQuery] = useState("");
   const [installLimit, setInstallLimit] = useState(INSTALL_PAGE_SIZE);
+  const [installGames, setInstallGames] = useState<InstallGame[]>([]);
+  const [installTotal, setInstallTotal] = useState(0);
+  const [installMeta, setInstallMeta] = useState<{
+    romm_games: number;
+    platforms: number;
+    non_easy_total: number;
+    romm_error: string | null;
+  } | null>(null);
+  const [installLoading, setInstallLoading] = useState(false);
+  const [installError, setInstallError] = useState<string | null>(null);
   const [expandedId, setExpandedId] = useState<string | null>(null);
   const [expandedNotesId, setExpandedNotesId] = useState<string | null>(null);
+  const [showNonEasy, setShowNonEasy] = useState(false);
   const [selectedMatches, setSelectedMatches] = useState<Record<string, string>>({});
+  const [selectedRecomps, setSelectedRecomps] = useState<Record<string, string>>({});
   const [prepareChoices, setPrepareChoices] = useState<Record<string, boolean>>({});
   const activeRef = useRef(0);
   const pollingRef = useRef(false);
-  const initialTabChosen = useRef(false);
+  const initialTabChosen = useRef(initialTabValue.current !== "updates");
   const tabNavRefs = useRef<Record<Tab, RefObject<SteamFocusableHandle | null>>>({
     updates: createRef<SteamFocusableHandle>(),
     install: createRef<SteamFocusableHandle>(),
-    emulation: createRef<SteamFocusableHandle>(),
     settings: createRef<SteamFocusableHandle>(),
   });
   const pendingTabFocus = useRef<GamepadButton | null>(null);
   const launcherReady = Boolean(snapshot?.launcher?.installed && snapshot?.launcher?.onboarded);
   const retrodeckReady = Boolean(snapshot?.retrodeck?.ready);
+  const retrodeckInstalled = Boolean(snapshot?.retrodeck?.installed);
   const hasAnyMode = launcherReady || retrodeckReady;
-  const emulationJobsKey = (snapshot?.jobs ?? [])
+  const jobStatesKey = (snapshot?.jobs ?? [])
     .map((job) => `${job.id}:${job.state}`)
     .join("|");
 
   const installSnapshot = (next: Snapshot) => {
     setSnapshot(next);
-    if (!settingsTouched) {
-      setSettingsText(next.settings.data_dir ?? "");
-    }
-    if (!rommTouched) {
-      setRommUrlText(next.settings.romm_url ?? "");
-      setRommDownloadText(next.settings.romm_download_dir ?? "");
-      setRommSsl(Boolean(next.settings.romm_allow_insecure_ssl));
-      setRommAutoSaves(Boolean(next.settings.romm_saves_auto_download));
-    }
     const active = next.jobs.filter((j) => j.state === "queued" || j.state === "running").length;
     if (activeRef.current > 0 && active === 0) {
       void doRefresh(false, true);
@@ -1358,104 +2009,90 @@ function Content() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  const loadEmulationSaves = async (
-    gameId: string,
-    path: string,
-    rommId: number | null,
-  ) => {
-    setSavesLoading(true);
-    setSavesError(null);
+  useEffect(() => {
     try {
-      const info = await getEmulationSaves(gameId, path, rommId);
-      setSavesInfo(info);
-    } catch (err) {
-      setSavesError(errorText(err));
-      setSavesInfo(null);
-    } finally {
-      setSavesLoading(false);
+      window.sessionStorage.setItem(TAB_STORAGE_KEY, tab);
+    } catch {
+      /* session storage is optional */
     }
-  };
+  }, [tab]);
 
-  const loadFirmwareList = async () => {
-    setFirmwareLoading(true);
-    setFirmwareError(null);
+  useEffect(() => {
     try {
-      const result = await listFirmware(firmwareQuery.trim(), 100);
-      setFirmwareItems(result.items);
-      setFirmwareTotal(result.total);
-      setFirmwareBiosDir(result.bios_dir);
-      setFirmwareLoaded(true);
-    } catch (err) {
-      setFirmwareError(errorText(err));
-      setFirmwareLoaded(true);
-    } finally {
-      setFirmwareLoading(false);
+      window.sessionStorage.setItem(
+        SETTINGS_STORAGE_KEY,
+        settingsSection ?? "none",
+      );
+    } catch {
+      /* session storage is optional */
     }
-  };
+  }, [settingsSection]);
 
   useEffect(() => {
     if (!snapshot || initialTabChosen.current) return;
-    if (launcherReady) {
+    if (!launcherReady) {
       initialTabChosen.current = true;
-      return;
+      setTab("install");
     }
-    if (retrodeckReady) {
-      initialTabChosen.current = true;
-      setTab("emulation");
-    }
-  }, [snapshot, launcherReady, retrodeckReady]);
+  }, [snapshot, launcherReady]);
 
   useEffect(() => {
-    if (tab !== "emulation" || !retrodeckReady) return;
+    if (!snapshot) return;
+    if (!snapshot.romm?.signed_in) {
+      setInstallGames([]);
+      setInstallTotal(0);
+      setInstallMeta(null);
+      setInstallError(null);
+      setInstallLoading(false);
+      return;
+    }
     let cancelled = false;
-    setEmulationLoading(true);
-    setEmulationError(null);
-    listEmulation(emulationQuery.trim(), 0, emulationLimit)
+    const onInstallTab = tab === "install";
+    if (onInstallTab) {
+      setInstallLoading(true);
+      setInstallError(null);
+    }
+    listInstallGames(
+      onInstallTab ? installQuery.trim() : "",
+      0,
+      onInstallTab ? installLimit : 1,
+      onInstallTab ? showNonEasy : false,
+    )
       .then((result) => {
         if (cancelled) return;
-        setEmulationGames(result.items);
-        setEmulationTotal(result.total);
+        setInstallTotal(result.total);
+        setInstallMeta({
+          romm_games: result.romm_games,
+          platforms: result.platforms,
+          non_easy_total: result.non_easy_total,
+          romm_error: result.romm_error,
+        });
+        if (onInstallTab) setInstallGames(result.items);
       })
       .catch((err) => {
         if (cancelled) return;
-        setEmulationError(errorText(err));
+        if (onInstallTab) setInstallError(errorText(err));
       })
       .finally(() => {
-        if (!cancelled) setEmulationLoading(false);
+        if (!cancelled && onInstallTab) setInstallLoading(false);
       });
     return () => {
       cancelled = true;
     };
   }, [
     tab,
-    emulationQuery,
-    emulationLimit,
-    retrodeckReady,
-    snapshot?.launcher?.last_refresh,
+    snapshot?.romm?.signed_in,
+    snapshot?.romm?.url,
     snapshot?.romm?.last_refresh,
-    emulationJobsKey,
+    installQuery,
+    installLimit,
+    showNonEasy,
+    snapshot?.launcher?.last_refresh,
+    snapshot?.launcher?.ready,
+    snapshot?.retrodeck?.installed,
+    snapshot?.retrodeck?.ready,
+    jobStatesKey,
   ]);
-
-  useEffect(() => {
-    if (!savesFor) return;
-    const active = (snapshot?.jobs ?? []).some(
-      (job) =>
-        job.target_id === savesFor &&
-        (job.kind === "save-upload" || job.kind === "save-download") &&
-        (job.state === "queued" || job.state === "running"),
-    );
-    if (active) return;
-    const game = emulationGames.find((item) => item.id === savesFor);
-    if (!game) return;
-    const chosenPath = emulationSelected[game.id] ?? game.selected_path;
-    const match = game.matches.find((item) => item.path === chosenPath) ?? game.matches[0];
-    const rommId = match?.romm_id ?? game.romm_id ?? null;
-    if (!rommId) return;
-    void loadEmulationSaves(savesFor, chosenPath, rommId);
-    // Intentionally tied to save job state changes; the button handlers also
-    // reload when the selected ROM changes.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [emulationJobsKey]);
 
   useEffect(() => {
     const button = pendingTabFocus.current;
@@ -1513,7 +2150,50 @@ function Content() {
     }
   }
 
+  async function applySettings(patch: Parameters<typeof saveSettings>[0]) {
+    const next = await saveSettings(patch);
+    installSnapshot(next);
+  }
+
+  const loadFirmwareList = async () => {
+    setFirmwareLoading(true);
+    setFirmwareError(null);
+    try {
+      const result = await listFirmware(firmwareQuery.trim(), 100);
+      setFirmwareItems(result.items);
+      setFirmwareTotal(result.total);
+      setFirmwareBiosDir(result.bios_dir);
+      setFirmwareLoaded(true);
+    } catch (err) {
+      setFirmwareError(errorText(err));
+      setFirmwareLoaded(true);
+    } finally {
+      setFirmwareLoading(false);
+    }
+  };
+
+  const switchTab = (next: Tab) => {
+    if (next === "settings" && tab !== "settings") {
+      setSettingsSection(null);
+    }
+    setTab(next);
+  };
+
+  const goSettings = (section: SettingsSectionId | null) => {
+    setSettingsSection(section);
+    setTab("settings");
+  };
+
+  const requestInstallRetrodeck = async () => {
+    if (busy || activeJobs.length > 0) return;
+    const ok = await confirmInstallRetrodeck();
+    if (!ok) return;
+    await withAction(() => installRetrodeck());
+  };
+
   const launcher = snapshot?.launcher;
+  const romm = snapshot?.romm;
+  const retrodeck = snapshot?.retrodeck;
   const launcherBlocked = Boolean(launcher?.launcher_running || launcher?.read_only);
   const jobs = snapshot?.jobs ?? [];
   const activeJobs = jobs.filter((j) => j.state === "queued" || j.state === "running");
@@ -1528,27 +2208,18 @@ function Content() {
     .slice(0, 2);
   const installed = snapshot?.installed ?? [];
   const updates = installed.filter((i) => i.update_available);
-  const candidates = snapshot?.candidates ?? [];
-  const supportedCandidates = candidates.filter((c) => c.supported);
-  const easyCandidates = candidates.filter((c) => c.supported && c.easy_install);
-  const otherCandidates = candidates.filter((c) => !(c.supported && c.easy_install));
-  const visibleCandidates = showAllRecomps ? candidates : easyCandidates;
-  const installCount = showAllRecomps ? supportedCandidates.length : easyCandidates.length;
-  const normalizedQuery = searchQuery.trim().toLowerCase();
-  const queryTokens = normalizedQuery ? normalizedQuery.split(/\s+/).filter(Boolean) : [];
-  const filteredCandidates = queryTokens.length
-    ? visibleCandidates.filter((candidate) => {
-        const haystack = candidateHaystack(candidate);
-        return queryTokens.every((token) => haystack.includes(token));
-      })
-    : visibleCandidates;
-  const limitedCandidates = filteredCandidates.slice(0, installLimit);
+  const shortcuts = snapshot?.emulation?.shortcuts ?? [];
+  const signedIn = Boolean(romm?.signed_in);
+  const rommUrl = snapshot?.settings.romm_url ?? "";
+  const settings = snapshot?.settings ?? {};
+  const installingRetrodeck = activeJobs.some((j) => j.kind === "retrodeck-install");
+  const installCount = installTotal;
 
   if (loading && !snapshot) {
     return (
       <PanelSection title="RecompDeck">
         <PanelSectionRow>
-          <div style={muted}>Loading RecompLauncher data...</div>
+          <div style={muted}>Loading RecompDeck data...</div>
         </PanelSectionRow>
       </PanelSection>
     );
@@ -1570,7 +2241,9 @@ function Content() {
       )}
       {launcher?.found && launcher.offline && (
         <PanelSectionRow>
-          <div style={warningStyle}>Offline: using the last cached catalog and release information.</div>
+          <div style={warningStyle}>
+            Offline: using the last cached catalog and release information.
+          </div>
         </PanelSectionRow>
       )}
       {launcher?.refresh_error && (
@@ -1580,19 +2253,18 @@ function Content() {
       )}
       {actionError && (
         <PanelSectionRow>
-          <div role="alert" style={errorStyle}>{actionError}</div>
+          <div role="alert" style={errorStyle}>
+            {actionError}
+          </div>
         </PanelSectionRow>
       )}
-      {hasAnyMode && (
-        <PluginTabs
-          active={tab}
-          onChange={setTab}
-          updateCount={updates.length}
-          installCount={installCount}
-          emulationCount={snapshot?.emulation?.shortcuts?.filter((item) => item.in_steam).length ?? 0}
-          tabNavRefs={tabNavRefs.current}
-        />
-      )}
+      <PluginTabs
+        active={tab}
+        onChange={switchTab}
+        updateCount={updates.length}
+        installCount={installCount}
+        tabNavRefs={tabNavRefs.current}
+      />
       {launcherReady && launcher?.found && (
         <PanelSectionRow>
           <div style={muted}>
@@ -1605,28 +2277,41 @@ function Content() {
       {!launcherReady && retrodeckReady && (
         <PanelSectionRow>
           <div style={muted}>
-            RetroDECK ready · {snapshot?.retrodeck?.system_count ?? 0} systems ·{" "}
-            {snapshot?.emulation?.total ?? 0} game{(snapshot?.emulation?.total ?? 0) === 1 ? "" : "s"} · last checked:{" "}
-            {timeText(launcher?.last_refresh ?? null)}
+            RetroDECK ready · {retrodeck?.system_count ?? 0} systems ·{" "}
+            {snapshot?.emulation?.total ?? 0} game{(snapshot?.emulation?.total ?? 0) === 1 ? "" : "s"}
+            {" · "}last checked: {timeText(launcher?.last_refresh ?? null)}
           </div>
         </PanelSectionRow>
       )}
     </PanelSection>
   );
 
-  const launcherSetupPanel = (
+  const setupPanel = (
     <Focusable flow-children="down">
-      <PanelSection title="RecompLauncher setup">
+      <PanelSection title="Get started">
+        <PanelSectionRow>
+          <div style={muted}>
+            RecompDeck installs native recomps through RecompLauncher and plays games through
+            RetroDECK emulation. Set up one or both below; you can change this later in
+            Settings.
+          </div>
+        </PanelSectionRow>
+      </PanelSection>
+      <PanelSection title="RecompLauncher">
         <PanelSectionRow>
           <div style={{ fontSize: 13, color: "#f0f6fa", fontWeight: 600 }}>
-            {!launcher?.installed ? "RecompLauncher is not installed" : "Finish RecompLauncher setup"}
+            {launcherReady
+              ? "RecompLauncher is ready"
+              : !launcher?.installed
+                ? "RecompLauncher is not installed"
+                : "Finish RecompLauncher setup"}
           </div>
           <div style={{ ...muted, marginTop: 4 }}>
             {!launcher?.installed
-              ? retrodeckReady
-                ? "RetroDECK is ready, so the Emulation tab works without RecompLauncher. Install and set up RecompLauncher to also install recomps."
-                : "RecompDeck needs RecompLauncher to install recomps and launch games."
-              : "RecompLauncher is installed, but its one-time welcome setup is not finished yet."}
+              ? "Needed to install and launch native recomp versions. RecompDeck downloads the official Linux AppImage to ~/Applications and verifies its SHA-256. No root needed."
+              : launcherReady
+                ? "Native recomp installs and updates are available in the Install and Updates tabs."
+                : "Open RecompLauncher and complete its welcome screens once (language, ROM folders and library folder). RecompDeck continues automatically when setup is done."}
           </div>
         </PanelSectionRow>
         {!launcher?.installed ? (
@@ -1645,29 +2330,20 @@ function Content() {
             </ButtonItem>
           </PanelSectionRow>
         ) : (
-          <>
-            <PanelSectionRow>
-              <ButtonItem
-                layout="below"
-                disabled={busy || activeJobs.length > 0}
-                onClick={() => void withAction(() => openRecompLauncher())}
-              >
-                Open RecompLauncher
-              </ButtonItem>
-            </PanelSectionRow>
-            <PanelSectionRow>
-              <ButtonItem layout="below" disabled={busy} onClick={() => void withAction(() => getSnapshot())}>
-                Check again
-              </ButtonItem>
-            </PanelSectionRow>
-          </>
+          <PanelSectionRow>
+            <ButtonItem
+              layout="below"
+              disabled={busy || activeJobs.length > 0}
+              onClick={() => void withAction(() => openRecompLauncher())}
+            >
+              {launcherReady ? "Open RecompLauncher" : "Open RecompLauncher to finish setup"}
+            </ButtonItem>
+          </PanelSectionRow>
         )}
         <PanelSectionRow>
-          <div style={muted}>
-            {!launcher?.installed
-              ? "Downloads the official Linux AppImage to ~/Applications and verifies its SHA-256. No root needed. After installing, open it once to finish its welcome setup."
-              : "Open RecompLauncher and complete its welcome screens once (language, ROM folders and library folder). RecompDeck continues automatically when setup is done."}
-          </div>
+          <ButtonItem layout="below" disabled={busy} onClick={() => void doRefresh(false)}>
+            Check again
+          </ButtonItem>
         </PanelSectionRow>
         {launcher?.installed && launcher.launcher_path && (
           <PanelSectionRow>
@@ -1676,11 +2352,77 @@ function Content() {
             </div>
           </PanelSectionRow>
         )}
-        {snapshot?.retrodeck?.found && !snapshot.retrodeck.ready && snapshot.retrodeck.error && (
+      </PanelSection>
+      <PanelSection title="RetroDECK">
+        <PanelSectionRow>
+          <div style={{ fontSize: 13, color: "#f0f6fa", fontWeight: 600 }}>
+            {retrodeckReady
+              ? "RetroDECK is ready"
+              : retrodeckInstalled
+                ? "Finish RetroDECK setup"
+                : "RetroDECK is not installed"}
+          </div>
+          <div style={{ ...muted, marginTop: 4 }}>
+            {retrodeckReady
+              ? `Ready with ${retrodeck?.system_count ?? 0} systems. Games from RomM can be installed with RetroDECK emulation when their emulator is installed.`
+              : retrodeckInstalled
+                ? "RetroDECK is installed, but its first-run setup is not finished. Open RetroDECK once to let it create its configuration and ROM folders."
+                : "Needed for emulation. RecompDeck installs RetroDECK from Flathub as a per-user Flatpak. You can also install it from Discover or Bazaar, then check again."}
+          </div>
+        </PanelSectionRow>
+        {retrodeck?.error && (
           <PanelSectionRow>
-            <div style={warningStyle}>RetroDECK: {snapshot.retrodeck.error}</div>
+            <div style={warningStyle}>{retrodeck.error}</div>
           </PanelSectionRow>
         )}
+        {!retrodeckInstalled ? (
+          <PanelSectionRow>
+            <ButtonItem
+              layout="below"
+              disabled={
+                busy || activeJobs.length > 0 || !retrodeck?.flatpak_available
+              }
+              onClick={() => void requestInstallRetrodeck()}
+            >
+              <span style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
+                <FaDownload size={12} aria-hidden="true" />
+                {activeJobs.some((j) => j.kind === "retrodeck-install")
+                  ? "Installing RetroDECK..."
+                  : "Install RetroDECK from Flathub"}
+              </span>
+            </ButtonItem>
+          </PanelSectionRow>
+        ) : (
+          <PanelSectionRow>
+            <ButtonItem
+              layout="below"
+              disabled={busy || activeJobs.length > 0}
+              onClick={() => void withAction(() => openRetrodeck())}
+            >
+              {retrodeckReady ? "Open RetroDECK" : "Open RetroDECK to finish setup"}
+            </ButtonItem>
+          </PanelSectionRow>
+        )}
+        {!retrodeckInstalled && !retrodeck?.flatpak_available && (
+          <PanelSectionRow>
+            <div style={warningStyle}>
+              Flatpak was not found. Install RetroDECK from Discover or Bazaar, or install
+              Flatpak first, then check again.
+            </div>
+          </PanelSectionRow>
+        )}
+        <PanelSectionRow>
+          <ButtonItem layout="below" disabled={busy} onClick={() => void doRefresh(false)}>
+            Check again
+          </ButtonItem>
+        </PanelSectionRow>
+        <PanelSectionRow>
+          <div style={muted}>
+            {retrodeckReady
+              ? "RecompDeck only reads RetroDECK and ES-DE settings; it never edits them."
+              : "RetroDECK downloads several gigabytes and needs an internet connection. After installing, open it once to finish its first-run setup."}
+          </div>
+        </PanelSectionRow>
       </PanelSection>
     </Focusable>
   );
@@ -1876,481 +2618,139 @@ function Content() {
 
   const installTab = (
     <Focusable flow-children="down">
-      <PanelSection title="New recomps">
-        <PanelSectionRow>
-          <Focusable flow-children="right" style={{ display: "flex", alignItems: "center", gap: 6 }}>
-            <div style={{ flex: 1, minWidth: 0 }}>
-              <TextField
-                {...({ "aria-label": "Search recomps" } as any)}
-                placeholder="Search recomps"
-                value={searchQuery}
-                onChange={(e) => {
-                  setSearchQuery(e.currentTarget.value);
-                  setInstallLimit(INSTALL_PAGE_SIZE);
-                }}
-              />
-            </div>
-            <Focusable
-              role="button"
-              aria-label="Refresh list"
-              className="recompdeck-focus-ring"
-              onClick={() => void doRefresh(false)}
-              onActivate={() => void doRefresh(false)}
-              style={{ ...inlineButtonStyle, flexShrink: 0, height: 36 }}
-            >
-              <FaSyncAlt size={11} aria-hidden="true" /> Refresh
-            </Focusable>
-          </Focusable>
-        </PanelSectionRow>
-        {candidates.length === 0 && (
-          <PanelSectionRow>
-            <div style={muted}>
-              {launcher?.found
-                ? "No new recomps found for the ROMs RecompLauncher discovered on this machine."
-                : "No RecompLauncher data folder found."}
-            </div>
-          </PanelSectionRow>
-        )}
-        {candidates.length > 0 && (
-          <PanelSectionRow>
-            <div style={muted}>
-              {showAllRecomps
-                ? `${supportedCandidates.length} installable recomp${supportedCandidates.length === 1 ? "" : "s"}`
-                : `${easyCandidates.length} Easy Setup recomp${easyCandidates.length === 1 ? "" : "s"}`}
-              {queryTokens.length ? ` · ${filteredCandidates.length} matching` : ""}
-              {" · "}select to expand
-            </div>
-          </PanelSectionRow>
-        )}
-        {otherCandidates.length > 0 && (
-          <PanelSectionRow>
-            <ToggleField
-              label={`Show all recomps (${otherCandidates.length})`}
-              description="Include recomps without Easy Setup or with unsupported profile features."
-              checked={showAllRecomps}
-              onChange={(value) => {
-                setShowAllRecomps(value);
-                setInstallLimit(INSTALL_PAGE_SIZE);
-              }}
-            />
-          </PanelSectionRow>
-        )}
-        {!showAllRecomps && easyCandidates.length === 0 && otherCandidates.length > 0 && (
-          <PanelSectionRow>
-            <div style={muted}>
-              No Easy Setup recomps match your ROMs. Turn on Show all recomps to see {otherCandidates.length} more.
-            </div>
-          </PanelSectionRow>
-        )}
-        {visibleCandidates.length > 0 && filteredCandidates.length === 0 && queryTokens.length > 0 && (
-          <PanelSectionRow>
-            <div style={muted}>No recomps match “{searchQuery.trim()}”.</div>
-          </PanelSectionRow>
-        )}
-        {limitedCandidates.map((candidate) => {
-          const candidateInputs: CandidateInput[] =
-            candidate.inputs && candidate.inputs.length > 0
-              ? candidate.inputs
-              : [
-                  {
-                    id: candidate.input_id || "game",
-                    label: candidate.input_label,
-                    role: "game",
-                    required: true,
-                    optional: false,
-                    selected_path: candidate.selected_path,
-                    matches: candidate.matches,
-                  },
-                ];
-          const chosenFor = (input: CandidateInput) =>
-            selectedMatches[`${candidate.id}:${input.id}`] ?? input.selected_path;
-          const paths: Record<string, string> = {};
-          let missingRequired = false;
-          for (const input of candidateInputs) {
-            const path = chosenFor(input);
-            if (path) paths[input.id] = path;
-            else if (input.required) missingRequired = true;
-          }
-          const prepareOptions = candidate.prepare_options ?? [];
-          const prepareValue = (option: PrepareOption) =>
-            prepareChoices[`${candidate.id}:${option.id}`] ?? option.default;
-          const prepareOpts: Record<string, boolean> = {};
-          for (const option of prepareOptions) {
-            prepareOpts[option.id] = prepareValue(option);
-          }
-          const mainInput = candidateInputs[0];
-          const mainPath = mainInput ? chosenFor(mainInput) : candidate.selected_path;
-          const mainMatch =
-            mainInput?.matches.find((m) => m.path === mainPath) ?? mainInput?.matches[0];
-          const needsRemoteDownload = Object.values(paths).some(
-            (path) => typeof path === "string" && path.startsWith("romm://"),
-          );
-          const disabled =
-            busy ||
-            !candidate.supported ||
-            missingRequired ||
-            launcherBlocked ||
-            activeJobs.length > 0;
-          const expanded = expandedId === candidate.id;
-          const installing = activeJobs.some((j) => j.target_id === candidate.id);
-          const switchMatch = (input: CandidateInput) => {
-            if (input.matches.length < 2) return;
-            const current = chosenFor(input);
-            const idx = Math.max(0, input.matches.findIndex((m) => m.path === current));
-            const next = input.matches[(idx + 1) % input.matches.length];
-            setSelectedMatches((prev) => ({ ...prev, [`${candidate.id}:${input.id}`]: next.path }));
-          };
-          const installCandidate = async () => {
-            const confirmed = await confirmInstallSteam(candidate.name, needsRemoteDownload);
-            if (!confirmed) return;
-            await withAction(() =>
-              startInstall(
-                candidate.id,
-                mainPath || null,
-                Object.keys(paths).length ? paths : null,
-                prepareOptions.length ? prepareOpts : null,
-                true,
-              ),
-            );
-          };
-          const optionSummary = prepareOptions.length
-            ? ` · ${prepareOptions.length} option${prepareOptions.length === 1 ? "" : "s"}`
-            : "";
-          const inputSummary =
-            candidateInputs.length > 1 ? ` · ${candidateInputs.length} inputs` : "";
-          return (
-            <Focusable
-              key={candidate.id}
-              flow-children="down"
-              style={{ borderBottom: "1px solid rgba(255,255,255,0.08)" }}
-            >
-              <Focusable
-                role="button"
-                aria-expanded={expanded}
-                aria-label={`${candidate.name}${expanded ? ", collapse" : ", expand"}`}
-                className="recompdeck-focus-ring recompdeck-row-focus"
-                onClick={() => setExpandedId(expanded ? null : candidate.id)}
-                onActivate={() => setExpandedId(expanded ? null : candidate.id)}
-                style={{
-                  display: "flex",
-                  alignItems: "center",
-                  gap: 8,
-                  padding: "8px 4px",
-                  minHeight: 44,
-                  borderRadius: 6,
-                  cursor: "pointer",
-                }}
-              >
-                <div style={{ flex: 1, minWidth: 0 }}>
-                  <div style={{ display: "flex", alignItems: "center", gap: 5, minWidth: 0, flexWrap: "wrap" }}>
-                    <span
-                      style={{
-                        color: "#f0f6fa",
-                        fontSize: 13,
-                        fontWeight: 600,
-                        overflow: "hidden",
-                        textOverflow: "ellipsis",
-                        whiteSpace: "nowrap",
-                      }}
-                    >
-                      {candidate.name}
-                    </span>
-                    <span style={pillStyle}>{platformLabel(candidate.origin)}</span>
-                    {candidate.supported && candidate.easy_install && showAllRecomps && (
-                      <span style={easyPillStyle}>Easy</span>
-                    )}
-                    {candidate.supported && !candidate.easy_install && (
-                      <span style={manualPillStyle}>Manual</span>
-                    )}
-                    {!candidate.supported && <span style={unsupportedPillStyle}>Unsupported</span>}
-                  </div>
-                  <div
-                    style={{
-                      color: "#9fb0be",
-                      fontSize: 11,
-                      marginTop: 2,
-                      overflow: "hidden",
-                      textOverflow: "ellipsis",
-                      whiteSpace: "nowrap",
-                    }}
-                  >
-                    {mainPath ? `${mainMatch?.name || baseName(mainPath)}${mainMatch?.source === "romm" ? " · RomM" : ""}` : "No ROM selected"}
-                    {candidate.author ? ` · ${candidate.author}` : ""}
-                    {optionSummary}
-                    {inputSummary}
-                  </div>
-                </div>
-                <span style={{ color: "#8fa4b5", flexShrink: 0 }} aria-hidden="true">
-                  {expanded ? <FaChevronUp size={11} /> : <FaChevronDown size={11} />}
-                </span>
-              </Focusable>
-              {expanded && (
-                <div style={{ padding: "0 2px 10px" }}>
-                  {candidate.blurb && (
-                    <div style={{ ...muted, marginBottom: 5 }}>{truncate(candidate.blurb, 220)}</div>
-                  )}
-                  <div style={{ ...muted, marginBottom: 2 }}>
-                    {candidate.game}
-                    {candidate.version ? ` · v${candidate.version}` : ""}
-                  </div>
-                  <div style={muted}>
-                    {!candidate.manifest_known
-                      ? "Manifest will be checked after download."
-                      : candidate.input_hint}
-                  </div>
-                  {candidateInputs.map((input) => {
-                    const chosen = chosenFor(input);
-                    const chosenMatch =
-                      input.matches.find((m) => m.path === chosen) ?? input.matches[0];
-                    const idx = Math.max(0, input.matches.findIndex((m) => m.path === chosen));
-                    return (
-                      <div key={input.id} style={{ marginTop: 7 }}>
-                        <div style={{ fontSize: 12, color: "#dce6ef" }}>
-                          {truncate(input.label, 140)}
-                        </div>
-                        <div
-                          style={{
-                            fontSize: 11,
-                            color: chosenMatch?.path
-                              ? "#a9bccd"
-                              : input.required
-                                ? "#ffb4ab"
-                                : "#9fb0be",
-                            overflowWrap: "anywhere",
-                          }}
-                        >
-                          {chosenMatch?.path
-                            ? `${chosenMatch.name || baseName(chosenMatch.path)}${chosenMatch.size ? ` (${humanSize(chosenMatch.size)})` : ""}${chosenMatch.source === "romm" ? " · RomM download" : ""}`
-                            : input.required
-                              ? "Missing required file"
-                              : "Optional file not selected"}
-                        </div>
-                        {chosenMatch?.source === "romm" && (
-                          <div style={{ ...muted, marginTop: 2 }}>
-                            {chosenMatch.downloadable === false
-                              ? "This multi-file RomM entry cannot be downloaded yet."
-                              : "Will be downloaded from RomM when installing."}
-                          </div>
-                        )}
-                        {input.matches.length > 1 && (
-                          <Focusable
-                            role="button"
-                            className="recompdeck-focus-ring"
-                            onClick={() => switchMatch(input)}
-                            onActivate={() => switchMatch(input)}
-                            style={smallButtonStyle}
-                          >
-                            Change ROM ({idx + 1}/{input.matches.length})
-                          </Focusable>
-                        )}
-                      </div>
-                    );
-                  })}
-                  {prepareOptions.map((option) => {
-                    const licenseText = option.license?.name
-                      ? `License: ${option.license.name}${option.license.url ? ` (${option.license.url})` : ""}`
-                      : "";
-                    const description = [option.note, licenseText].filter(Boolean).join(" ");
-                    return (
-                      <ToggleField
-                        key={option.id}
-                        label={option.label}
-                        description={description || undefined}
-                        checked={prepareValue(option)}
-                        onChange={(value) =>
-                          setPrepareChoices((prev) => ({
-                            ...prev,
-                            [`${candidate.id}:${option.id}`]: value,
-                          }))
-                        }
-                      />
-                    );
-                  })}
-                  {candidate.supported && !candidate.easy_install && (
-                    <div style={{ ...warningStyle, marginTop: 6 }}>
-                      Not Easy Setup: this recomp&apos;s own launcher may ask for files after installing.
-                    </div>
-                  )}
-                  {!candidate.supported && candidate.unsupported_reason && (
-                    <div style={{ ...warningStyle, marginTop: 6 }}>{candidate.unsupported_reason}</div>
-                  )}
-                  {candidate.supported && launcher?.launcher_running && (
-                    <div style={warningStyle}>Close RecompLauncher before installing.</div>
-                  )}
-                  {candidate.supported && launcher?.read_only && (
-                    <div style={warningStyle}>{launcher.read_only_reason || "Read-only mode."}</div>
-                  )}
-                  <ButtonItem
-                    layout="below"
-                    disabled={disabled}
-                    onClick={() => void installCandidate()}
-                  >
-                    {installing ? "Working..." : "Install & add to Steam"}
-                  </ButtonItem>
-                </div>
-              )}
-            </Focusable>
-          );
-        })}
-        {filteredCandidates.length > installLimit && (
-          <PanelSectionRow>
-            <ButtonItem
-              layout="below"
-              onClick={() => setInstallLimit((current) => current + INSTALL_PAGE_SIZE)}
-            >
-              Show more ({filteredCandidates.length - installLimit} remaining)
-            </ButtonItem>
-          </PanelSectionRow>
-        )}
-      </PanelSection>
-    </Focusable>
-  );
-
-  const emulationTab = (
-    <Focusable flow-children="down">
-      <PanelSection title="Play with RetroDECK">
-        <PanelSectionRow>
-          <div style={muted}>
-            {retrodeckReady
-              ? `RetroDECK ready · ${snapshot?.retrodeck?.system_count ?? 0} systems · ${emulationTotal} game${emulationTotal === 1 ? "" : "s"}`
-              : snapshot?.retrodeck?.found
-                ? "RetroDECK was found, but it is not ready yet."
-                : "RetroDECK was not detected on this device."}
-          </div>
-        </PanelSectionRow>
-        {snapshot?.retrodeck?.error && (
-          <PanelSectionRow>
-            <div style={warningStyle}>{snapshot.retrodeck.error}</div>
-          </PanelSectionRow>
-        )}
-        {retrodeckReady && (
+      <PanelSection title="Install games">
+        {!signedIn ? (
           <>
-            {snapshot?.retrodeck?.warnings && snapshot.retrodeck.warnings.length > 0 && (
+            <PanelSectionRow>
+              <div style={muted}>
+                {romm?.configured
+                  ? "Connect your RomM account to see the games in your RomM library."
+                  : "Connect a RomM server to see your RomM games and choose between a native recomp or RetroDECK emulation for each game."}
+              </div>
+            </PanelSectionRow>
+            {romm?.error && (
               <PanelSectionRow>
-                <div style={muted}>{snapshot.retrodeck.warnings[0]}</div>
+                <div style={warningStyle}>{romm.error}</div>
               </PanelSectionRow>
             )}
             <PanelSectionRow>
-              <TextField
-                label="Search games"
-                placeholder="Search RomM, RetroDECK and RecompLauncher ROMs"
-                value={emulationQuery}
-                onChange={(e) => {
-                  setEmulationQuery(e.currentTarget.value);
-                  setEmulationLimit(INSTALL_PAGE_SIZE);
-                }}
-              />
+              <ButtonItem layout="below" onClick={() => goSettings("connections")}>
+                {romm?.configured ? "Open RomM connection" : "Connect RomM in Settings"}
+              </ButtonItem>
+            </PanelSectionRow>
+          </>
+        ) : (
+          <>
+            <PanelSectionRow>
+              <Focusable flow-children="right" style={{ display: "flex", alignItems: "center", gap: 6 }}>
+                <div style={{ flex: 1, minWidth: 0 }}>
+                  <TextField
+                    {...({ "aria-label": "Search RomM games" } as any)}
+                    placeholder="Search RomM games"
+                    value={installQuery}
+                    onChange={(e) => {
+                      setInstallQuery(e.currentTarget.value);
+                      setInstallLimit(INSTALL_PAGE_SIZE);
+                    }}
+                  />
+                </div>
+                <Focusable
+                  role="button"
+                  aria-label="Refresh games"
+                  className="recompdeck-focus-ring"
+                  onClick={() => void doRefresh(true)}
+                  onActivate={() => void doRefresh(true)}
+                  style={{ ...inlineButtonStyle, flexShrink: 0, height: 36 }}
+                >
+                  <FaSyncAlt size={11} aria-hidden="true" /> Refresh
+                </Focusable>
+              </Focusable>
             </PanelSectionRow>
             <PanelSectionRow>
               <div style={muted}>
-                {emulationLoading
+                {installLoading
                   ? "Loading games..."
-                  : `${emulationTotal} game${emulationTotal === 1 ? "" : "s"}`}
-                {emulationQuery.trim() ? ` matching “${emulationQuery.trim()}”` : ""}
-                {" · "}choose a row to add a RetroDECK shortcut or install a recomp from the Install tab
+                  : `${installTotal} game${installTotal === 1 ? "" : "s"}${
+                      installQuery.trim() ? ` matching “${installQuery.trim()}”` : ""
+                    }${installMeta?.platforms ? ` · ${installMeta.platforms} platforms` : ""} · installed games hidden`}
+                {romm?.offline ? " · offline cache" : ""}
               </div>
             </PanelSectionRow>
-            {emulationError && (
+            {installMeta?.romm_error && (
               <PanelSectionRow>
-                <div style={errorStyle}>{emulationError}</div>
+                <div style={warningStyle}>{installMeta.romm_error}</div>
               </PanelSectionRow>
             )}
-            {!emulationLoading && !emulationError && emulationGames.length === 0 && (
+            <PanelSectionRow>
+              <ToggleField
+                label={`Show non-Easy recomps${
+                  installMeta?.non_easy_total ? ` (${installMeta.non_easy_total})` : ""
+                }`}
+                description="Include Manual and Unsupported recomp options as well as Easy Install ones."
+                checked={showNonEasy}
+                onChange={(value) => {
+                  setShowNonEasy(value);
+                  setInstallLimit(INSTALL_PAGE_SIZE);
+                }}
+              />
+            </PanelSectionRow>
+            {installError && (
+              <PanelSectionRow>
+                <div style={errorStyle}>{installError}</div>
+              </PanelSectionRow>
+            )}
+            {!installLoading && !installError && installGames.length === 0 && (
               <PanelSectionRow>
                 <div style={muted}>
-                  {emulationQuery.trim()
-                    ? `No games match “${emulationQuery.trim()}”.`
-                    : "No ROMs found for systems RetroDECK supports. Add ROMs to RetroDECK or connect RomM, then select Refresh everything in Settings."}
+                  {installQuery.trim()
+                    ? `No games match “${installQuery.trim()}”.`
+                    : installMeta?.romm_games
+                      ? "Every game in your RomM library is already installed or already has a Steam shortcut. Turn on non-Easy recomps if you hid recomp matches."
+                      : "No games were found in your RomM library."}
                 </div>
               </PanelSectionRow>
             )}
-            {emulationGames.map((game) => {
-              const chosenPath = emulationSelected[game.id] ?? game.selected_path;
-              const chosenMatch =
-                game.matches.find((m) => m.path === chosenPath) ?? game.matches[0];
-              const chosenSource = chosenMatch?.source === "romm" ? "RomM" : "local";
-              const idx = Math.max(
+            {installGames.map((game) => {
+              const expanded = expandedId === game.id;
+              const gamePath = selectedMatches[`game:${game.id}`] ?? game.selected_path;
+              const gameMatch =
+                game.matches.find((m) => m.path === gamePath) ?? game.matches[0];
+              const gameIdx = Math.max(
                 0,
-                game.matches.findIndex((m) => m.path === chosenPath),
+                game.matches.findIndex((m) => m.path === gamePath),
               );
-              const expanded = expandedEmulationId === game.id;
-              const inSteam = game.in_steam;
-              const viaTender = game.in_steam_via === "tender";
-              const running = activeJobs.some(
+              const rdNeedsDownload = gamePath.startsWith("romm://");
+              const rdBlockedByDownload =
+                rdNeedsDownload && gameMatch?.downloadable === false;
+              const rdRunning = activeJobs.some(
                 (j) => j.target_id === game.id && j.kind === "emulation",
               );
-              const needsDownload = chosenPath.startsWith("romm://");
-              const blockedByDownload = needsDownload && chosenMatch?.downloadable === false;
-              const rowDisabled =
-                busy || activeJobs.length > 0 || !retrodeckReady || blockedByDownload;
-              const rommId = chosenMatch?.romm_id ?? game.romm_id ?? null;
-              const savingUpload = activeJobs.some(
-                (j) =>
-                  j.target_id === game.id &&
-                  j.kind === "save-upload" &&
-                  (j.state === "queued" || j.state === "running"),
-              );
-              const savingDownload = activeJobs.some(
-                (j) =>
-                  j.target_id === game.id &&
-                  j.kind === "save-download" &&
-                  (j.state === "queued" || j.state === "running"),
-              );
-              const saveDisabled = busy || activeJobs.length > 0;
-              const switchMatch = () => {
+              const rdDisabled =
+                busy ||
+                activeJobs.length > 0 ||
+                !retrodeckReady ||
+                !game.emulator_available ||
+                rdBlockedByDownload;
+              const platformText = game.platform_name || platformLabel(game.system);
+              const selectedRecompId =
+                selectedRecomps[game.id] ?? game.recomps[0]?.id ?? "";
+              const selectedRecomp =
+                game.recomps.find((r) => r.id === selectedRecompId) ?? game.recomps[0];
+              const switchGameMatch = () => {
                 if (game.matches.length < 2) return;
-                const next = game.matches[(idx + 1) % game.matches.length];
-                setEmulationSelected((prev) => ({ ...prev, [game.id]: next.path }));
-                if (savesFor === game.id) {
-                  setSavesInfo(null);
-                  void loadEmulationSaves(
-                    game.id,
-                    next.path,
-                    next.romm_id ?? game.romm_id ?? null,
-                  );
-                }
+                const next = game.matches[(gameIdx + 1) % game.matches.length];
+                setSelectedMatches((prev) => ({ ...prev, [`game:${game.id}`]: next.path }));
               };
-              const toggleSaves = () => {
-                if (savesFor === game.id) {
-                  setSavesFor(null);
-                  return;
-                }
-                setSavesFor(game.id);
-                setSavesInfo(null);
-                setSavesError(null);
-                void loadEmulationSaves(game.id, chosenPath, rommId);
-              };
-              const uploadSave = (name: string) => {
-                if (saveDisabled || !rommId) return;
-                void withAction(() =>
-                  startSaveUpload(game.id, chosenPath, name, rommId),
-                );
-              };
-              const downloadSave = async (save: RemoteSave) => {
-                if (saveDisabled || !rommId) return;
-                const ok = await confirmDownloadSave(
-                  save.file_name,
-                  save.local_name || save.file_name,
-                );
-                if (!ok) return;
-                void withAction(() =>
-                  startSaveDownload(game.id, chosenPath, save.id, rommId),
-                );
-              };
-              const addShortcut = async () => {
-                if (rowDisabled) return;
+              const addRetrodeck = async () => {
+                if (rdDisabled) return;
                 const ok = await confirmEmulationSteam(
                   game.name,
-                  platformLabel(game.system),
-                  needsDownload,
+                  platformText,
+                  rdNeedsDownload,
                 );
                 if (!ok) return;
-                void withAction(() => startEmulation(chosenPath, game.name, game.system));
+                void withAction(() => startEmulation(gamePath, game.name, game.system));
               };
-              const recompNames = [
-                ...game.recomp_candidates.map((c) => c.name),
-                ...game.installed_recomps.map((c) => c.name),
-              ];
               return (
                 <Focusable
                   key={game.id}
@@ -2362,8 +2762,8 @@ function Content() {
                     aria-expanded={expanded}
                     aria-label={`${game.name}${expanded ? ", collapse" : ", expand"}`}
                     className="recompdeck-focus-ring recompdeck-row-focus"
-                    onClick={() => setExpandedEmulationId(expanded ? null : game.id)}
-                    onActivate={() => setExpandedEmulationId(expanded ? null : game.id)}
+                    onClick={() => setExpandedId(expanded ? null : game.id)}
+                    onActivate={() => setExpandedId(expanded ? null : game.id)}
                     style={{
                       display: "flex",
                       alignItems: "center",
@@ -2396,10 +2796,17 @@ function Content() {
                         >
                           {game.name}
                         </span>
-                        <span style={pillStyle}>{platformLabel(game.system)}</span>
-                        {game.has_recomp && <span style={manualPillStyle}>Recomp</span>}
-                        {inSteam && <span style={easyPillStyle}>In Steam</span>}
-                        {viaTender && <span style={easyPillStyle}>Tender</span>}
+                        <span style={pillStyle}>{platformText}</span>
+                        {game.has_easy_recomp && <span style={easyPillStyle}>Easy Install</span>}
+                        {!game.has_easy_recomp &&
+                          game.recomps.length + game.hidden_non_easy_recomps > 0 && (
+                            <span style={manualPillStyle}>Non-Easy recomp</span>
+                          )}
+                        {!game.emulator_available && (
+                          <span style={warningPillStyle}>
+                            {game.emulator_label || "Emulator not installed"}
+                          </span>
+                        )}
                       </div>
                       <div
                         style={{
@@ -2411,8 +2818,14 @@ function Content() {
                           whiteSpace: "nowrap",
                         }}
                       >
-                        {chosenMatch?.name || baseName(chosenPath)} · {chosenSource}
-                        {needsDownload && !blockedByDownload ? " · download" : ""}
+                        {gameMatch?.name || baseName(gamePath)}
+                        {gameMatch?.source === "romm" ? " · RomM" : ""}
+                        {game.recomps.length > 0
+                          ? ` · ${game.recomps.length} recomp${game.recomps.length === 1 ? "" : "s"}`
+                          : game.hidden_non_easy_recomps > 0 && !showNonEasy
+                            ? ` · ${game.hidden_non_easy_recomps} non-Easy hidden`
+                            : " · no recomp"}
+                        {game.emulator_available ? " · RetroDECK emulation" : ""}
                       </div>
                     </div>
                     <span style={{ color: "#8fa4b5", flexShrink: 0 }} aria-hidden="true">
@@ -2421,305 +2834,1153 @@ function Content() {
                   </Focusable>
                   {expanded && (
                     <div style={{ padding: "0 2px 10px" }}>
-                      <div style={{ fontSize: 12, color: "#dce6ef" }}>
-                        {chosenMatch?.name || baseName(chosenPath)}
-                      </div>
-                      <div style={muted}>
-                        RetroDECK system: {game.retrodeck_system}
-                        {chosenMatch?.size ? ` · ${humanSize(chosenMatch.size)}` : ""}
-                        {` · ${chosenSource}`}
-                      </div>
-                      {game.matches.length > 1 && (
-                        <Focusable
-                          role="button"
-                          className="recompdeck-focus-ring"
-                          onClick={switchMatch}
-                          onActivate={switchMatch}
-                          style={smallButtonStyle}
-                        >
-                          Change ROM ({idx + 1}/{game.matches.length})
-                        </Focusable>
-                      )}
-                      {game.has_recomp && (
-                        <div style={{ ...muted, marginTop: 6 }}>
-                          {game.installed_recomps.length > 0
-                            ? `Installed recomp: ${game.installed_recomps.map((c) => c.name).join(", ")}. You can still add a RetroDECK shortcut instead.`
-                            : `A recomp is available in the Install tab (${recompNames.join(", ")}). You can install that or add a RetroDECK shortcut instead.`}
-                        </div>
-                      )}
-                      {needsDownload && (
+                      <div style={choiceBoxStyle}>
                         <div
                           style={{
-                            ...(blockedByDownload ? warningStyle : muted),
-                            marginTop: 6,
+                            display: "flex",
+                            alignItems: "center",
+                            gap: 6,
+                            flexWrap: "wrap",
+                            marginBottom: 4,
                           }}
                         >
-                          {blockedByDownload
-                            ? "This multi-file RomM entry cannot be downloaded yet. Choose another ROM or add it locally."
-                            : `Will be downloaded to RetroDECK's ${game.retrodeck_system} folder when adding the shortcut.`}
-                        </div>
-                      )}
-                      {viaTender ? (
-                        <div style={{ ...muted, marginTop: 6 }}>
-                          A Tender shortcut named “{game.name}” already exists in Steam. RecompDeck
-                          will not add a duplicate.
-                        </div>
-                      ) : inSteam ? (
-                        <div style={actionRowStyle}>
-                          <span style={inSteamStyle}>
-                            <FaCheck size={10} aria-hidden="true" /> In Steam
-                          </span>
-                        </div>
-                      ) : (
-                        <ButtonItem
-                          layout="below"
-                          disabled={rowDisabled}
-                          onClick={() => void addShortcut()}
-                        >
-                          {running ? "Adding..." : "Add to Steam with RetroDECK"}
-                        </ButtonItem>
-                      )}
-                      {rommId ? (
-                        <div style={{ marginTop: 8 }}>
-                          <ButtonItem layout="below" onClick={toggleSaves}>
-                            {savesFor === game.id ? "Hide RomM saves" : "RomM saves"}
-                          </ButtonItem>
-                          {savesFor === game.id && (
-                            <div style={{ marginTop: 6 }}>
-                              {savesLoading ? (
-                                <div style={muted}>Loading saves...</div>
-                              ) : savesError ? (
-                                <div style={errorStyle}>{savesError}</div>
-                              ) : savesInfo ? (
-                                <>
-                                  {savesInfo.error && (
-                                    <div style={warningStyle}>{savesInfo.error}</div>
-                                  )}
-                                  <div
-                                    style={{
-                                      fontSize: 11,
-                                      fontWeight: 600,
-                                      color: "#dce6ef",
-                                    }}
-                                  >
-                                    Local saves
-                                    {savesInfo.target_dir ? ` · ${savesInfo.target_dir}` : ""}
-                                  </div>
-                                  {savesInfo.local.length === 0 ? (
-                                    <div style={muted}>No local saves found for this ROM.</div>
-                                  ) : (
-                                    savesInfo.local.map((localSave) => (
-                                      <div
-                                        key={localSave.name}
-                                        style={{
-                                          display: "flex",
-                                          alignItems: "center",
-                                          gap: 6,
-                                          flexWrap: "wrap",
-                                          marginTop: 4,
-                                        }}
-                                      >
-                                        <div style={{ flex: 1, minWidth: 120 }}>
-                                          <div style={{ fontSize: 11, color: "#dce6ef", overflowWrap: "anywhere" }}>
-                                            {localSave.name}
-                                          </div>
-                                          <div style={muted}>
-                                            {humanSize(localSave.size)}
-                                            {localSave.content_hash
-                                              ? ` · ${localSave.content_hash.slice(0, 8)}`
-                                              : ""}
-                                          </div>
-                                        </div>
-                                        <Focusable
-                                          role="button"
-                                          aria-label={`Upload ${localSave.name} to RomM`}
-                                          className="recompdeck-focus-ring"
-                                          onClick={() => uploadSave(localSave.name)}
-                                          onActivate={() => uploadSave(localSave.name)}
-                                          style={{
-                                            ...smallButtonStyle,
-                                            opacity: saveDisabled ? 0.45 : 1,
-                                          }}
-                                        >
-                                          {savingUpload ? "Uploading..." : "Upload to RomM"}
-                                        </Focusable>
-                                      </div>
-                                    ))
-                                  )}
-                                  <div
-                                    style={{
-                                      fontSize: 11,
-                                      fontWeight: 600,
-                                      color: "#dce6ef",
-                                      marginTop: 8,
-                                    }}
-                                  >
-                                    RomM saves
-                                  </div>
-                                  {savesInfo.remote.length === 0 ? (
-                                    <div style={muted}>
-                                      No RomM saves for this ROM yet. Upload a local save to
-                                      create a backup on RomM.
-                                    </div>
-                                  ) : (
-                                    savesInfo.remote.map((remoteSave) => (
-                                      <div
-                                        key={remoteSave.id}
-                                        style={{
-                                          display: "flex",
-                                          alignItems: "center",
-                                          gap: 6,
-                                          flexWrap: "wrap",
-                                          marginTop: 4,
-                                        }}
-                                      >
-                                        <div style={{ flex: 1, minWidth: 120 }}>
-                                          <div style={{ fontSize: 11, color: "#dce6ef", overflowWrap: "anywhere" }}>
-                                            {remoteSave.file_name}
-                                          </div>
-                                          <div style={muted}>
-                                            {remoteSave.emulator || "save"}
-                                            {remoteSave.slot ? ` · ${remoteSave.slot}` : ""}
-                                            {remoteSave.file_size_bytes
-                                              ? ` · ${humanSize(remoteSave.file_size_bytes)}`
-                                              : ""}
-                                            {remoteSave.updated_at
-                                              ? ` · ${remoteSave.updated_at.slice(0, 10)}`
-                                              : ""}
-                                          </div>
-                                          {remoteSave.local_name && (
-                                            <div style={muted}>
-                                              Restores as {remoteSave.local_name}
-                                            </div>
-                                          )}
-                                        </div>
-                                        <Focusable
-                                          role="button"
-                                          aria-label={`Download ${remoteSave.file_name} from RomM`}
-                                          className="recompdeck-focus-ring"
-                                          onClick={() => void downloadSave(remoteSave)}
-                                          onActivate={() => void downloadSave(remoteSave)}
-                                          style={{
-                                            ...smallButtonStyle,
-                                            opacity: saveDisabled ? 0.45 : 1,
-                                          }}
-                                        >
-                                          {savingDownload ? "Downloading..." : "Download save"}
-                                        </Focusable>
-                                      </div>
-                                    ))
-                                  )}
-                                  <div style={{ ...muted, marginTop: 6 }}>
-                                    Uploading creates a new backup version on RomM. Downloading
-                                    backs up a different local save before replacing it.
-                                  </div>
-                                </>
-                              ) : null}
-                            </div>
+                          <b style={{ fontSize: 12, color: "#eaf2f8" }}>Recomp</b>
+                          {game.recomps.length === 0 && (
+                            <span style={pillStyle}>None</span>
                           )}
                         </div>
-                      ) : (
-                        <div style={{ ...muted, marginTop: 6 }}>
-                          RomM saves unavailable: this game is not matched to a RomM ROM.
+                        {game.recomps.length === 0 ? (
+                          <div style={muted}>
+                            {game.hidden_non_easy_recomps > 0 && !showNonEasy
+                              ? `No Easy Install recomp for this game. ${game.hidden_non_easy_recomps} manual/unsupported recomp${
+                                  game.hidden_non_easy_recomps === 1 ? " is" : "s are"
+                                } hidden — turn on “Show non-Easy recomps”.`
+                              : "No recomp is available for this game."}
+                          </div>
+                        ) : (
+                          <>
+                            <div style={{ display: "flex", flexDirection: "column", gap: 4 }}>
+                              {game.recomps.map((recomp) => {
+                                const active = selectedRecomp?.id === recomp.id;
+                                const label = !recomp.supported
+                                  ? "Unsupported"
+                                  : recomp.easy_install
+                                    ? "Easy Install"
+                                    : "Manual";
+                                const labelStyle = !recomp.supported
+                                  ? unsupportedPillStyle
+                                  : recomp.easy_install
+                                    ? easyPillStyle
+                                    : manualPillStyle;
+                                return (
+                                  <Focusable
+                                    key={recomp.id}
+                                    role="button"
+                                    aria-pressed={active}
+                                    className="recompdeck-focus-ring"
+                                    onClick={() =>
+                                      setSelectedRecomps((prev) => ({
+                                        ...prev,
+                                        [game.id]: recomp.id,
+                                      }))
+                                    }
+                                    onActivate={() =>
+                                      setSelectedRecomps((prev) => ({
+                                        ...prev,
+                                        [game.id]: recomp.id,
+                                      }))
+                                    }
+                                    style={{
+                                      width: "100%",
+                                      boxSizing: "border-box",
+                                      textAlign: "left",
+                                      padding: "6px 8px",
+                                      borderRadius: 6,
+                                      border: active
+                                        ? "1px solid rgba(102,192,244,0.72)"
+                                        : "1px solid rgba(255,255,255,0.10)",
+                                      background: active
+                                        ? "rgba(38,111,158,0.28)"
+                                        : "rgba(255,255,255,0.04)",
+                                      cursor: "pointer",
+                                      opacity: recomp.supported ? 1 : 0.72,
+                                    }}
+                                  >
+                                    <div
+                                      style={{
+                                        display: "flex",
+                                        alignItems: "center",
+                                        gap: 5,
+                                        flexWrap: "wrap",
+                                      }}
+                                    >
+                                      <span style={{ fontSize: 12, fontWeight: 600, color: "#eaf2f8" }}>
+                                        {recomp.name}
+                                      </span>
+                                      <span style={labelStyle}>{label}</span>
+                                    </div>
+                                    <div
+                                      style={{
+                                        ...muted,
+                                        marginTop: 2,
+                                        overflow: "hidden",
+                                        textOverflow: "ellipsis",
+                                        whiteSpace: "nowrap",
+                                      }}
+                                    >
+                                      {[
+                                        recomp.author,
+                                        recomp.version ? `v${recomp.version}` : "",
+                                        recomp.game,
+                                      ]
+                                        .filter(Boolean)
+                                        .join(" · ") || recomp.id}
+                                    </div>
+                                  </Focusable>
+                                );
+                              })}
+                            </div>
+                            {selectedRecomp && (() => {
+                              const candidate = selectedRecomp;
+                              const candidateInputs: CandidateInput[] =
+                                candidate.inputs && candidate.inputs.length > 0
+                                  ? candidate.inputs
+                                  : [
+                                      {
+                                        id: candidate.input_id || "game",
+                                        label: candidate.input_label,
+                                        role: "game",
+                                        required: true,
+                                        optional: false,
+                                        selected_path: candidate.selected_path,
+                                        matches: candidate.matches,
+                                      },
+                                    ];
+                              const chosenFor = (input: CandidateInput) =>
+                                selectedMatches[`${candidate.id}:${input.id}`] ??
+                                input.selected_path;
+                              const paths: Record<string, string> = {};
+                              let missingRequired = false;
+                              for (const input of candidateInputs) {
+                                const path = chosenFor(input);
+                                if (path) paths[input.id] = path;
+                                else if (input.required) missingRequired = true;
+                              }
+                              const prepareOptions = candidate.prepare_options ?? [];
+                              const prepareValue = (option: PrepareOption) =>
+                                prepareChoices[`${candidate.id}:${option.id}`] ??
+                                option.default;
+                              const prepareOpts: Record<string, boolean> = {};
+                              for (const option of prepareOptions) {
+                                prepareOpts[option.id] = prepareValue(option);
+                              }
+                              const mainInput = candidateInputs[0];
+                              const mainPath = mainInput
+                                ? chosenFor(mainInput)
+                                : candidate.selected_path;
+                              const needsRemoteDownload = Object.values(paths).some(
+                                (path) =>
+                                  typeof path === "string" && path.startsWith("romm://"),
+                              );
+                              const disabled =
+                                busy ||
+                                !candidate.supported ||
+                                missingRequired ||
+                                !launcherReady ||
+                                launcherBlocked ||
+                                activeJobs.length > 0;
+                              const installing = activeJobs.some(
+                                (j) => j.target_id === candidate.id,
+                              );
+                              const switchMatch = (input: CandidateInput) => {
+                                if (input.matches.length < 2) return;
+                                const current = chosenFor(input);
+                                const idx = Math.max(
+                                  0,
+                                  input.matches.findIndex((m) => m.path === current),
+                                );
+                                const next = input.matches[(idx + 1) % input.matches.length];
+                                setSelectedMatches((prev) => ({
+                                  ...prev,
+                                  [`${candidate.id}:${input.id}`]: next.path,
+                                }));
+                              };
+                              const installCandidate = async () => {
+                                const confirmed = await confirmInstallSteam(
+                                  candidate.name,
+                                  needsRemoteDownload,
+                                );
+                                if (!confirmed) return;
+                                await withAction(() =>
+                                  startInstall(
+                                    candidate.id,
+                                    mainPath || null,
+                                    Object.keys(paths).length ? paths : null,
+                                    prepareOptions.length ? prepareOpts : null,
+                                    true,
+                                  ),
+                                );
+                              };
+                              return (
+                                <div style={{ marginTop: 8 }}>
+                                  {candidate.blurb && (
+                                    <div style={{ ...muted, marginBottom: 5 }}>
+                                      {truncate(candidate.blurb, 220)}
+                                    </div>
+                                  )}
+                                  <div style={muted}>
+                                    {!candidate.manifest_known
+                                      ? "Manifest will be checked after download."
+                                      : candidate.input_hint}
+                                  </div>
+                                  {candidateInputs.map((input) => {
+                                    const chosen = chosenFor(input);
+                                    const chosenMatch =
+                                      input.matches.find((m) => m.path === chosen) ??
+                                      input.matches[0];
+                                    const idx = Math.max(
+                                      0,
+                                      input.matches.findIndex((m) => m.path === chosen),
+                                    );
+                                    return (
+                                      <div key={input.id} style={{ marginTop: 7 }}>
+                                        <div style={{ fontSize: 12, color: "#dce6ef" }}>
+                                          {truncate(input.label, 140)}
+                                        </div>
+                                        <div
+                                          style={{
+                                            fontSize: 11,
+                                            color: chosenMatch?.path
+                                              ? "#a9bccd"
+                                              : input.required
+                                                ? "#ffb4ab"
+                                                : "#9fb0be",
+                                            overflowWrap: "anywhere",
+                                          }}
+                                        >
+                                          {chosenMatch?.path
+                                            ? `${chosenMatch.name || baseName(chosenMatch.path)}${
+                                                chosenMatch.size
+                                                  ? ` (${humanSize(chosenMatch.size)})`
+                                                  : ""
+                                              }${
+                                                chosenMatch.source === "romm"
+                                                  ? " · RomM download"
+                                                  : ""
+                                              }`
+                                            : input.required
+                                              ? "Missing required file"
+                                              : "Optional file not selected"}
+                                        </div>
+                                        {chosenMatch?.source === "romm" && (
+                                          <div style={{ ...muted, marginTop: 2 }}>
+                                            {chosenMatch.downloadable === false
+                                              ? "This multi-file RomM entry cannot be downloaded yet."
+                                              : "Will be downloaded from RomM when installing."}
+                                          </div>
+                                        )}
+                                        {input.matches.length > 1 && (
+                                          <Focusable
+                                            role="button"
+                                            className="recompdeck-focus-ring"
+                                            onClick={() => switchMatch(input)}
+                                            onActivate={() => switchMatch(input)}
+                                            style={smallButtonStyle}
+                                          >
+                                            Change ROM ({idx + 1}/{input.matches.length})
+                                          </Focusable>
+                                        )}
+                                      </div>
+                                    );
+                                  })}
+                                  {prepareOptions.map((option) => {
+                                    const licenseText = option.license?.name
+                                      ? `License: ${option.license.name}${
+                                          option.license.url
+                                            ? ` (${option.license.url})`
+                                            : ""
+                                        }`
+                                      : "";
+                                    const description = [option.note, licenseText]
+                                      .filter(Boolean)
+                                      .join(" ");
+                                    return (
+                                      <ToggleField
+                                        key={option.id}
+                                        label={option.label}
+                                        description={description || undefined}
+                                        checked={prepareValue(option)}
+                                        onChange={(value) =>
+                                          setPrepareChoices((prev) => ({
+                                            ...prev,
+                                            [`${candidate.id}:${option.id}`]: value,
+                                          }))
+                                        }
+                                      />
+                                    );
+                                  })}
+                                  {candidate.supported && !candidate.easy_install && (
+                                    <div style={{ ...warningStyle, marginTop: 6 }}>
+                                      Manual install: this recomp&apos;s own launcher may ask
+                                      for files after installing.
+                                    </div>
+                                  )}
+                                  {!candidate.supported && candidate.unsupported_reason && (
+                                    <div style={{ ...warningStyle, marginTop: 6 }}>
+                                      {candidate.unsupported_reason}
+                                    </div>
+                                  )}
+                                  {!launcherReady && (
+                                    <div style={{ ...warningStyle, marginTop: 6 }}>
+                                      RecompLauncher is not set up yet. Set it up in Settings →
+                                      RecompLauncher to install recomps.
+                                      <div>
+                                        <Focusable
+                                          role="button"
+                                          className="recompdeck-focus-ring"
+                                          onClick={() => goSettings("launcher")}
+                                          onActivate={() => goSettings("launcher")}
+                                          style={smallButtonStyle}
+                                        >
+                                          Open RecompLauncher settings
+                                        </Focusable>
+                                      </div>
+                                    </div>
+                                  )}
+                                  {candidate.supported && launcher?.launcher_running && (
+                                    <div style={warningStyle}>
+                                      Close RecompLauncher before installing.
+                                    </div>
+                                  )}
+                                  {candidate.supported && launcher?.read_only && (
+                                    <div style={warningStyle}>
+                                      {launcher.read_only_reason || "Read-only mode."}
+                                    </div>
+                                  )}
+                                  <ButtonItem
+                                    layout="below"
+                                    disabled={disabled}
+                                    onClick={() => void installCandidate()}
+                                  >
+                                    {installing
+                                      ? "Working..."
+                                      : candidate.supported
+                                        ? "Install recomp & add to Steam"
+                                        : "Unsupported recomp"}
+                                  </ButtonItem>
+                                </div>
+                              );
+                            })()}
+                            {!showNonEasy && game.hidden_non_easy_recomps > 0 && (
+                              <div style={{ ...muted, marginTop: 6 }}>
+                                {game.hidden_non_easy_recomps} manual/unsupported recomp
+                                {game.hidden_non_easy_recomps === 1 ? "" : "s"} hidden. Turn on
+                                “Show non-Easy recomps” to see them.
+                              </div>
+                            )}
+                          </>
+                        )}
+                      </div>
+                      <div style={choiceBoxStyle}>
+                        <div
+                          style={{
+                            display: "flex",
+                            alignItems: "center",
+                            gap: 6,
+                            flexWrap: "wrap",
+                            marginBottom: 4,
+                          }}
+                        >
+                          <b style={{ fontSize: 12, color: "#eaf2f8" }}>RetroDECK emulation</b>
+                          <span
+                            style={
+                              retrodeckReady && game.emulator_available
+                                ? easyPillStyle
+                                : warningPillStyle
+                            }
+                          >
+                            {!retrodeckInstalled
+                              ? "RetroDECK not installed"
+                              : !retrodeckReady
+                                ? "RetroDECK setup needed"
+                                : game.emulator_label}
+                          </span>
                         </div>
-                      )}
+                        {!retrodeckReady ? (
+                          <>
+                            <div style={muted}>
+                              {retrodeckInstalled
+                                ? "RetroDECK is installed, but its first-run setup is not finished. Open RetroDECK once, then refresh."
+                                : "RetroDECK is not installed. Install it from Flathub in Settings to emulate games."}
+                            </div>
+                            <Focusable
+                              role="button"
+                              className="recompdeck-focus-ring"
+                              onClick={() => goSettings("retrodeck")}
+                              onActivate={() => goSettings("retrodeck")}
+                              style={smallButtonStyle}
+                            >
+                              {retrodeckInstalled
+                                ? "Open RetroDECK setup"
+                                : "Install RetroDECK"}
+                            </Focusable>
+                          </>
+                        ) : game.emulator_available ? (
+                          <>
+                            <div style={{ fontSize: 12, color: "#dce6ef" }}>
+                              {gameMatch?.name || baseName(gamePath)}
+                            </div>
+                            <div style={muted}>
+                              RetroDECK system: {game.retrodeck_system}
+                              {gameMatch?.size ? ` · ${humanSize(gameMatch.size)}` : ""}
+                              {` · ${gameMatch?.source === "romm" ? "RomM" : "local"}`}
+                            </div>
+                            {game.matches.length > 1 && (
+                              <Focusable
+                                role="button"
+                                className="recompdeck-focus-ring"
+                                onClick={switchGameMatch}
+                                onActivate={switchGameMatch}
+                                style={smallButtonStyle}
+                              >
+                                Change ROM ({gameIdx + 1}/{game.matches.length})
+                              </Focusable>
+                            )}
+                            {rdNeedsDownload && (
+                              <div
+                                style={{
+                                  ...(rdBlockedByDownload ? warningStyle : muted),
+                                  marginTop: 6,
+                                }}
+                              >
+                                {rdBlockedByDownload
+                                  ? "This multi-file RomM entry cannot be downloaded yet. Choose another ROM or add it locally."
+                                  : `Will be downloaded to RetroDECK's ${game.retrodeck_system} folder when adding the shortcut.`}
+                              </div>
+                            )}
+                            <ButtonItem
+                              layout="below"
+                              disabled={rdDisabled}
+                              onClick={() => void addRetrodeck()}
+                            >
+                              {rdRunning
+                                ? "Adding..."
+                                : "Add to Steam with RetroDECK"}
+                            </ButtonItem>
+                          </>
+                        ) : (
+                          <div style={muted}>
+                            {game.emulator_reason === "unsupported_type"
+                              ? "This ROM file type is not accepted by RetroDECK for this system."
+                              : `No installed emulator was found for ${
+                                  game.platform_name || platformLabel(game.system)
+                                } in RetroDECK. Install the emulator in RetroDECK, then refresh.`}
+                          </div>
+                        )}
+                      </div>
                     </div>
                   )}
                 </Focusable>
               );
             })}
-            {emulationTotal > emulationLimit && (
+            {installTotal > installLimit && (
               <PanelSectionRow>
                 <ButtonItem
                   layout="below"
-                  onClick={() => setEmulationLimit((current) => current + INSTALL_PAGE_SIZE)}
+                  onClick={() => setInstallLimit((current) => current + INSTALL_PAGE_SIZE)}
                 >
-                  Show more ({emulationTotal - emulationLimit} remaining)
+                  Show more ({installTotal - installLimit} remaining)
                 </ButtonItem>
               </PanelSectionRow>
             )}
           </>
         )}
       </PanelSection>
-      <PanelSection title="RecompDeck RetroDECK shortcuts">
-        {(snapshot?.emulation?.shortcuts?.length ?? 0) === 0 ? (
-          <PanelSectionRow>
-            <div style={muted}>No RetroDECK shortcuts added by RecompDeck yet.</div>
-          </PanelSectionRow>
-        ) : (
-          snapshot?.emulation?.shortcuts?.map((item) => {
-            const removing = activeJobs.some(
-              (j) => j.target_id === item.id && j.kind === "emulation-remove",
-            );
-            const disabled = busy || activeJobs.length > 0;
-            const remove = () => {
-              if (disabled) return;
-              void confirmRemoveEmulation(item.name).then((ok) => {
-                if (ok) void withAction(() => removeEmulation(item.id));
-              });
-            };
-            return (
-              <div key={item.id} style={cardStyle}>
-                <div>
-                  <b>{item.name}</b>{" "}
-                  <span style={muted}>
-                    {platformLabel(item.recomp_system || item.system)}
-                    {item.source === "romm" ? " · RomM" : ""}
-                  </span>
-                </div>
-                <div style={muted}>{item.in_steam ? "In Steam" : "Not in Steam anymore"}</div>
-                <Focusable
-                  role="button"
-                  aria-label={`Remove ${item.name} from Steam`}
-                  className="recompdeck-focus-ring recompdeck-danger-focus"
-                  onClick={remove}
-                  onActivate={remove}
-                  style={{ ...destructiveButtonStyle, opacity: disabled ? 0.45 : 1 }}
-                >
-                  <FaTrashAlt size={10} aria-hidden="true" />
-                  {removing ? "Removing..." : "Remove shortcut"}
-                </Focusable>
-              </div>
-            );
-          })
-        )}
-      </PanelSection>
     </Focusable>
   );
 
-  const settingsTab = (
-    <Focusable flow-children="down">
+  const settingsNavRow = (
+    id: SettingsSectionId,
+    title: string,
+    summary: string,
+  ) => (
+    <SettingsNavRow
+      key={id}
+      title={title}
+      summary={summary}
+      onOpen={() => setSettingsSection(id)}
+    />
+  );
+
+  const editRommUrl = () =>
+    showModal(
+      <TextInputModal
+        title="RomM URL"
+        label="RomM server URL"
+        description="Address of your RomM server, for example http://192.168.1.10:8080."
+        initial={settings.romm_url ?? ""}
+        placeholder="http://192.168.1.10:8080"
+        allowEmpty={true}
+        onSave={async (value) => {
+          await applySettings({ romm_url: value });
+        }}
+      />,
+      undefined,
+      { bNeverPopOut: true },
+    );
+
+  const openConnectModal = () =>
+    showModal(
+      <ConnectRommModal
+        url={rommUrl}
+        allowInsecureSsl={Boolean(settings.romm_allow_insecure_ssl)}
+        onConnectPassword={async (username, password, url, ssl) => {
+          const next = await rommSignInPassword(username, password, url, ssl);
+          installSnapshot(next);
+        }}
+        onConnectToken={async (token, url, ssl) => {
+          const next = await rommSignInToken(token, url, ssl);
+          installSnapshot(next);
+        }}
+        onConnectPairing={async (code, url, ssl) => {
+          const next = await rommSignInPairing(code, url, ssl);
+          installSnapshot(next);
+        }}
+      />,
+      undefined,
+      { bNeverPopOut: true },
+    );
+
+  const requestRommSignOut = () => {
+    if (busy) return;
+    showModal(
+      <ConfirmModal
+        strTitle="Sign out of RomM?"
+        strDescription={
+          <div style={{ textAlign: "left" }}>
+            <p style={{ marginTop: 0, marginBottom: 0 }}>
+              This forgets the stored RomM token on this device. Your RomM account and server
+              are not changed.
+            </p>
+          </div>
+        }
+        strOKButtonText="Sign out"
+        strCancelButtonText="Cancel"
+        onOK={() => {
+          void withAction(async () => {
+            const next = await rommSignOut();
+            installSnapshot(next);
+          });
+        }}
+        onCancel={() => {}}
+      />,
+      undefined,
+      { bNeverPopOut: true },
+    );
+  };
+
+  const editDownloadDir = () =>
+    showModal(
+      <TextInputModal
+        title="ROM download folder"
+        label="Folder for downloaded ROM files"
+        description="Leave empty to use RecompLauncher's first ROM folder or the RetroDECK folder for emulation."
+        initial={settings.romm_download_dir ?? ""}
+        placeholder="Automatic"
+        allowEmpty={true}
+        onSave={async (value) => {
+          await applySettings({ romm_download_dir: value });
+        }}
+      />,
+      undefined,
+      { bNeverPopOut: true },
+    );
+
+  const editDataDir = () =>
+    showModal(
+      <TextInputModal
+        title="RecompLauncher data folder"
+        label="Data folder"
+        description={
+          launcher?.data_dir
+            ? `Detected: ${launcher.data_dir} (${launcher.source}). Leave empty to detect automatically.`
+            : "Leave empty to detect automatically."
+        }
+        initial={settings.data_dir ?? ""}
+        placeholder="Automatic"
+        allowEmpty={true}
+        onSave={async (value) => {
+          await applySettings({ data_dir: value });
+        }}
+      />,
+      undefined,
+      { bNeverPopOut: true },
+    );
+
+  const sectionBackRow = (
+    <PanelSectionRow>
+      <Focusable
+        role="button"
+        aria-label="Back to settings"
+        className="recompdeck-focus-ring"
+        onClick={() => setSettingsSection(null)}
+        onActivate={() => setSettingsSection(null)}
+        style={{ ...inlineButtonStyle, marginTop: 0 }}
+      >
+        <FaChevronLeft size={9} aria-hidden="true" /> Settings
+      </Focusable>
+    </PanelSectionRow>
+  );
+
+  let settingsContent: ReactNode;
+  if (settingsSection === null) {
+    const rommSummary = signedIn
+      ? `Signed in${romm?.user ? ` as ${romm.user}` : ""}${
+          romm?.server_version ? ` · RomM ${romm.server_version}` : ""
+        }`
+      : romm?.configured
+        ? `Not signed in · ${rommUrl}`
+        : "Not connected";
+    const savesSummary = `${
+      settings.romm_saves_auto_download ? "Auto-download on" : "Auto-download off"
+    } · ${shortcuts.length} shortcut${shortcuts.length === 1 ? "" : "s"}`;
+    const firmwareSummary =
+      firmwareBiosDir || retrodeck?.bios_dir
+        ? `BIOS folder: ${firmwareBiosDir || retrodeck?.bios_dir}`
+        : "BIOS folder not configured";
+    const retrodeckSummary = retrodeckReady
+      ? `Ready · ${retrodeck?.system_count ?? 0} systems`
+      : retrodeckInstalled
+        ? "Installed · finish setup"
+        : "Not installed";
+    const launcherSummary = launcherReady
+      ? `Ready · ${installed.length} installed recomp${installed.length === 1 ? "" : "s"}`
+      : launcher?.installed
+        ? "Installed · finish setup"
+        : "Not installed";
+    const advancedSummary = `Version ${snapshot?.version ?? ""} · ${
+      launcher?.roms_count ?? 0
+    } ROMs`;
+    settingsContent = (
       <PanelSection title="Settings">
         <PanelSectionRow>
-          <TextField
-            label="RecompLauncher data folder"
+          <div style={muted}>
+            Choose a section to view and change settings. Changes are saved on this device.
+          </div>
+        </PanelSectionRow>
+        {settingsNavRow("connections", "RomM connection", rommSummary)}
+        {settingsNavRow("saves", "Save Sync", savesSummary)}
+        {settingsNavRow("firmware", "Firmware & BIOS", firmwareSummary)}
+        {settingsNavRow("retrodeck", "RetroDECK", retrodeckSummary)}
+        {settingsNavRow("launcher", "RecompLauncher", launcherSummary)}
+        {settingsNavRow("advanced", "Advanced & library", advancedSummary)}
+      </PanelSection>
+    );
+  } else if (settingsSection === "connections") {
+    settingsContent = (
+      <PanelSection title="RomM connection">
+        {sectionBackRow}
+        {romm?.error && (
+          <PanelSectionRow>
+            <div style={warningStyle}>{romm.error}</div>
+          </PanelSectionRow>
+        )}
+        <PanelSectionRow>
+          <Field
+            label="Status"
             description={
-              launcher?.data_dir
-                ? `Detected automatically: ${launcher.data_dir} (${launcher.source})`
-                : "Leave empty to detect automatically."
+              signedIn
+                ? `Signed in${romm?.user ? ` as ${romm.user}` : ""}${
+                    romm?.server_version ? ` · RomM ${romm.server_version}` : ""
+                  }${romm?.offline ? " · offline cache" : ""}`
+                : romm?.configured
+                  ? "Configured, not signed in"
+                  : "Not configured"
             }
-            value={settingsText}
-            placeholder="Automatic"
-            onChange={(e) => {
-              setSettingsText(e.currentTarget.value);
-              setSettingsTouched(true);
-            }}
+            focusable={true}
           />
         </PanelSectionRow>
         <PanelSectionRow>
-          <ButtonItem
-            layout="below"
-            disabled={busy}
-            onClick={() =>
-              void withAction(async () => {
-                await saveSettings({ data_dir: settingsText });
-                setSettingsTouched(false);
-              })
+          <Field
+            label="RomM URL"
+            description={rommUrl || "Not set"}
+            bottomSeparator="standard"
+          >
+            <DialogButton
+              style={{ minWidth: "auto", width: "auto", whiteSpace: "nowrap" }}
+              onClick={editRommUrl}
+            >
+              Edit
+            </DialogButton>
+          </Field>
+        </PanelSectionRow>
+        <PanelSectionRow>
+          <Field
+            label="RomM account"
+            description={signedIn ? "Token on this device" : "Not signed in"}
+          >
+            <DialogButton
+              style={{ minWidth: "auto", width: "auto", whiteSpace: "nowrap" }}
+              disabled={!rommUrl || busy}
+              onClick={openConnectModal}
+            >
+              {signedIn ? "Sign in again" : "Sign in"}
+            </DialogButton>
+          </Field>
+        </PanelSectionRow>
+        {signedIn && (
+          <PanelSectionRow>
+            <ButtonItem layout="below" disabled={busy} onClick={requestRommSignOut}>
+              Sign out of RomM
+            </ButtonItem>
+          </PanelSectionRow>
+        )}
+        {rommUrl.startsWith("https://") && (
+          <PanelSectionRow>
+            <ToggleField
+              label="Allow insecure SSL"
+              description="Skip certificate checks for a self-signed HTTPS RomM server. Only use this on a network you trust; anyone who can intercept the connection can read your RomM token and data."
+              checked={Boolean(settings.romm_allow_insecure_ssl)}
+              onChange={(value) =>
+                void withAction(async () => {
+                  await saveSettings({ romm_allow_insecure_ssl: value });
+                })
+              }
+            />
+          </PanelSectionRow>
+        )}
+        <PanelSectionRow>
+          <Field
+            label="ROM download folder"
+            description={
+              settings.romm_download_dir ||
+              `Automatic${romm?.download_dir ? `: ${romm.download_dir}` : ""}`
             }
           >
-            Save data folder
+            <DialogButton
+              style={{ minWidth: "auto", width: "auto", whiteSpace: "nowrap" }}
+              onClick={editDownloadDir}
+            >
+              Edit
+            </DialogButton>
+          </Field>
+        </PanelSectionRow>
+        {signedIn && (
+          <PanelSectionRow>
+            <div style={muted}>
+              {romm?.platforms ?? 0} platform{(romm?.platforms ?? 0) === 1 ? "" : "s"} ·{" "}
+              {romm?.roms ?? 0} ROM{(romm?.roms ?? 0) === 1 ? "" : "s"} · last checked:{" "}
+              {timeText(romm?.last_refresh ?? null)}
+            </div>
+          </PanelSectionRow>
+        )}
+        <PanelSectionRow>
+          <ButtonItem
+            layout="below"
+            disabled={busy || !signedIn}
+            onClick={() => void doRefresh(true)}
+          >
+            Sync RomM library now
           </ButtonItem>
         </PanelSectionRow>
+      </PanelSection>
+    );
+  } else if (settingsSection === "saves") {
+    settingsContent = (
+      <Focusable flow-children="down">
+        <PanelSection title="Save Sync">
+          {sectionBackRow}
+          <PanelSectionRow>
+            <ToggleField
+              label="Download a RomM save when adding a RetroDECK shortcut"
+              description="Only when no local save exists for that game. Local saves are never overwritten automatically."
+              checked={Boolean(settings.romm_saves_auto_download)}
+              onChange={(value) =>
+                void withAction(async () => {
+                  await saveSettings({ romm_saves_auto_download: value });
+                })
+              }
+            />
+          </PanelSectionRow>
+          <PanelSectionRow>
+            <div style={muted}>
+              {signedIn
+                ? "Manage saves per installed RetroDECK shortcut below. Uploading creates a new backup version on RomM; downloading backs up a different local save before replacing it."
+                : "Sign in to RomM in RomM connection to manage saves."}
+            </div>
+          </PanelSectionRow>
+          {shortcuts.length === 0 ? (
+            <PanelSectionRow>
+              <div style={muted}>
+                No RetroDECK shortcuts added by RecompDeck yet. Add a game with RetroDECK
+                emulation from the Install tab.
+              </div>
+            </PanelSectionRow>
+          ) : (
+            shortcuts.map((shortcut) => (
+              <PanelSectionRow key={shortcut.id}>
+                <Field
+                  label={shortcut.name}
+                  description={`${platformLabel(
+                    shortcut.recomp_system || shortcut.system,
+                  )} · ${shortcut.in_steam ? "In Steam" : "Not in Steam"}`}
+                >
+                  <DialogButton
+                    style={{ minWidth: "auto", width: "auto", whiteSpace: "nowrap" }}
+                    disabled={!signedIn}
+                    onClick={() =>
+                      showModal(
+                        <SaveManagerModal
+                          gameId={shortcut.id}
+                          name={shortcut.name}
+                          romPath={shortcut.rom_path}
+                          rommId={null}
+                        />,
+                        undefined,
+                        { bNeverPopOut: true },
+                      )
+                    }
+                  >
+                    Saves
+                  </DialogButton>
+                </Field>
+              </PanelSectionRow>
+            ))
+          )}
+        </PanelSection>
+      </Focusable>
+    );
+  } else if (settingsSection === "firmware") {
+    settingsContent = (
+      <Focusable flow-children="down">
+        <PanelSection title="Firmware & BIOS">
+          {sectionBackRow}
+          <PanelSectionRow>
+            <div style={muted}>
+              {signedIn
+                ? `Firmware/BIOS files are downloaded to RetroDECK's BIOS folder${
+                    firmwareBiosDir || retrodeck?.bios_dir
+                      ? `: ${firmwareBiosDir || retrodeck?.bios_dir}`
+                      : " (not configured)"
+                  }. Existing different files are backed up first.`
+                : "Sign in to RomM to list and download firmware or BIOS files."}
+            </div>
+          </PanelSectionRow>
+          <PanelSectionRow>
+            <TextField
+              label="Search firmware"
+              placeholder="File name or platform"
+              value={firmwareQuery}
+              onChange={(e) => setFirmwareQuery(e.currentTarget.value)}
+            />
+          </PanelSectionRow>
+          <PanelSectionRow>
+            <ButtonItem
+              layout="below"
+              disabled={busy || firmwareLoading || !signedIn}
+              onClick={() => void loadFirmwareList()}
+            >
+              {firmwareLoading ? "Checking..." : "Check RomM firmware"}
+            </ButtonItem>
+          </PanelSectionRow>
+          {firmwareError && (
+            <PanelSectionRow>
+              <div style={errorStyle}>{firmwareError}</div>
+            </PanelSectionRow>
+          )}
+          {firmwareLoaded &&
+            !firmwareError &&
+            (firmwareItems.length === 0 ? (
+              <PanelSectionRow>
+                <div style={muted}>No firmware files found in RomM.</div>
+              </PanelSectionRow>
+            ) : (
+              firmwareItems.map((item) => {
+                const downloading = activeJobs.some(
+                  (j) =>
+                    j.target_id === `firmware:${item.id}` &&
+                    (j.state === "queued" || j.state === "running"),
+                );
+                const disabled =
+                  busy ||
+                  activeJobs.length > 0 ||
+                  !(firmwareBiosDir ?? retrodeck?.bios_dir);
+                return (
+                  <div key={item.id} style={cardStyle}>
+                    <div>
+                      <b>{item.file_name}</b>{" "}
+                      <span style={pillStyle}>
+                        {item.platform_name || item.platform_slug || "firmware"}
+                      </span>
+                    </div>
+                    <div style={muted}>
+                      {humanSize(item.file_size_bytes)}
+                      {item.md5_hash ? ` · MD5 ${item.md5_hash.slice(0, 8)}` : ""}
+                      {item.sha1_hash ? ` · SHA1 ${item.sha1_hash.slice(0, 8)}` : ""}
+                    </div>
+                    {downloading ? (
+                      <span style={inSteamStyle}>Downloading...</span>
+                    ) : (
+                      <Focusable
+                        role="button"
+                        aria-label={`Download ${item.file_name} to RetroDECK BIOS`}
+                        className="recompdeck-focus-ring"
+                        onClick={() => {
+                          if (!disabled) {
+                            void withAction(() => startFirmwareDownload(item.id));
+                          }
+                        }}
+                        onActivate={() => {
+                          if (!disabled) {
+                            void withAction(() => startFirmwareDownload(item.id));
+                          }
+                        }}
+                        style={{ ...smallButtonStyle, opacity: disabled ? 0.45 : 1 }}
+                      >
+                        Download to BIOS
+                      </Focusable>
+                    )}
+                  </div>
+                );
+              })
+            ))}
+          {firmwareLoaded && firmwareTotal > firmwareItems.length && (
+            <PanelSectionRow>
+              <div style={muted}>
+                Showing {firmwareItems.length} of {firmwareTotal} files; search to narrow the
+                list.
+              </div>
+            </PanelSectionRow>
+          )}
+        </PanelSection>
+      </Focusable>
+    );
+  } else if (settingsSection === "retrodeck") {
+    settingsContent = (
+      <Focusable flow-children="down">
+        <PanelSection title="RetroDECK">
+          {sectionBackRow}
+          {retrodeck?.error && (
+            <PanelSectionRow>
+              <div style={warningStyle}>{retrodeck.error}</div>
+            </PanelSectionRow>
+          )}
+          <PanelSectionRow>
+            <Field
+              label="Status"
+              description={
+                retrodeckReady
+                  ? `Ready · ${retrodeck?.system_count ?? 0} systems`
+                  : retrodeckInstalled
+                    ? "Installed · first-run setup not finished"
+                    : "Not installed"
+              }
+              focusable={true}
+            />
+          </PanelSectionRow>
+          {retrodeckInstalled && (
+            <PanelSectionRow>
+              <div style={{ ...muted, overflowWrap: "anywhere" }}>
+                <div>ROM folder: {retrodeck?.roms_dir || "not configured"}</div>
+                <div>Saves folder: {retrodeck?.saves_dir || "not configured"}</div>
+                <div>BIOS folder: {retrodeck?.bios_dir || "not configured"}</div>
+              </div>
+            </PanelSectionRow>
+          )}
+          {!retrodeckInstalled ? (
+            <>
+              <PanelSectionRow>
+                <ButtonItem
+                  layout="below"
+                  disabled={
+                    busy || activeJobs.length > 0 || !retrodeck?.flatpak_available
+                  }
+                  onClick={() => void requestInstallRetrodeck()}
+                >
+                  <span style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
+                    <FaDownload size={12} aria-hidden="true" />
+                    {installingRetrodeck
+                      ? "Installing RetroDECK..."
+                      : "Install RetroDECK from Flathub"}
+                  </span>
+                </ButtonItem>
+              </PanelSectionRow>
+              {!retrodeck?.flatpak_available && (
+                <PanelSectionRow>
+                  <div style={warningStyle}>
+                    Flatpak was not found. On Bazzite you can install RetroDECK from Discover
+                    or Bazaar, then check again.
+                  </div>
+                </PanelSectionRow>
+              )}
+            </>
+          ) : (
+            <PanelSectionRow>
+              <ButtonItem
+                layout="below"
+                disabled={busy || activeJobs.length > 0}
+                onClick={() => void withAction(() => openRetrodeck())}
+              >
+                {retrodeckReady ? "Open RetroDECK" : "Open RetroDECK to finish setup"}
+              </ButtonItem>
+            </PanelSectionRow>
+          )}
+          <PanelSectionRow>
+            <ButtonItem layout="below" disabled={busy} onClick={() => void doRefresh(false)}>
+              Check again
+            </ButtonItem>
+          </PanelSectionRow>
+          <PanelSectionRow>
+            <div style={muted}>
+              RecompDeck can install RetroDECK from Flathub as a per-user Flatpak. After
+              installing, open it once to finish its first-run setup. RecompDeck only reads
+              RetroDECK and ES-DE settings; it never edits them.
+            </div>
+          </PanelSectionRow>
+          {(retrodeck?.warnings ?? []).slice(0, 3).map((warning) => (
+            <PanelSectionRow key={warning}>
+              <div style={muted}>{warning}</div>
+            </PanelSectionRow>
+          ))}
+        </PanelSection>
+        <PanelSection title="RetroDECK shortcuts">
+          {shortcuts.length === 0 ? (
+            <PanelSectionRow>
+              <div style={muted}>No RetroDECK shortcuts added by RecompDeck yet.</div>
+            </PanelSectionRow>
+          ) : (
+            shortcuts.map((item) => {
+              const removing = activeJobs.some(
+                (j) => j.target_id === item.id && j.kind === "emulation-remove",
+              );
+              const disabled = busy || activeJobs.length > 0;
+              const remove = () => {
+                if (disabled) return;
+                void confirmRemoveEmulation(item.name).then((ok) => {
+                  if (ok) void withAction(() => removeEmulation(item.id));
+                });
+              };
+              return (
+                <div key={item.id} style={cardStyle}>
+                  <div>
+                    <b>{item.name}</b>{" "}
+                    <span style={muted}>
+                      {platformLabel(item.recomp_system || item.system)}
+                      {item.source === "romm" ? " · RomM" : ""}
+                    </span>
+                  </div>
+                  <div style={muted}>{item.in_steam ? "In Steam" : "Not in Steam anymore"}</div>
+                  <Focusable
+                    role="button"
+                    aria-label={`Remove ${item.name} from Steam`}
+                    className="recompdeck-focus-ring recompdeck-danger-focus"
+                    onClick={remove}
+                    onActivate={remove}
+                    style={{ ...destructiveButtonStyle, opacity: disabled ? 0.45 : 1 }}
+                  >
+                    <FaTrashAlt size={10} aria-hidden="true" />
+                    {removing ? "Removing..." : "Remove shortcut"}
+                  </Focusable>
+                </div>
+              );
+            })
+          )}
+        </PanelSection>
+      </Focusable>
+    );
+  } else if (settingsSection === "launcher") {
+    settingsContent = (
+      <Focusable flow-children="down">
+        <PanelSection title="RecompLauncher">
+          {sectionBackRow}
+          {launcher?.error && (
+            <PanelSectionRow>
+              <div style={warningStyle}>{launcher.error}</div>
+            </PanelSectionRow>
+          )}
+          <PanelSectionRow>
+            <Field
+              label="Status"
+              description={
+                launcherReady
+                  ? "Ready"
+                  : launcher?.installed
+                    ? "Installed · finish welcome setup"
+                    : "Not installed"
+              }
+              focusable={true}
+            />
+          </PanelSectionRow>
+          {launcher?.installed && launcher.launcher_path && (
+            <PanelSectionRow>
+              <Field
+                label="Application"
+                description={baseName(launcher.launcher_path)}
+                focusable={true}
+              />
+            </PanelSectionRow>
+          )}
+          {!launcher?.installed ? (
+            <PanelSectionRow>
+              <ButtonItem
+                layout="below"
+                disabled={busy || activeJobs.length > 0}
+                onClick={() => void withAction(() => installRecompLauncher())}
+              >
+                <span style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
+                  <FaDownload size={12} aria-hidden="true" />
+                  {activeJobs.some((j) => j.kind === "launcher")
+                    ? "Downloading RecompLauncher..."
+                    : "Install RecompLauncher"}
+                </span>
+              </ButtonItem>
+            </PanelSectionRow>
+          ) : (
+            <PanelSectionRow>
+              <ButtonItem
+                layout="below"
+                disabled={busy || activeJobs.length > 0}
+                onClick={() => void withAction(() => openRecompLauncher())}
+              >
+                {launcherReady ? "Open RecompLauncher" : "Open RecompLauncher to finish setup"}
+              </ButtonItem>
+            </PanelSectionRow>
+          )}
+          <PanelSectionRow>
+            <ButtonItem layout="below" disabled={busy} onClick={() => void doRefresh(false)}>
+              Check again
+            </ButtonItem>
+          </PanelSectionRow>
+          <PanelSectionRow>
+            <Field
+              label="Data folder"
+              description={
+                launcher?.data_dir
+                  ? `${launcher.data_dir}${launcher.source ? ` (${launcher.source})` : ""}`
+                  : "Automatic"
+              }
+            >
+              <DialogButton style={{ minWidth: "auto", width: "auto", whiteSpace: "nowrap" }} onClick={editDataDir}>
+                Edit
+              </DialogButton>
+            </Field>
+          </PanelSectionRow>
+          <PanelSectionRow>
+            <div style={muted}>
+              {!launcher?.installed
+                ? "RecompDeck downloads the official Linux AppImage to ~/Applications and verifies its SHA-256. No root needed. After installing, open it once to finish its welcome setup."
+                : launcherReady
+                  ? "RecompLauncher is set up. Installed recomps and updates are in the Updates tab; new recomps are installed from the Install tab."
+                  : "Open RecompLauncher and complete its welcome screens once (language, ROM folders and library folder). RecompDeck continues automatically when setup is done."}
+            </div>
+          </PanelSectionRow>
+        </PanelSection>
+      </Focusable>
+    );
+  } else {
+    settingsContent = (
+      <PanelSection title="Advanced & library">
+        {sectionBackRow}
         <PanelSectionRow>
           <ButtonItem
             layout="below"
@@ -2748,347 +4009,39 @@ function Content() {
               )}
               <div>ROM folders: {launcher.rom_dirs.length}</div>
               <div>ROM source: {romSourceText(launcher.roms_source)}</div>
-              <div>Catalog: {launcher.catalog_source === "recomp-launcher" ? "RecompLauncher cache" : launcher.catalog_source === "plugin-cache" ? "plugin cache" : "not loaded"}</div>
+              <div>
+                Catalog:{" "}
+                {launcher.catalog_source === "recomp-launcher"
+                  ? "RecompLauncher cache"
+                  : launcher.catalog_source === "plugin-cache"
+                    ? "plugin cache"
+                    : "not loaded"}
+              </div>
               <div>Version: {snapshot?.version}</div>
             </div>
           </PanelSectionRow>
         )}
         <PanelSectionRow>
           <div style={muted}>
-            RecompLauncher must be closed while updating or installing recomps. RecompDeck writes to
-            the RecompLauncher library and library.json, adds Steam shortcuts, and keeps its own
-            caches and RetroDECK launcher scripts in the Decky plugin folder.
+            RecompLauncher must be closed while updating or installing recomps. RecompDeck
+            writes to the RecompLauncher library and library.json, adds Steam shortcuts, and
+            keeps its own caches and RetroDECK launcher scripts in the Decky plugin folder.
           </div>
         </PanelSectionRow>
       </PanelSection>
-      <PanelSection title="RetroDECK">
-        <PanelSectionRow>
-          <div style={muted}>
-            {snapshot?.retrodeck?.found
-              ? snapshot.retrodeck.ready
-                ? `Ready · ${snapshot.retrodeck.system_count} systems · ROM folder: ${snapshot.retrodeck.roms_dir}`
-                : snapshot.retrodeck.error || "RetroDECK was found, but it is not ready."
-              : "RetroDECK was not detected. Install and start RetroDECK once to use the Emulation tab."}
-          </div>
-        </PanelSectionRow>
-        {snapshot?.retrodeck?.found && snapshot.retrodeck.error && (
-          <PanelSectionRow>
-            <div style={warningStyle}>{snapshot.retrodeck.error}</div>
-          </PanelSectionRow>
-        )}
-        <PanelSectionRow>
-          <div style={muted}>
-            RecompDeck only reads RetroDECK and ES-DE settings; it never edits them. Refresh
-            everything re-detects RetroDECK and rescans its ROM folders.
-          </div>
-        </PanelSectionRow>
-      </PanelSection>
-      <PanelSection title="RomM">
-        <PanelSectionRow>
-          <div style={muted}>
-            {snapshot?.romm?.signed_in
-              ? `Signed in${snapshot.romm.user ? ` as ${snapshot.romm.user}` : ""}${snapshot.romm.server_version ? ` · RomM ${snapshot.romm.server_version}` : ""}`
-              : snapshot?.romm?.configured
-                ? "Not signed in"
-                : "Connect a RomM server to use its ROM library when installing recomps."}
-            {snapshot?.romm?.platforms ? ` · ${snapshot.romm.platforms} platforms, ${snapshot.romm.roms} ROMs` : ""}
-          </div>
-        </PanelSectionRow>
-        {snapshot?.romm?.error && (
-          <PanelSectionRow>
-            <div style={warningStyle}>{snapshot.romm.error}</div>
-          </PanelSectionRow>
-        )}
-        <PanelSectionRow>
-          <TextField
-            label="RomM server URL"
-            placeholder="http://192.168.1.10:8080"
-            value={rommUrlText}
-            onChange={(e) => {
-              setRommUrlText(e.currentTarget.value);
-              setRommTouched(true);
-            }}
-          />
-        </PanelSectionRow>
-        <PanelSectionRow>
-          <ToggleField
-            label="Allow insecure SSL"
-            description="Only for a self-signed HTTPS RomM server on a network you trust."
-            checked={rommSsl}
-            onChange={(value) => {
-              setRommSsl(value);
-              setRommTouched(true);
-            }}
-          />
-        </PanelSectionRow>
-        <PanelSectionRow>
-          <TextField
-            label="ROM download folder"
-            description={
-              snapshot?.romm?.download_dir
-                ? `Currently: ${snapshot.romm.download_dir}`
-                : "Defaults to RecompLauncher's first ROM folder."
-            }
-            placeholder="Automatic"
-            value={rommDownloadText}
-            onChange={(e) => {
-              setRommDownloadText(e.currentTarget.value);
-              setRommTouched(true);
-            }}
-          />
-        </PanelSectionRow>
-        <PanelSectionRow>
-          <ToggleField
-            label="Download a RomM save when adding a RetroDECK shortcut"
-            description="Only when no local save exists for that game. Local saves are never overwritten automatically."
-            checked={rommAutoSaves}
-            onChange={(value) => {
-              setRommAutoSaves(value);
-              setRommTouched(true);
-            }}
-          />
-        </PanelSectionRow>
-        <PanelSectionRow>
-          <ButtonItem
-            layout="below"
-            disabled={busy}
-            onClick={() =>
-              void withAction(async () => {
-                await saveSettings({
-                  data_dir: settingsText,
-                  romm_url: rommUrlText,
-                  romm_download_dir: rommDownloadText,
-                  romm_allow_insecure_ssl: rommSsl,
-                  romm_saves_auto_download: rommAutoSaves,
-                });
-                setSettingsTouched(false);
-                setRommTouched(false);
-              })
-            }
-          >
-            Save RomM settings
-          </ButtonItem>
-        </PanelSectionRow>
-        {snapshot?.romm?.signed_in ? (
-          <PanelSectionRow>
-            <ButtonItem
-              layout="below"
-              disabled={busy}
-              onClick={() =>
-                void withAction(async () => {
-                  await rommSignOut();
-                  setRommPassword("");
-                  setRommToken("");
-                  setRommPairing("");
-                })
-              }
-            >
-              Sign out of RomM
-            </ButtonItem>
-          </PanelSectionRow>
-        ) : (
-          <>
-            <PanelSectionRow>
-              <TextField
-                label="RomM username"
-                value={rommUsername}
-                onChange={(e) => setRommUsername(e.currentTarget.value)}
-              />
-            </PanelSectionRow>
-            <PanelSectionRow>
-              <TextField
-                bIsPassword={true}
-                label="RomM password"
-                description="Used once to create a token; never stored."
-                value={rommPassword}
-                onChange={(e) => setRommPassword(e.currentTarget.value)}
-              />
-            </PanelSectionRow>
-            <PanelSectionRow>
-              <ButtonItem
-                layout="below"
-                disabled={busy || !rommUsername.trim() || !rommPassword}
-                onClick={() =>
-                  void withAction(async () => {
-                    await rommSignInPassword(
-                      rommUsername,
-                      rommPassword,
-                      rommUrlText,
-                      rommSsl,
-                    );
-                    setRommPassword("");
-                    setRommTouched(false);
-                  })
-                }
-              >
-                Sign in with password
-              </ButtonItem>
-            </PanelSectionRow>
-            <PanelSectionRow>
-              <TextField
-                bIsPassword={true}
-                label="RomM API token"
-                description="Alternative for OIDC/SSO accounts. Stored only on this device."
-                value={rommToken}
-                onChange={(e) => setRommToken(e.currentTarget.value)}
-              />
-            </PanelSectionRow>
-            <PanelSectionRow>
-              <ButtonItem
-                layout="below"
-                disabled={busy || !rommToken.trim()}
-                onClick={() =>
-                  void withAction(async () => {
-                    await rommSignInToken(rommToken, rommUrlText, rommSsl);
-                    setRommToken("");
-                    setRommTouched(false);
-                  })
-                }
-              >
-                Use API token
-              </ButtonItem>
-            </PanelSectionRow>
-            <PanelSectionRow>
-              <TextField
-                label="RomM pairing code"
-                description="Code from Settings → API Tokens → Pair in RomM."
-                value={rommPairing}
-                onChange={(e) => setRommPairing(e.currentTarget.value)}
-              />
-            </PanelSectionRow>
-            <PanelSectionRow>
-              <ButtonItem
-                layout="below"
-                disabled={busy || !rommPairing.trim()}
-                onClick={() =>
-                  void withAction(async () => {
-                    await rommSignInPairing(rommPairing, rommUrlText, rommSsl);
-                    setRommPairing("");
-                    setRommTouched(false);
-                  })
-                }
-              >
-                Pair with RomM
-              </ButtonItem>
-            </PanelSectionRow>
-          </>
-        )}
-      </PanelSection>
-      <PanelSection title="RomM firmware">
-        <PanelSectionRow>
-          <div style={muted}>
-            {snapshot?.romm?.signed_in
-              ? `Firmware/BIOS files are downloaded to RetroDECK's BIOS folder${
-                  firmwareBiosDir ?? snapshot?.retrodeck?.bios_dir
-                    ? `: ${firmwareBiosDir ?? snapshot?.retrodeck?.bios_dir}`
-                    : " (not configured)"
-                }. Existing different files are backed up first.`
-              : "Sign in to RomM to list and download firmware or BIOS files."}
-          </div>
-        </PanelSectionRow>
-        <PanelSectionRow>
-          <TextField
-            label="Search firmware"
-            placeholder="File name or platform"
-            value={firmwareQuery}
-            onChange={(e) => setFirmwareQuery(e.currentTarget.value)}
-          />
-        </PanelSectionRow>
-        <PanelSectionRow>
-          <ButtonItem
-            layout="below"
-            disabled={busy || firmwareLoading || !snapshot?.romm?.signed_in}
-            onClick={() => void loadFirmwareList()}
-          >
-            {firmwareLoading ? "Checking..." : "Check RomM firmware"}
-          </ButtonItem>
-        </PanelSectionRow>
-        {firmwareError && (
-          <PanelSectionRow>
-            <div style={errorStyle}>{firmwareError}</div>
-          </PanelSectionRow>
-        )}
-        {firmwareLoaded &&
-          !firmwareError &&
-          (firmwareItems.length === 0 ? (
-            <PanelSectionRow>
-              <div style={muted}>No firmware files found in RomM.</div>
-            </PanelSectionRow>
-          ) : (
-            firmwareItems.map((item) => {
-              const downloading = activeJobs.some(
-                (j) =>
-                  j.target_id === `firmware:${item.id}` &&
-                  (j.state === "queued" || j.state === "running"),
-              );
-              const disabled =
-                busy ||
-                activeJobs.length > 0 ||
-                !(firmwareBiosDir ?? snapshot?.retrodeck?.bios_dir);
-              return (
-                <div key={item.id} style={cardStyle}>
-                  <div>
-                    <b>{item.file_name}</b>{" "}
-                    <span style={pillStyle}>{item.platform_name || item.platform_slug || "firmware"}</span>
-                  </div>
-                  <div style={muted}>
-                    {humanSize(item.file_size_bytes)}
-                    {item.md5_hash ? ` · MD5 ${item.md5_hash.slice(0, 8)}` : ""}
-                    {item.sha1_hash ? ` · SHA1 ${item.sha1_hash.slice(0, 8)}` : ""}
-                  </div>
-                  {downloading ? (
-                    <span style={inSteamStyle}>Downloading...</span>
-                  ) : (
-                    <Focusable
-                      role="button"
-                      aria-label={`Download ${item.file_name} to RetroDECK BIOS`}
-                      className="recompdeck-focus-ring"
-                      onClick={() => {
-                        if (!disabled) {
-                          void withAction(() => startFirmwareDownload(item.id));
-                        }
-                      }}
-                      onActivate={() => {
-                        if (!disabled) {
-                          void withAction(() => startFirmwareDownload(item.id));
-                        }
-                      }}
-                      style={{ ...smallButtonStyle, opacity: disabled ? 0.45 : 1 }}
-                    >
-                      Download to BIOS
-                    </Focusable>
-                  )}
-                </div>
-              );
-            })
-          ))}
-        {firmwareLoaded && firmwareTotal > firmwareItems.length && (
-          <PanelSectionRow>
-            <div style={muted}>
-              Showing {firmwareItems.length} of {firmwareTotal} files; search to narrow the
-              list.
-            </div>
-          </PanelSectionRow>
-        )}
-      </PanelSection>
-    </Focusable>
-  );
+    );
+  }
+
+  const settingsTab = <Focusable flow-children="down">{settingsContent}</Focusable>;
 
   return (
     <Focusable flow-children="down" onButtonDown={onGamepadButtonDown}>
       <style>{keyboardFocusCss}</style>
       {statusBanner}
       {jobsPanel}
-      {!hasAnyMode ? (
-        launcherSetupPanel
-      ) : (
-        <>
-          {tab === "updates" && (launcherReady ? updatesTab : launcherSetupPanel)}
-          {tab === "install" && (launcherReady ? installTab : launcherSetupPanel)}
-          {tab === "emulation" && emulationTab}
-          {tab === "settings" && settingsTab}
-        </>
-      )}
+      {tab === "updates" && (launcherReady ? updatesTab : setupPanel)}
+      {tab === "install" && (hasAnyMode ? installTab : setupPanel)}
+      {tab === "settings" && settingsTab}
     </Focusable>
   );
 }

@@ -38,8 +38,8 @@ with the required top-level `RecompDeck/` folder in `release/`.
 | `recompdeck/romm.py` | Separate RomM HTTP client: URL/origin rules, redirect refusal, token auth, version gate and downloads |
 | `recompdeck/romm_library.py` | RomM platform mapping, ROM conversion, pagination and library cache |
 | `recompdeck/romm_downloads.py` | Safe single-file RomM downloads with size/hash verification and conflict protection |
-| `recompdeck/retrodeck.py` | Read-only RetroDECK/ES-DE detection, system parsing, ROM scanning and safe launcher wrappers |
-| `recompdeck/emulation.py` | Emulation game grouping and the owner-only RetroDECK shortcut registry |
+| `recompdeck/retrodeck.py` | Read-only RetroDECK/ES-DE detection, emulator availability, ROM scanning, safe launcher wrappers and Flathub install/open |
+| `recompdeck/emulation.py` | RomM install-game grouping, recomp/emulator choices and the owner-only RetroDECK shortcut registry |
 | `recompdeck/saves.py` | Backup-first local/remote save detection, upload and verified download helpers |
 | `recompdeck/firmware.py` | Checksum-verified firmware/BIOS downloads into RetroDECK's BIOS folder |
 | `recompdeck/checksums.py` | Streaming MD5/SHA-1/CRC32 helpers used by save and firmware transfers |
@@ -84,7 +84,11 @@ with the required top-level `RecompDeck/` folder in `release/`.
    to `~/Applications/RecompLauncher.AppImage`, verified against the feed's
    SHA-256 and made executable. Onboarding remains a UI step in RecompLauncher;
    the snapshot reports `installed`, `onboarded` (`settings.setup_done`) and
-   `ready`, and the QAM blocks the normal tabs until both are true.
+   `ready`. RetroDECK detection similarly reports `installed` and `ready`, and a
+   confirmed install runs `flatpak remote-add --user --if-not-exists flathub ...`
+   then `flatpak install --user -y --noninteractive flathub
+   net.retrodeck.retrodeck`. When neither mode is ready the QAM shows the setup
+   panel for both apps; Settings always remains available.
 10. Snapshots list installed recomps with `in_steam`, detected from `--play`
     launch options and RecompLauncher launch scripts in existing shortcuts. Delete
     jobs move the install folder into the library's `.backups` tree, remove it
@@ -222,8 +226,10 @@ RetroDECK/ES-DE emulation save files are offered in the manual RomM saves panel.
 
 The QAM is a small React/TypeScript screen using `@decky/api` callables and
 `@decky/ui` components. It polls `get_snapshot` and keeps Updates, Install and
-Settings in a compact tab bar. The native Decky QAM content area is narrow (about
-300 CSS px), so tabs, rows and option controls use compact layouts. The root
+Settings in a compact three-tab bar; tab and Settings-section navigation is kept
+in session storage so returning from a modal restores the screen. The native
+Decky QAM content area is narrow (about 300 CSS px), so tabs, rows and option
+controls use compact layouts. The root
 `Focusable` handles `BUMPER_LEFT`/`BUMPER_RIGHT` (`LB`/`RB` or `L1`/`R1`) to switch
 tabs and moves Steam's virtual focus to the new active tab through `navRef`.
 The controller prompts sit immediately to the left and right of the tab grid and
@@ -235,26 +241,28 @@ bright blue focus ring and background highlight; destructive buttons use
 `.recompdeck-danger-focus` and a red style. When RecompLauncher is missing or
 `setup_done` is false, the QAM renders the setup panel instead of the tabs.
 
-The Install tab follows patterns from MAKO and DeckyHub: a search field, compact
-rows that expand for details, platform badges, and progressive **Show more**
-batches instead of rendering every candidate card at once. Selecting **Install &
-add to Steam** opens a Steam `ConfirmModal` that clearly explains the Steam
-restart before any job starts; when a RomM ROM is selected it also notes that
-the ROM file will be downloaded from RomM first. Release-note previews strip
-Markdown markers to keep the QAM compact. The Emulation tab uses the same
-compact search and paged-row pattern with a `list_emulation` callable query
-(games are not embedded in the polling snapshot), shows Recomp/Tender/In Steam
-badges, download awareness and ROM switching, and lists RecompDeck's own
-RetroDECK shortcuts with confirmation before removal. The Settings tab includes
-the RomM URL, SSL and download-folder fields plus password, API-token and
-pairing-code sign-in actions; password and token fields use masked text inputs
-and are cleared after submission. The RomM panel also has the opt-in automatic
-save download toggle and a **RomM firmware** section that lists/downloads BIOS
-files to RetroDECK. Expanded Emulation rows have a per-game **RomM saves** panel
-for listing local/server saves, uploading a backup version and confirming a
-backup-first download. The Settings tab shows a read-only RetroDECK status panel.
-When RecompLauncher is not ready but RetroDECK is, the QAM opens on Emulation
-and keeps RecompLauncher setup available inside Updates/Install.
+The Install tab is RomM-game-centric. `list_install_games` returns grouped
+games with platform metadata, matching recomps filtered by Easy Install vs
+non-Easy, hidden installed games/shortcuts and per-system emulator status. The
+QAM shows compact game rows that expand into a Recomp choice list (each option
+labelled **Easy Install**, **Manual** or **Unsupported**) and a RetroDECK
+emulation choice that is disabled with **Emulator not installed** when
+`emulator_available` is false. It keeps progressive **Show more** batches, ROM
+switching, `prepare.options` toggles and a confirmation dialog before
+`Install & add to Steam` or `Add to Steam with RetroDECK`; Steam restarts after
+the shortcut is added.
+
+The Settings tab follows RomM-Tender's section overview and edit-modal patterns:
+an overview of RomM connection, Save Sync, Firmware & BIOS, RetroDECK,
+RecompLauncher and Advanced & library, each opening a focused section with a
+back row. URL, download-folder and data-folder fields use a shared text-input
+modal; RomM sign-in uses a modal with pairing-code, password and API-token modes
+and inline errors; confirmations use `ConfirmModal`. Save Sync opens a
+per-shortcut save-manager modal that lists local/server saves, uploads backup
+versions and confirms backup-first downloads. The setup panel installs or opens
+RecompLauncher and installs/opens RetroDECK from Flathub, with read-only status
+and shortcut removal in Settings. The Emulation tab from earlier releases is
+removed; emulation lives in the Install tab and shortcut management in Settings.
 
 ## Manifest and profile support
 

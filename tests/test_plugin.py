@@ -138,6 +138,18 @@ class PluginEntrypointTests(unittest.TestCase):
                 calls.append(("firmware-download", firmware_id))
                 return {"id": "job10"}
 
+            def list_install_games(self, query="", offset=0, limit=12, include_non_easy=False):
+                calls.append(("install-games", query, offset, limit, include_non_easy))
+                return {"items": [], "total": 0}
+
+            def start_retrodeck_install(self):
+                calls.append(("retrodeck-install",))
+                return {"id": "job11"}
+
+            def open_retrodeck(self):
+                calls.append(("retrodeck-open",))
+                return {"launched": True}
+
         old = plugin_module.Plugin._service
         plugin_module.Plugin._service = FakeService()
         try:
@@ -163,6 +175,9 @@ class PluginEntrypointTests(unittest.TestCase):
                 r17 = await plugin.start_save_download("game1", "/rom/game.sfc", 55, 10)
                 r18 = await plugin.list_firmware("bios", 25)
                 r19 = await plugin.start_firmware_download(7)
+                r20 = await plugin.list_install_games("mario", 2, 10, True)
+                r21 = await plugin.install_retrodeck()
+                r22 = await plugin.open_retrodeck()
                 assert r1 == {"id": "job1"}
                 assert r2 == {"id": "job2"}
                 assert r3 == {"id": "job1"}
@@ -182,6 +197,9 @@ class PluginEntrypointTests(unittest.TestCase):
                 assert r17 == {"id": "job9"}
                 assert r18 == {"items": [], "total": 0}
                 assert r19 == {"id": "job10"}
+                assert r20 == {"items": [], "total": 0}
+                assert r21 == {"id": "job11"}
+                assert r22 == {"launched": True}
 
             asyncio.run(flow())
             self.assertEqual(
@@ -206,6 +224,9 @@ class PluginEntrypointTests(unittest.TestCase):
                     ("saves-download", "game1", "/rom/game.sfc", 55, 10),
                     ("firmware-list", "bios", 25),
                     ("firmware-download", 7),
+                    ("install-games", "mario", 2, 10, True),
+                    ("retrodeck-install",),
+                    ("retrodeck-open",),
                 ],
             )
         finally:

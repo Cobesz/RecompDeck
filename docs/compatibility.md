@@ -40,13 +40,15 @@
   scoped Client API Token), an existing API token, or a RomM pairing code.
   RomM is an additional ROM source for both recomp matching and RetroDECK
   emulation; RecompLauncher is still required for recomp installs and updates.
-- Optional **RetroDECK** Flatpak (`net.retrodeck.retrodeck`) for the **Emulation**
-  tab. RetroDECK must have been started once so
-  `~/.var/app/net.retrodeck.retrodeck/config/retrodeck/retrodeck.json` exists,
+- Optional **RetroDECK** Flatpak (`net.retrodeck.retrodeck`) for RetroDECK
+  emulation choices in the **Install** tab. RetroDECK must have been started once
+  so `~/.var/app/net.retrodeck.retrodeck/config/retrodeck/retrodeck.json` exists,
   its ES-DE `ROMDirectory` resolves to an existing ROM folder, and ES-DE's
-  `es_systems.xml` is present (bundled Flatpak deployment or
-  `custom_systems`). The `flatpak` command must be available. RecompDeck reads
-  these files read-only and never edits RetroDECK or ES-DE settings.
+  `es_systems.xml` and `es_find_rules.xml` are present (bundled Flatpak
+  deployment or `custom_systems`). The `flatpak` command must be available.
+  When RetroDECK is missing, RecompDeck can install it as a per-user Flatpak from
+  Flathub after confirmation; Discover or Bazaar can be used instead. RecompDeck
+  reads these files read-only and never edits RetroDECK or ES-DE settings.
 
 Meeting these requirements is not a blanket support claim for every Linux
 installation. RecompLauncher itself and the release's `prepare` step can have
@@ -70,11 +72,15 @@ RecompDeck reads the open `recomplauncher.json` format and supports:
 - Start program detection from `start`, an existing `exe`, `AppRun`, or common
   executable rules.
 
-The Install tab shows only **Easy Setup** recomps by default: profiles with a
-start program and a required game/disc input that RecompDeck can fully set up
-from the matched ROM. Toggle **Show all recomps** to see manual-setup and
-unsupported entries; manual entries may still ask for files in their own launcher
-and unsupported entries show the reason.
+Recomp options in the Install tab show only **Easy Install** recomps by default:
+profiles with a start program and a required game/disc input that RecompDeck can
+fully set up from the matched ROM. Toggle **Show non-Easy recomps** to also see
+**Manual** and **Unsupported** entries; manual entries may still ask for files in
+their own launcher and unsupported entries show the reason. RetroDECK emulation
+is only offered when ES-DE declares the game's system and the emulator referenced
+by its `<command>` is actually installed (from ES-DE `es_find_rules.xml`,
+RetroDECK components, external components or RetroArch cores); otherwise the game
+shows **Emulator not installed** and the backend refuses that emulation request.
 
 ## Known limitations
 
@@ -89,10 +95,12 @@ and unsupported entries show the reason.
 - `library.json` formats other than 4 are shown in read-only mode.
 - RecompLauncher onboarding cannot be completed headlessly; its welcome screens
   must be completed once in the RecompLauncher window.
-- RecompDeck downloads RecompLauncher's official Linux x86_64 AppImage only. It
-  does not install `.deb`, Arch, Nix or Flatpak packages, and does not update
-  RecompLauncher, RetroDECK or ES-DE. RecompDeck does not install or configure
-  emulators or BIOS/firmware files.
+- RecompDeck downloads RecompLauncher's official Linux x86_64 AppImage and can
+  install RetroDECK as a per-user Flatpak from Flathub (or you can use Discover
+  or Bazaar). It does not install `.deb`, Arch, Nix or arbitrary Flatpak packages,
+  and does not update RecompLauncher, RetroDECK or ES-DE. RecompDeck does not
+  install or configure emulators or BIOS/firmware files; emulator availability is
+  derived from installed RetroDECK components, ES-DE rules and cores.
 - Deleting an installed recomp keeps user-created files inside its folder under
   `.backups/` beside the library instead of deleting them with release files.
   Local builds are removed from the library, not deleted from disk.
@@ -109,15 +117,15 @@ and unsupported entries show the reason.
   `.m3u`) that need sibling files, are marked as not downloadable yet and show a
   clear error. Existing files are never overwritten; a matching file is reused
   after size/hash verification.
-- Manual RomM save transfer is available for RetroDECK games matched to a RomM
-  ROM: upload a local save as a new `recompdeck` slot backup version, or download
-  a server save with size/MD5 verification and a backup of any different local
-  file first. Saves are single files in `<RetroDECK saves_path>/<system>/`
-  matching the ROM name and a save-sidecar extension; multi-file memory cards,
-  save-state files, automatic background upload, sync conflict resolution across
-  devices and after-game-exit hooks are not implemented. The optional automatic
-  save download only bootstraps a newest RomM save when adding a RetroDECK
-  shortcut and no local save exists.
+- Manual RomM save transfer is available from **Settings → Save Sync** for
+  installed RecompDeck RetroDECK shortcuts matched to a RomM ROM: upload a local
+  save as a new `recompdeck` slot backup version, or download a server save with
+  size/MD5 verification and a backup of any different local file first. Saves are
+  single files in `<RetroDECK saves_path>/<system>/` matching the ROM name and a
+  save-sidecar extension; multi-file memory cards, save-state files, automatic
+  background upload, sync conflict resolution across devices and after-game-exit
+  hooks are not implemented. The optional automatic save download only bootstraps
+  a newest RomM save when adding a RetroDECK shortcut and no local save exists.
 - Native recomp saves are deliberately not synced with RomM. RecompLauncher owns
   them through manifest/profile save entries, its own backups and cloud saves;
   RecompDeck has no stable save-location contract for pinned or player-adjusted
@@ -151,7 +159,8 @@ and unsupported entries show the reason.
 - Tender deduplication matches Tender's shortcut display names
   (`/bin/tender-rom-launcher` entries in Steam's `shortcuts.vdf`). RecompDeck
   never edits or removes Tender entries; a game with a same-named Tender
-  shortcut is marked **Tender** and RecompDeck refuses to add a duplicate.
+  shortcut is hidden from the Install list and RecompDeck refuses to add a
+  duplicate.
 - RecompDeck owns its RetroDECK launcher scripts and shortcuts. Removing a
   shortcut deletes the wrapper and Steam entry, not the ROM or saves. Steam
   restarts only when Steam has a signed-in account and the shortcut is added or
