@@ -309,10 +309,10 @@ confirmation dialog before `Install & add to Steam` or `Add to Steam with
 RetroDECK`; Steam restarts after the shortcut is added. With no local folders
 and no RomM connection the tab shows Add ROM folder / Connect RomM actions.
 
-The Settings tab follows RomM-Tender's section overview and edit-modal patterns:
-an overview of ROM folders, RomM connection, Save Sync, Firmware & BIOS,
-RetroDECK, RecompLauncher and Advanced & library, each opening a focused section
-with a back row. URL, download-folder and data-folder fields use a shared
+The Settings tab uses a section overview and edit-modal pattern: an overview of
+ROM folders, RomM connection, Save Sync, Firmware & BIOS, RetroDECK,
+RecompLauncher and Advanced & library, each opening a focused section with a
+back row. URL, download-folder and data-folder fields use a shared
 text-input modal; RomM sign-in uses a modal with pairing-code, password and
 API-token modes and inline errors; confirmations use `ConfirmModal`. Save Sync
 opens a per-shortcut save-manager modal that lists local/server saves, uploads
@@ -335,20 +335,15 @@ guidance and Decky/Steam QAM patterns:
   across interruptions. Optional steps are labelled **Optional**, skipping them
   produces a clear "Skipped — optional" summary, and the step index is stored in
   session storage so a QAM remount does not lose the user's place.
-- Decky/Steam QAM guidance (including Tender's QAM architecture notes and
-  Decky UI iteration notes) highlights the narrow panel, focus-driven
-  scrolling, modal patterns and the need to keep a single continuous surface
-  with explicit focusable controls. The wizard reuses the same compact rows,
-  focus ring, modals and `ConfirmModal` conventions as Settings, and shows job
-  progress inline instead of opening a second workflow.
-- Tender's connection/save-sync UI informed the existing Settings overview and
-  modal language; the wizard reuses those controls so settings learned in the
-  wizard match Settings later.
+- Decky/Steam QAM guidance highlights the narrow panel, focus-driven scrolling,
+  modal patterns and the need to keep a single continuous surface with explicit
+  focusable controls. The wizard reuses the same compact rows, focus ring,
+  modals and `ConfirmModal` conventions as Settings, and shows job progress
+  inline instead of opening a second workflow.
 
 External references consulted: [NN/g: Wizards](https://www.nngroup.com/articles/wizards/),
 [UI Patterns: Wizard](https://ui-patterns.com/patterns/Wizard),
 [Eleken: Wizard UI pattern](https://www.eleken.co/blog-posts/wizard-ui-pattern-explained),
-[Tender QAM architecture](https://github.com/danielcopper/romm-tender/blob/main/docs/architecture/qam-panel.md),
 and [Decky UI learnings](https://github.com/mdeguzis/decky-proton-pulse/wiki/Decky-UI-Learnings).
 
 ## Manifest and profile support

@@ -65,7 +65,6 @@ class DocumentationTests(unittest.TestCase):
             'Requirements',
             'Install',
             'Use',
-            'Privacy and safety',
             'Support and contributions',
             'AI assistance',
             'Credits and license',

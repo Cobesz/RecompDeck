@@ -1,5 +1,13 @@
 # Changelog
 
+## v0.5.1 — Documentation cleanup
+
+- Remove Tender-style wording from the README, user guide, development notes
+  and historical changelog; keep the Tender / RomM-Tender credit in
+  **Credits and license**.
+- Remove the **Privacy and safety** section from the README and user guide. The
+  security policy and the "What RecompDeck writes" details remain available.
+
 ## v0.5.0 — First-run setup wizard and local ES-DE ROM library
 
 - Add a five-step first-run setup wizard (Welcome, RecompLauncher, RetroDECK,
@@ -48,7 +56,7 @@
   after starting.
 - Cover the session environment merge and immediate-failure reporting with tests.
 
-## v0.4.0 — Three-tab redesign, RomM game installs and Tender-style Settings
+## v0.4.0 — Three-tab redesign, RomM game installs and sectioned Settings
 
 - Redesign the QAM to three tabs: **Updates**, **Install** and **Settings**. The
   Updates tab is unchanged; the separate Emulation tab is gone.
@@ -68,9 +76,9 @@
   same setup flow as RecompLauncher: detect installed vs ready, install or open
   RetroDECK to finish its first-run setup, with a Discover/Bazaar fallback hint.
   The setup panel now shows both RecompLauncher and RetroDECK cards.
-- Redesign **Settings** after RomM-Tender: a section overview (RomM connection,
-  Save Sync, Firmware & BIOS, RetroDECK, RecompLauncher, Advanced & library)
-  with drill-down sections and edit modals instead of one long scrolling list.
+- Redesign **Settings** with a section overview (RomM connection, Save Sync,
+  Firmware & BIOS, RetroDECK, RecompLauncher, Advanced & library) with
+  drill-down sections and edit modals instead of one long scrolling list.
   RomM sign-in is a modal with pairing-code, password and API-token modes and
   inline validation; URL, download folder and data folder use edit modals.
   Save Sync manages saves per installed RetroDECK shortcut in a modal, and

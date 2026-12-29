@@ -27,5 +27,5 @@ RecompDeck executes the `prepare` step from a release profile and writes into
 RecompLauncher's library folder. Only install recomps you trust, keep backups of
 important data, and remember that running RecompLauncher or a game blocks writes.
 
-See the [user guide](docs/user-guide.md#privacy-and-safety) for privacy and
-safety details.
+See the [user guide](docs/user-guide.md#what-recompdeck-writes) for what
+RecompDeck reads and writes.

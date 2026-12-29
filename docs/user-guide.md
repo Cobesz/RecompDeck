@@ -227,10 +227,9 @@ Select a game to expand it. The expanded view has two sections:
 
 ### Settings
 
-Settings is a section overview instead of one long scrolling list, following
-RomM-Tender's connection, save-sync and firmware UX patterns. Select a section to
-open it; use **‹ Settings** at the top of a section to return to the overview.
-Edits open in modals, and changes are saved on this device.
+Settings is a section overview instead of one long scrolling list. Select a
+section to open it; use **‹ Settings** at the top of a section to return to the
+overview. Edits open in modals, and changes are saved on this device.
 
 The overview rows show live status:
 
@@ -430,32 +429,6 @@ RecompDeck never writes to RecompLauncher's `account.json`, `install.id`,
 configuration or onboarding. Its only writes to RetroDECK-related data are
 downloaded saves and firmware/BIOS files you explicitly confirm, plus its own
 launcher scripts and shortcut registry.
-
-## Privacy and safety
-
-RecompDeck reads local RecompLauncher files and public catalog/release data.
-When RetroDECK is detected, it reads RetroDECK's `retrodeck.json` and ES-DE
-settings/systems/rules files read-only; it does not change RetroDECK, ES-DE
-emulator settings or Tender's shortcuts. If you connect RomM, it talks only to
-the server URL you entered, using a scoped Client API Token bound to that server
-origin; it refuses cross-origin redirects, does not put credentials in URLs, and
-never writes the token or password to snapshots, logs or reports. Passwords are
-used once to mint a token and are not stored. Save and firmware transfers only
-happen when you choose them (or through the opt-in automatic save download), are
-checksum-checked, and never overwrite a different local save or firmware file
-without first copying it into RecompDeck's runtime backup folder. RecompDeck
-does not read accounts, cloud saves, or send telemetry.
-
-RecompLauncher AppImage downloads are verified against the official SHA-256 before
-being made executable. RecompDeck executes the `prepare` step shipped in a
-release profile, just as RecompLauncher does. Only install recomps you trust. Do
-not attach personal paths, ROMs, keys, saves or unsanitized logs to reports.
-
-Adding or removing a recomp's Steam shortcut edits Steam's `shortcuts.vdf` and
-restarts Steam. RecompDeck keeps existing shortcuts, writes a backup before
-replacing the file, and uses RecompLauncher's `--play <id>` launch option so
-RecompLauncher keeps managing the game. Do not edit `shortcuts.vdf` while Steam
-is running.
 
 ## Troubleshooting
 

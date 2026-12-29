@@ -20,7 +20,7 @@ required; RomM and RetroDECK are optional.
 | --- | --- |
 | ![Expanded game with a selected recomp, Easy Install label, ROM details and RetroDECK emulation option](docs/images/install.png) | ![RecompDeck five-step setup wizard welcome screen explaining required RecompLauncher and optional steps](docs/images/launcher-setup.png) |
 
-| Tender-style Settings overview | Local ROM library with ES-DE layout |
+| Settings overview | Local ROM library with ES-DE layout |
 | --- | --- |
 | ![RecompDeck Settings overview with ROM folders, RomM connection, Save Sync, Firmware, RetroDECK, RecompLauncher and Advanced sections](docs/images/settings.png) | ![ROM folders section showing the RecompLauncher ROM folder, ES-DE layout and optional extra folders](docs/images/settings-roms.png) |
 
@@ -60,9 +60,9 @@ load the shortcut.
   for HTTPS, and a sign-in modal offering pairing code, username/password or API
   token. Games and ROM downloads use the same RomM integration as before, with
   checksum verification and no overwriting of different local files.
-- **Settings** follows RomM-Tender's UX patterns: a section overview with
-  drill-down sections and edit modals for RomM connection, Save Sync, Firmware &
-  BIOS, RetroDECK, RecompLauncher and Advanced & library.
+- **Settings** uses a clear section overview with drill-down sections and edit
+  modals for ROM folders, RomM connection, Save Sync, Firmware & BIOS,
+  RetroDECK, RecompLauncher and Advanced & library.
 - Manage RetroDECK saves with RomM from **Settings → Save Sync**: per-shortcut
   save manager for uploading a local save as a new RomM backup version or
   downloading a server save with checksum verification and a local backup first.
@@ -165,55 +165,14 @@ appear next time Steam starts. The **Activity** panel shows any error.
 
 See the [user guide](docs/user-guide.md) for more details and troubleshooting.
 
-## Privacy and safety
-
-- RecompDeck has no telemetry and does not access your Steam account, tokens or
-  cloud saves. It uses RecompLauncher's local files, your configured local ROM
-  folders (read-only scanning), public download information, and — only if you
-  connect one — your RomM server.
-- RomM passwords are used once to create a scoped Client API Token and are never
-  stored. The token is stored locally with owner-only permissions, bound to the
-  server address it was created for, and only sent to that server. It is never
-  included in snapshots, job logs or shared reports. Signing out, or changing
-  the server origin, clears the stored token and cached library.
-- ROM downloads from RomM are written to a temporary `.part` file and checked
-  against RomM's size and available hashes before being kept. A different file
-  with the same name is never overwritten.
-- When RetroDECK is detected, RecompDeck reads its `retrodeck.json`, ES-DE
-  settings, systems and find-rules files without editing them. RetroDECK
-  shortcuts use a RecompDeck-owned launcher wrapper and a **RecompDeck** tag;
-  RecompDeck never edits or removes Tender's shortcuts and does not add a
-  duplicate when a Tender shortcut with the same name already exists.
-- RetroDECK installation from Flathub only runs after you confirm it and uses a
-  per-user Flatpak. RecompDeck does not configure RetroDECK or its emulators.
-- Save transfers are manual and confirm-first. Uploads create a new backup version
-  on RomM instead of overwriting server saves. Downloads verify RomM's checksum,
-  write via a temporary file and copy an existing different local save into
-  RecompDeck's plugin backup folder before replacing it. The optional automatic
-  save download only runs when no local save exists. RecompDeck does not upload
-  automatically in the background or touch RecompLauncher's own native recomp
-  saves and cloud sync.
-- Firmware/BIOS downloads require a RomM checksum, write through a temporary file
-  and back up an existing different file before replacing it.
-- RecompDeck does not change your library while RecompLauncher is running,
-  keeps backups, and preserves files and fields it does not own.
-- **Delete** removes the recomp's release files and library entry. Your own
-  files inside its folder are moved to a `.backups` folder instead of being
-  erased.
-- Downloads must pass a checksum check. RecompLauncher itself is downloaded from
-  its official feed and verified before use.
-- A recomp's setup step runs code included in that release, just like
-  RecompLauncher does. Only install recomps you trust.
-- Keep personal paths, ROMs, keys, saves and tokens out of issues and logs. See
-  the [security policy](SECURITY.md).
-
 ## Support and contributions
 
 Use [GitHub Issues](https://github.com/Cobesz/RecompDeck/issues) for bugs and
 feature requests. Include the plugin version, Decky Loader version, Linux
 distribution and relevant sanitized log excerpts. See [Contributing](CONTRIBUTING.md)
 for development and [Developing RecompDeck](docs/development.md) for
-architecture, tests and local packaging.
+architecture, tests and local packaging. For security issues, use the private
+reporting steps in [SECURITY.md](SECURITY.md).
 
 ## AI assistance
 
