@@ -1,4 +1,5 @@
 # Node / frontend
+.idea/
 node_modules/
 dist/
 *.tsbuildinfo

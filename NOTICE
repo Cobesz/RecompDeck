@@ -25,5 +25,9 @@ The `recomplauncher.json` format and documentation are part of the
 RecompLauncher project. RecompLauncher itself is not bundled with this
 plugin; it is expected to be installed separately by the user.
 
+RetroDECK, ES-DE and Tender are separate projects and are not bundled with this
+plugin. RecompDeck only reads RetroDECK/ES-DE configuration files at runtime and
+writes its own launcher wrappers and Steam shortcuts.
+
 This plugin does not include, download or distribute game ROMs, game files,
 keys, BIOS/firmware or saves.

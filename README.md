@@ -33,6 +33,11 @@ shortcut.
   downloads it from RomM before installing. ROM entries from RomM are marked
   **RomM**, and the download folder defaults to RecompLauncher's first ROM
   folder.
+- Use **RetroDECK** emulation as a fallback in the **Emulation** tab. RecompDeck
+  finds games from local RetroDECK folders, RecompLauncher ROM folders and RomM,
+  then adds its own safe Steam shortcut that starts the game through RetroDECK.
+  You can choose a recomp when one exists, or use RetroDECK even when no recomp
+  exists or RecompLauncher is not set up yet.
 - Add an installed recomp to Steam with **Add to Steam**. Once it is there,
   RecompDeck shows **In Steam** instead.
 - Remove an installed recomp with the red **Delete** button. It always asks
@@ -59,6 +64,11 @@ and features.
   a pairing code. A self-signed HTTPS server needs **Allow insecure SSL** enabled
   in Settings. You choose where downloaded ROMs are saved; by default RecompDeck
   uses the first ROM folder RecompLauncher knows.
+- Optional: **RetroDECK** installed as the `net.retrodeck.retrodeck` Flatpak and
+  started once so its `retrodeck.json`, ES-DE settings and ES-DE systems list
+  exist. The `flatpak` command must be available. RetroDECK is only needed for
+  the **Emulation** tab; RecompLauncher is only needed for the recomp features.
+  Install both to choose per game between a recomp and RetroDECK.
 - Steam signed in once, so RecompDeck can add games to **Non-Steam Games**.
   Steam restarts briefly after adding or removing a shortcut.
 - Free disk space for the games you install.
@@ -92,13 +102,19 @@ release ZIP:
    Choose **Install & restart Steam** to confirm. Steam restarts and the game
    appears in **Non-Steam Games**. Turn on **Show all recomps** to include
    manual-setup and unsupported entries.
-5. **Activity** shows download and install progress, with **Cancel** if you change
+5. Open the **Emulation** tab to play a ROM through RetroDECK. Search or choose a
+   game, check the selected ROM, then select **Add to Steam with RetroDECK** and
+   confirm. RecompDeck adds a shortcut tagged **RecompDeck** that starts
+   RetroDECK for that game, and restarts Steam. If a recomp exists for the game,
+   it is marked **Recomp** and you can install it from **Install** instead.
+6. **Activity** shows download and install progress, with **Cancel** if you change
    your mind. **Settings** lets you pick the RecompLauncher folder, connect RomM,
    choose a ROM download folder, or refresh and rescan when something is not found.
-6. Optional: in **Settings → RomM**, enter the server URL and sign in with your
+7. Optional: in **Settings → RomM**, enter the server URL and sign in with your
    RomM password, an API token, or a pairing code. Select **Refresh everything**
    or reconnect to load the RomM library. Matching RomM ROMs then appear in the
-   Install tab; selecting one downloads it before installation.
+   Install and Emulation tabs; selecting one downloads it before installing or
+   adding the shortcut.
 
 You can switch between **Updates**, **Install** and **Settings** by selecting a
 tab or using **LB/RB** (**L1/R1** on PlayStation). The controller glyphs beside
@@ -123,6 +139,11 @@ See the [user guide](docs/user-guide.md) for more details and troubleshooting.
 - ROM downloads from RomM are written to a temporary `.part` file and checked
   against RomM's size and available hashes before being kept. A different file
   with the same name is never overwritten.
+- When RetroDECK is detected, RecompDeck reads its `retrodeck.json`, ES-DE
+  settings and ES-DE systems list without editing them. RetroDECK shortcuts use
+  a RecompDeck-owned launcher wrapper and a **RecompDeck** tag; RecompDeck never
+  edits or removes Tender's shortcuts and does not add a duplicate when a Tender
+  shortcut with the same name already exists.
 - RecompDeck does not change your library while RecompLauncher is running,
   keeps backups, and preserves files and fields it does not own.
 - **Delete** removes the recomp's release files and library entry. Your own
@@ -163,5 +184,7 @@ compatibility notes were informed by
 [SteamDeckHomebrew](https://github.com/SteamDeckHomebrew) provides Decky Loader,
 its API and the plugin template.
 
-This project is licensed under **GPL-3.0-only**; see [LICENSE](LICENSE) and
-[NOTICE](NOTICE) for attribution and third-party details.
+RetroDECK and ES-DE are separate projects; RecompDeck is not affiliated with
+them and does not bundle them. This project is licensed under
+**GPL-3.0-only**; see [LICENSE](LICENSE) and [NOTICE](NOTICE) for attribution and
+third-party details.

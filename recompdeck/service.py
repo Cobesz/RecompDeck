@@ -10,7 +10,7 @@ from pathlib import Path
 from typing import Any, Optional
 
 from . import __version__
-from . import discovery, launcher, roms
+from . import discovery, emulation as emulation_lib, launcher, retrodeck as retrodeck_lib, roms
 from .candidates import find_candidates
 from .catalog import CatalogData, CatalogService, app_by_id, normalize_catalog
 from .errors import (
@@ -32,8 +32,19 @@ from .install_engine import InstallEngine
 from .jobs import JobManager
 from .library import LibraryFile, library_dir_for, load_library
 from .releases import ReleaseService, repo_ok
-from .steam import add_game_to_steam, remove_game_from_steam, steam_dir, steam_shortcut_ids
-from .util import atomic_write_json, read_json, same_tag, file_lock
+from .steam import (
+    add_emulation_to_steam,
+    add_game_to_steam,
+    emulation_marker_ids,
+    normalise_shortcut_name,
+    preflight_emulation_shortcut,
+    remove_emulation_from_steam,
+    remove_game_from_steam,
+    steam_dir,
+    steam_shortcut_ids,
+    tender_shortcut_names,
+)
+from .util import atomic_write_bytes, atomic_write_json, read_json, same_tag, file_lock
 from .util import path_in_use as default_path_in_use
 
 
@@ -146,6 +157,16 @@ class RecompService:
         self._romm_error: Optional[str] = None
         self._romm_from_cache: bool = False
         self._configure_launcher()
+        try:
+            self._retrodeck = retrodeck_lib.detect(self.env)
+        except Exception as exc:  # defensive: emulation detection must not break local recomps
+            self._retrodeck = retrodeck_lib.RetroDeckInfo(
+                error=f"RetroDECK detection failed: {exc}"
+            )
+        self._retrodeck_roms: list[dict] = []
+        self._combined_roms: list[dict] = []
+        self._emulation_games: list[dict] = []
+        self._emulation_store = emulation_lib.EmulationShortcutStore(self.settings_dir)
 
     # ---- launcher state ----
     def _configure_launcher(self) -> None:
@@ -200,6 +221,96 @@ class RecompService:
                 path_in_use_check=self.path_in_use_check,
                 env=self.env,
             )
+
+    # ---- RetroDECK state ----
+    def _refresh_retrodeck(self) -> None:
+        try:
+            info = retrodeck_lib.detect(self.env)
+        except Exception as exc:
+            info = retrodeck_lib.RetroDeckInfo(error=f"RetroDECK detection failed: {exc}")
+        try:
+            scanned = retrodeck_lib.scan_roms(info)
+        except Exception as exc:
+            scanned = []
+            info.warnings.append(f"RetroDECK ROM scan failed: {exc}")
+        self._retrodeck = info
+        self._retrodeck_roms = scanned
+
+    def _managed_wrapper_path(self, value: str) -> Optional[Path]:
+        if not isinstance(value, str) or not value.strip():
+            return None
+        base = (self.settings_dir / retrodeck_lib.LAUNCHER_DIR_NAME).resolve()
+        try:
+            path = Path(value)
+            if path.parent.resolve() != base:
+                return None
+            if path.suffix != ".sh":
+                return None
+        except (OSError, RuntimeError):
+            return None
+        return path
+
+    def _collect_roms(self, lib: Optional[LibraryFile]) -> tuple[list[dict], str]:
+        local: list[dict] = []
+        source_parts: list[str] = []
+
+        def add_source(name: str, count: int = 1) -> None:
+            if name and count > 0 and name not in source_parts:
+                source_parts.append(name)
+
+        if self._override_roms is not None:
+            local.extend(copy.deepcopy(self._override_roms))
+            add_source("plugin-scan")
+        elif lib is not None and lib.roms:
+            local.extend(copy.deepcopy(lib.roms))
+            add_source("recomp-launcher")
+        elif lib is not None:
+            rom_dirs = lib.settings.get("rom_dirs")
+            dirs = (
+                [str(d) for d in rom_dirs if isinstance(d, str) and d.strip()]
+                if isinstance(rom_dirs, list)
+                else []
+            )
+            if dirs:
+                local.extend(roms.scan_basic(dirs))
+                add_source("plugin-scan")
+
+        seen_local_paths: set[str] = set()
+        for item in local:
+            raw = str(item.get("path") or "")
+            if raw and not raw.startswith(romm_library.ROMM_VIRTUAL_PREFIX):
+                seen_local_paths.add(os.path.normpath(raw))
+        added_retrodeck = 0
+        for item in self._retrodeck_roms:
+            raw = str(item.get("path") or "")
+            if not raw:
+                continue
+            key = os.path.normpath(raw)
+            if key in seen_local_paths:
+                continue
+            seen_local_paths.add(key)
+            local.append(copy.deepcopy(item))
+            added_retrodeck += 1
+        add_source("retrodeck", added_retrodeck)
+
+        local_keys: set[tuple[str, str]] = set()
+        for item in local:
+            if item.get("source") == "romm":
+                continue
+            filename = str(item.get("name") or Path(str(item.get("path") or "")).name)
+            local_keys.add((str(item.get("system") or ""), filename.casefold()))
+        added_romm = 0
+        for item in self._romm_roms:
+            key = (
+                str(item.get("system") or ""),
+                str(item.get("romm_file_name") or item.get("name") or "").casefold(),
+            )
+            if key in local_keys:
+                continue
+            local.append(copy.deepcopy(item))
+            added_romm += 1
+        add_source("romm", added_romm)
+        return local, "+".join(source_parts) if source_parts else "none"
 
     # ---- RomM state and settings ----
     def _resolve_romm_download_dir(self) -> Path:
@@ -473,42 +584,10 @@ class RecompService:
         self._clear_romm_state(clear_cache=True)
         return self.refresh(force=False)
 
-    def _roms_for_matching(self, lib: LibraryFile) -> tuple[list[dict], str]:
-        if self._override_roms is not None:
-            local = list(self._override_roms)
-            source = "plugin-scan"
-        elif lib.roms:
-            local = list(lib.roms)
-            source = "recomp-launcher"
-        else:
-            rom_dirs = lib.settings.get("rom_dirs")
-            dirs = [str(d) for d in rom_dirs if isinstance(d, str) and d.strip()] if isinstance(rom_dirs, list) else []
-            if dirs:
-                local = roms.scan_basic(dirs)
-                source = "plugin-scan"
-            else:
-                local = []
-                source = "none"
-        if self._romm_roms:
-            local_keys: set[tuple[str, str]] = set()
-            for item in local:
-                if item.get("source") == "romm":
-                    continue
-                filename = str(item.get("name") or Path(str(item.get("path") or "")).name)
-                local_keys.add((str(item.get("system") or ""), filename.casefold()))
-            added = 0
-            for item in self._romm_roms:
-                key = (
-                    str(item.get("system") or ""),
-                    str(item.get("romm_file_name") or item.get("name") or "").casefold(),
-                )
-                if key in local_keys:
-                    continue
-                local.append(copy.deepcopy(item))
-                added += 1
-            if added:
-                source = "romm" if source == "none" else f"{source}+romm"
-        return local, source
+    def _roms_for_matching(self, lib: Optional[LibraryFile]) -> tuple[list[dict], str]:
+        combined, source = self._collect_roms(lib)
+        self._combined_roms = combined
+        return combined, source
 
     def _aux_files_for_matching(self, lib: LibraryFile) -> list[dict]:
         rom_dirs = lib.settings.get("rom_dirs")
@@ -588,13 +667,19 @@ class RecompService:
     def refresh(self, force: bool = False) -> dict:
         self._configure_launcher()
         self._refresh_romm(force)
-        if self._library is None:
+        self._refresh_retrodeck()
+        lib = self._library
+        if lib is None:
+            roms_list, source = self._roms_for_matching(None)
+            games = emulation_lib.build_games(roms_list, self._retrodeck, [], {})
             with self._lock:
-                self._refresh_error = self._library_error
                 self._candidates = []
                 self._update_results = {}
+                self._roms_source = source
+                self._emulation_games = games
+                self._last_refresh = int(time.time())
+                self._refresh_error = None
             return self.get_snapshot()
-        lib = self._library
         catalog_data: Optional[CatalogData] = None
         refresh_error: Optional[str] = None
         try:
@@ -612,32 +697,47 @@ class RecompService:
             if catalog
             else []
         )
+        games = emulation_lib.build_games(roms_list, self._retrodeck, candidates, lib.installed)
         with self._lock:
             if catalog_data is not None:
                 self._last_catalog = catalog_data
             self._update_results = update_results
             self._candidates = candidates
             self._roms_source = source
+            self._emulation_games = games
             self._last_refresh = int(time.time())
             self._refresh_error = refresh_error
         return self.get_snapshot()
 
     def rescan_roms(self) -> dict:
         self._configure_launcher()
-        if self._library is None:
-            return self.get_snapshot()
-        rom_dirs = self._library.settings.get("rom_dirs")
-        dirs = [str(d) for d in rom_dirs if isinstance(d, str) and d.strip()] if isinstance(rom_dirs, list) else []
-        self._override_roms = roms.scan_basic(dirs)
+        self._refresh_retrodeck()
+        lib = self._library
+        if lib is not None:
+            rom_dirs = lib.settings.get("rom_dirs")
+            dirs = (
+                [str(d) for d in rom_dirs if isinstance(d, str) and d.strip()]
+                if isinstance(rom_dirs, list)
+                else []
+            )
+            self._override_roms = roms.scan_basic(dirs)
+        else:
+            self._override_roms = None
         catalog = self._last_catalog.data if self._last_catalog else None
-        if catalog is not None:
-            aux_files = self._aux_files_for_matching(self._library)
-            roms_list, source = self._roms_for_matching(self._library)
-            with self._lock:
-                self._candidates = find_candidates(
-                    catalog, roms_list, set(self._library.installed), aux_files=aux_files
-                )
-                self._roms_source = source
+        roms_list, source = self._roms_for_matching(lib)
+        aux_files = self._aux_files_for_matching(lib) if lib is not None else []
+        candidates = (
+            find_candidates(catalog, roms_list, set(lib.installed), aux_files=aux_files)
+            if catalog and lib is not None
+            else []
+        )
+        games = emulation_lib.build_games(
+            roms_list, self._retrodeck, candidates, lib.installed if lib is not None else {}
+        )
+        with self._lock:
+            self._candidates = candidates
+            self._roms_source = source
+            self._emulation_games = games
         return self.get_snapshot()
 
     def get_snapshot(self) -> dict:
@@ -648,13 +748,18 @@ class RecompService:
         disc = self._discovery
         lib = self._library
         launcher_command = self._launcher_command
+        steam_root = steam_dir(self.env)
         try:
             steam_ids = steam_shortcut_ids(
-                steam_dir(self.env),
+                steam_root,
                 data_dir=disc.data_dir if disc and disc.found else None,
             )
         except Exception:
             steam_ids = set()
+        try:
+            emulation_markers = emulation_marker_ids(steam_root)
+        except Exception:
+            emulation_markers = set()
         lib_dir: Optional[str] = None
         lib_dirs: list[str] = []
         rom_dirs: list[str] = []
@@ -758,6 +863,28 @@ class RecompService:
             }
             candidates = copy.deepcopy(self._candidates)
             jobs = self.jobs.list()
+            emulation_shortcuts = []
+            for stored in self._emulation_store.all():
+                emulation_shortcuts.append(
+                    {
+                        "id": str(stored.get("id") or ""),
+                        "name": str(stored.get("name") or stored.get("id") or ""),
+                        "system": str(stored.get("system") or ""),
+                        "recomp_system": str(stored.get("recomp_system") or ""),
+                        "rom_path": str(stored.get("rom_path") or ""),
+                        "source": str(stored.get("source") or "local"),
+                        "created_at": int(stored.get("created_at") or 0),
+                        "updated_at": int(stored.get("updated_at") or 0),
+                        "in_steam": str(stored.get("id") or "") in emulation_markers,
+                    }
+                )
+            emulation_shortcuts.sort(key=lambda item: item["name"].casefold())
+            retrodeck_info = self._retrodeck.public()
+            emulation_info = {
+                "available": bool(self._retrodeck.ready),
+                "total": len(self._emulation_games),
+                "shortcuts": emulation_shortcuts,
+            }
             snapshot = {
                 "version": __version__,
                 "launcher": launcher_info,
@@ -766,6 +893,8 @@ class RecompService:
                 "jobs": jobs,
                 "settings": self.settings.public(),
                 "romm": self._romm_public(),
+                "retrodeck": retrodeck_info,
+                "emulation": emulation_info,
                 "summary": {
                     "installed": len(installed_out),
                     "updates": sum(1 for x in installed_out if x["update_available"]),
@@ -775,6 +904,335 @@ class RecompService:
                 },
             }
         return snapshot
+
+    # ---- RetroDECK emulation ----
+    def list_emulation(self, query: str = "", offset: int = 0, limit: int = 40) -> dict:
+        tokens = [token for token in str(query or "").casefold().split() if token]
+        games = self._emulation_games
+        if tokens:
+            filtered = []
+            for game in games:
+                parts = [
+                    str(game.get("name") or ""),
+                    str(game.get("system") or ""),
+                    str(game.get("retrodeck_system") or ""),
+                ]
+                for match in game.get("matches") or []:
+                    parts.extend(
+                        [
+                            str(match.get("name") or ""),
+                            str(match.get("title") or ""),
+                            str(match.get("path") or ""),
+                        ]
+                    )
+                for recomp in game.get("recomp_candidates") or []:
+                    parts.append(str(recomp.get("name") or ""))
+                for recomp in game.get("installed_recomps") or []:
+                    parts.append(str(recomp.get("name") or ""))
+                haystack = " ".join(parts).casefold()
+                if all(token in haystack for token in tokens):
+                    filtered.append(game)
+            games = filtered
+        total = len(games)
+        try:
+            off = max(0, int(offset))
+        except (TypeError, ValueError):
+            off = 0
+        try:
+            lim = max(1, min(100, int(limit)))
+        except (TypeError, ValueError):
+            lim = 40
+        steam_root = steam_dir(self.env)
+        try:
+            markers = emulation_marker_ids(steam_root)
+        except Exception:
+            markers = set()
+        try:
+            tender_names = tender_shortcut_names(steam_root)
+        except Exception:
+            tender_names = set()
+        items: list[dict] = []
+        for game in games[off : off + lim]:
+            item = copy.deepcopy(game)
+            in_steam = str(item.get("id") or "") in markers
+            if in_steam:
+                via: Optional[str] = "recompdeck"
+            elif normalise_shortcut_name(str(item.get("name") or "")) in tender_names:
+                via = "tender"
+            else:
+                via = None
+            item["in_steam"] = in_steam
+            item["in_steam_via"] = via
+            items.append(item)
+        return {
+            "items": items,
+            "total": total,
+            "offset": off,
+            "limit": lim,
+            "available": bool(self._retrodeck.ready),
+        }
+
+    def _resolve_emulation_request(
+        self, input_path: str, name: str, system: str
+    ) -> dict[str, Any]:
+        info = self._retrodeck
+        if not info.found:
+            raise RecompDeckError("RetroDECK was not detected on this device.")
+        if not info.ready:
+            raise RecompDeckError(info.error or "RetroDECK is not ready for emulation.")
+        if not isinstance(input_path, str) or not input_path.strip():
+            raise RecompDeckError("Choose a ROM for the RetroDECK shortcut first.")
+        raw_path = input_path.strip()
+        known = next(
+            (item for item in self._combined_roms if str(item.get("path") or "") == raw_path),
+            None,
+        )
+        remote = raw_path.startswith(romm_library.ROMM_VIRTUAL_PREFIX)
+        if remote:
+            parsed = romm_library.parse_virtual_rom_path(raw_path)
+            remote_filename = parsed[1]
+            if not str(self.settings.data.get("romm_api_token") or ""):
+                raise RommAuthError("Sign in to RomM before using a RomM ROM with RetroDECK.")
+            default_title = Path(remote_filename).stem
+        else:
+            path = Path(raw_path)
+            if not path.is_absolute() or not path.is_file():
+                raise RecompDeckError("The selected ROM file no longer exists.")
+            default_title = path.stem
+        canonical = str(known.get("system") or "").strip().lower() if known else ""
+        known_title = str(known.get("title") or known.get("name") or "").strip() if known else ""
+        requested_system = str(system or "").strip().lower()
+        requested_resolved = (
+            retrodeck_lib.resolve_system(info, requested_system) if requested_system else None
+        )
+        if requested_system and requested_resolved is None:
+            raise RecompDeckError(f"RetroDECK has no active system named '{system}'.")
+        if canonical:
+            resolved = retrodeck_lib.resolve_system(info, canonical)
+        else:
+            resolved = requested_resolved
+        if resolved is None:
+            label = canonical or requested_system or "this game"
+            raise RecompDeckError(
+                f"RetroDECK has no ES-DE system configured for '{label}'. Check es_systems.xml."
+            )
+        if requested_resolved is not None and requested_resolved.name != resolved.name:
+            raise RecompDeckError("The selected ROM does not belong to that RetroDECK system.")
+        if resolved.folder is None:
+            raise RecompDeckError(
+                f"RetroDECK's ROM folder for '{resolved.name}' is not configured."
+            )
+        filename = remote_filename if remote else Path(raw_path).name
+        emulation_lib.ensure_extension_ok(resolved, filename)
+        display_name = " ".join(
+            "".join(ch if ord(ch) >= 32 else " " for ch in str(name or "")).split()
+        )
+        if not display_name:
+            display_name = known_title or default_title
+        display_name = display_name.strip()[:120]
+        if not display_name:
+            raise RecompDeckError("The game needs a name for its Steam shortcut.")
+        shortcut_id = retrodeck_lib.shortcut_id(resolved.name, display_name)
+        return {
+            "input_path": raw_path,
+            "remote": remote,
+            "filename": filename,
+            "display_name": display_name,
+            "system": resolved,
+            "shortcut_id": shortcut_id,
+        }
+
+    def start_emulation(self, input_path: str, name: str = "", system: str = "") -> dict:
+        self._configure_launcher()
+        request = self._resolve_emulation_request(input_path, name, system)
+        resolved: retrodeck_lib.RetroDeckSystem = request["system"]
+        display_name = request["display_name"]
+        shortcut_id = request["shortcut_id"]
+        remote = request["remote"]
+        info = self._retrodeck
+        if remote:
+            if info.roms_dir is None or not info.roms_dir.is_dir():
+                raise RecompDeckError(
+                    (info.error or "").strip()
+                    or "RetroDECK's ROM folder does not exist. Insert the drive and try again."
+                )
+            if resolved.folder is None:
+                raise RecompDeckError("RetroDECK's system ROM folder is not configured.")
+            if resolved.folder.exists() and not resolved.folder.is_dir():
+                raise RecompDeckError(
+                    f"RetroDECK's ROM folder for '{resolved.name}' is not a folder."
+                )
+        active = any(
+            j.get("target_id") == shortcut_id
+            and j.get("state") in ("queued", "running")
+            for j in self.jobs.list()
+        )
+        if active:
+            raise RecompDeckError("A job is already running for this RetroDECK shortcut.")
+        existing = self._emulation_store.get(shortcut_id)
+        raw_path = request["input_path"]
+
+        def work(ctx):
+            # Fail before downloading anything when Steam or Tender already
+            # makes adding this shortcut impossible.
+            steam_root = preflight_emulation_shortcut(display_name, env=self.env)
+            local_path = Path(raw_path)
+            if remote:
+                ctx.phase("download", f"Downloading {request['filename']} from RomM...")
+                ctx.progress(0.05, f"Downloading {request['filename']} from RomM...")
+                client = self._romm_client(require_token=True)
+                if resolved.folder is None:
+                    raise RecompDeckError("RetroDECK's system ROM folder is not configured.")
+                if info.roms_dir is None or not info.roms_dir.is_dir():
+                    raise RecompDeckError("RetroDECK's ROM folder does not exist.")
+
+                def on_progress(done: int, total: int) -> None:
+                    fraction = (done / total) if total else 0.0
+                    ctx.progress(0.05 + 0.4 * fraction, f"Downloading {request['filename']} from RomM...")
+
+                local_path = romm_downloads.download_rom_path(
+                    client,
+                    raw_path,
+                    resolved.folder,
+                    progress=on_progress,
+                    cancel=ctx.cancel_event,
+                    log=ctx.log,
+                )
+            else:
+                if not local_path.is_file():
+                    raise RecompDeckError("The selected ROM file no longer exists.")
+            ctx.check_cancel()
+            wrapper = retrodeck_lib.wrapper_path(self.settings_dir, shortcut_id)
+            if wrapper.is_symlink():
+                raise RecompDeckError("The RetroDECK launcher path is a symbolic link.")
+            if wrapper.exists() and not wrapper.is_file():
+                raise RecompDeckError("The RetroDECK launcher path is not a regular file.")
+            old_wrapper: Optional[bytes] = None
+            if wrapper.is_file():
+                try:
+                    old_wrapper = wrapper.read_bytes()
+                except OSError as exc:
+                    raise RecompDeckError(f"The existing RetroDECK launcher could not be read: {exc}") from exc
+            ctx.phase("shortcut", "Creating RetroDECK launcher...")
+            ctx.progress(0.5, "Creating RetroDECK launcher...")
+            wrote_wrapper = False
+            try:
+                retrodeck_lib.write_wrapper(
+                    wrapper, info.flatpak_path, resolved.name, local_path
+                )
+                wrote_wrapper = True
+                ctx.log(f"Created a RetroDECK launcher for {resolved.name}.")
+                ctx.check_cancel()
+                ctx.phase("steam", "Adding to Steam...")
+                ctx.progress(0.65, "Adding to Steam...")
+                steam_result = add_emulation_to_steam(
+                    shortcut_id,
+                    display_name,
+                    str(wrapper),
+                    env=self.env,
+                    steam_root=steam_root,
+                    restart=True,
+                )
+            except Exception:
+                if wrote_wrapper:
+                    try:
+                        if old_wrapper is not None:
+                            atomic_write_bytes(wrapper, old_wrapper, mode=0o700)
+                        elif wrapper.exists() or wrapper.is_symlink():
+                            wrapper.unlink()
+                    except OSError:
+                        pass
+                raise
+            now = int(time.time())
+            entry = {
+                "id": shortcut_id,
+                "name": display_name,
+                "system": resolved.name,
+                "recomp_system": resolved.recomp_system,
+                "rom_path": str(local_path),
+                "source": "romm" if remote else "local",
+                "launcher": "retrodeck",
+                "wrapper": str(wrapper),
+                "created_at": int(existing.get("created_at") or now) if existing else now,
+                "updated_at": now,
+            }
+            self._emulation_store.upsert(entry)
+            result: dict[str, Any] = {
+                "shortcut": entry,
+                "steam": steam_result,
+                "rom_path": str(local_path),
+            }
+            if steam_result.get("restart_error"):
+                result["steam_error"] = str(steam_result["restart_error"])
+                ctx.log(
+                    "RetroDECK shortcut added, but Steam did not restart: "
+                    f"{steam_result['restart_error']}"
+                )
+                ctx.phase("done", "Shortcut added, but Steam did not restart.")
+                ctx.progress(1.0, "Shortcut added, but Steam did not restart.")
+            else:
+                ctx.log("Added to Steam's Non-Steam Games through RetroDECK and restarted Steam.")
+                ctx.phase("done", "Added to Steam through RetroDECK. Steam is restarting.")
+                ctx.progress(1.0, "Added to Steam through RetroDECK.")
+            return result
+
+        return self.jobs.start("emulation", shortcut_id, display_name, work)
+
+    def remove_emulation(self, shortcut_id: str) -> dict:
+        self._configure_launcher()
+        entry = self._emulation_store.get(shortcut_id)
+        if entry is None:
+            raise RecompDeckError("This RetroDECK shortcut is not managed by RecompDeck.")
+        active = any(
+            j.get("target_id") == shortcut_id
+            and j.get("state") in ("queued", "running")
+            for j in self.jobs.list()
+        )
+        if active:
+            raise RecompDeckError("A job is already running for this RetroDECK shortcut.")
+        name = str(entry.get("name") or shortcut_id)
+        wrapper_value = str(entry.get("wrapper") or "")
+        wrapper = self._managed_wrapper_path(wrapper_value)
+
+        def work(ctx):
+            ctx.phase("steam", "Removing from Steam...")
+            ctx.progress(0.2, "Removing from Steam...")
+            steam_result = remove_emulation_from_steam(
+                shortcut_id,
+                wrapper_value,
+                env=self.env,
+                restart=True,
+            )
+            if steam_result.get("errors"):
+                raise RecompDeckError(
+                    "The Steam shortcut could not be removed: "
+                    + "; ".join(str(error) for error in steam_result["errors"])
+                )
+            self._emulation_store.remove(shortcut_id)
+            if wrapper is not None and (wrapper.exists() or wrapper.is_symlink()):
+                try:
+                    wrapper.unlink()
+                except OSError as exc:
+                    ctx.log(f"The RetroDECK launcher file could not be removed: {exc}")
+                    steam_result.setdefault("errors", []).append(str(exc))
+            result: dict[str, Any] = {"steam": steam_result, "shortcut_id": shortcut_id}
+            if steam_result.get("restart_error"):
+                result["steam_error"] = str(steam_result["restart_error"])
+                ctx.log(
+                    "Removed from Steam, but Steam did not restart: "
+                    f"{steam_result['restart_error']}"
+                )
+                ctx.phase("done", "Removed, but Steam did not restart.")
+            else:
+                if steam_result.get("removed"):
+                    ctx.log("Removed the RetroDECK shortcut from Steam's Non-Steam Games.")
+                else:
+                    ctx.log("The RetroDECK shortcut was not present in Steam; cleaned up its launcher.")
+                ctx.phase("done", "RetroDECK shortcut removed.")
+            ctx.progress(1.0, "RetroDECK shortcut removed.")
+            return result
+
+        return self.jobs.start("emulation-remove", shortcut_id, name, work)
 
     def start_update(
         self,
@@ -1151,6 +1609,7 @@ class RecompService:
                 self._override_roms = None
                 self._update_results = {}
                 self._candidates = []
+                self._emulation_games = []
                 self._last_refresh = None
                 self._refresh_error = None
             self._configure_launcher()
@@ -1164,6 +1623,7 @@ class RecompService:
                 self._romm_error = None
                 self._romm_from_cache = False
                 self._candidates = []
+                self._emulation_games = []
                 self._last_refresh = None
         return self.get_snapshot()
 

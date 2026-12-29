@@ -14,6 +14,14 @@
   conflict protection.
 - Cache the RomM library briefly with read-only offline fallback when the server
   becomes unreachable.
+- Detect RetroDECK and parse its `retrodeck.json`, ES-DE settings and ES-DE
+  systems list read-only. Use RetroDECK system folders for local ROM discovery
+  and downloads.
+- Add an **Emulation** tab that lists local, RetroDECK and RomM games, offers a
+  Recomp choice when one exists and still works when no recomp exists or
+  RecompLauncher is not onboarded. Add or remove RecompDeck-owned RetroDECK
+  Steam shortcuts through safe launcher wrappers, download RomM ROMs into ES-DE
+  system folders, and skip games already covered by a Tender shortcut.
 
 ## v0.2.0 — Easy Setup, Steam tracking and RecompLauncher onboarding
 

@@ -164,6 +164,62 @@ type RommInfo = {
   roms: number;
 };
 
+type RetroDeckSystemInfo = {
+  name: string;
+  recomp_system: string;
+  fullname: string;
+  rom_dir: string | null;
+  extensions: string[];
+};
+
+type RetroDeckInfo = {
+  found: boolean;
+  ready: boolean;
+  flatpak_available: boolean;
+  home_dir: string | null;
+  roms_dir: string | null;
+  saves_dir: string | null;
+  bios_dir: string | null;
+  system_count: number;
+  systems: RetroDeckSystemInfo[];
+  error: string | null;
+  warnings: string[];
+};
+
+type EmulationGame = {
+  id: string;
+  name: string;
+  system: string;
+  retrodeck_system: string;
+  selected_path: string;
+  matches: RomMatch[];
+  has_recomp: boolean;
+  recomp_candidates: { id: string; name: string; supported?: boolean }[];
+  installed_recomps: { id: string; name: string; installed?: boolean }[];
+  in_steam: boolean;
+  in_steam_via: "recompdeck" | "tender" | null;
+};
+
+type EmulationShortcut = {
+  id: string;
+  name: string;
+  system: string;
+  recomp_system: string;
+  rom_path: string;
+  source: string;
+  created_at: number;
+  updated_at: number;
+  in_steam: boolean;
+};
+
+type EmulationList = {
+  items: EmulationGame[];
+  total: number;
+  offset: number;
+  limit: number;
+  available: boolean;
+};
+
 type Snapshot = {
   version: string;
   launcher: LauncherInfo;
@@ -177,6 +233,12 @@ type Snapshot = {
     romm_download_dir?: string;
   };
   romm?: RommInfo;
+  retrodeck?: RetroDeckInfo;
+  emulation?: {
+    available: boolean;
+    total: number;
+    shortcuts: EmulationShortcut[];
+  };
   summary: {
     installed: number;
     updates: number;
@@ -225,9 +287,12 @@ const rommSignInPassword = callable<
 const rommSignInToken = callable<[string, string, boolean], Snapshot>("romm_sign_in_token");
 const rommSignInPairing = callable<[string, string, boolean], Snapshot>("romm_sign_in_pairing");
 const rommSignOut = callable<[], Snapshot>("romm_sign_out");
+const listEmulation = callable<[string, number, number], EmulationList>("list_emulation");
+const startEmulation = callable<[string, string, string], Job>("start_emulation");
+const removeEmulation = callable<[string], Job>("remove_emulation");
 
-type Tab = "updates" | "install" | "settings";
-const TAB_ORDER: Tab[] = ["updates", "install", "settings"];
+type Tab = "updates" | "install" | "emulation" | "settings";
+const TAB_ORDER: Tab[] = ["updates", "install", "emulation", "settings"];
 const INSTALL_PAGE_SIZE = 8;
 const PLATFORM_LABELS: Record<string, string> = {
   snes: "SNES",
@@ -295,6 +360,7 @@ function romSourceText(source: string | undefined): string {
   const names: Record<string, string> = {
     "recomp-launcher": "RecompLauncher scan",
     "plugin-scan": "plugin scan",
+    retrodeck: "RetroDECK scan",
     romm: "RomM",
   };
   return source
@@ -468,6 +534,83 @@ function confirmInstallSteam(name: string, needsDownload = false): Promise<boole
           </div>
         }
         strOKButtonText="Install & restart Steam"
+        strCancelButtonText="Cancel"
+        onOK={() => finish(true)}
+        onCancel={() => finish(false)}
+        onEscKeypress={() => finish(false)}
+      />,
+      undefined,
+      { bNeverPopOut: true },
+    );
+    modal.ClosedPromise.then(() => finish(false));
+  });
+}
+
+function confirmEmulationSteam(
+  name: string,
+  systemLabel: string,
+  needsDownload: boolean,
+): Promise<boolean> {
+  return new Promise((resolve) => {
+    let settled = false;
+    const finish = (value: boolean) => {
+      if (!settled) {
+        settled = true;
+        resolve(value);
+      }
+    };
+    const modal = showModal(
+      <ConfirmModal
+        strTitle={`Add ${name} with RetroDECK?`}
+        strDescription={
+          <div style={{ textAlign: "left" }}>
+            <p style={{ marginTop: 0 }}>
+              RecompDeck will add a Steam shortcut that starts <b>{name}</b> through
+              RetroDECK ({systemLabel}).
+            </p>
+            {needsDownload && (
+              <p>The needed ROM file will be downloaded from RomM into RetroDECK&apos;s ROM folder first.</p>
+            )}
+            <p style={{ marginBottom: 0 }}>
+              It will appear in Steam&apos;s <b>Non-Steam Games</b> tab.{" "}
+              <b>Steam will restart</b> to load the new shortcut.
+            </p>
+          </div>
+        }
+        strOKButtonText="Add & restart Steam"
+        strCancelButtonText="Cancel"
+        onOK={() => finish(true)}
+        onCancel={() => finish(false)}
+        onEscKeypress={() => finish(false)}
+      />,
+      undefined,
+      { bNeverPopOut: true },
+    );
+    modal.ClosedPromise.then(() => finish(false));
+  });
+}
+
+function confirmRemoveEmulation(name: string): Promise<boolean> {
+  return new Promise((resolve) => {
+    let settled = false;
+    const finish = (value: boolean) => {
+      if (!settled) {
+        settled = true;
+        resolve(value);
+      }
+    };
+    const modal = showModal(
+      <ConfirmModal
+        strTitle={`Remove ${name} from Steam?`}
+        strDescription={
+          <div style={{ textAlign: "left" }}>
+            <p style={{ marginTop: 0, marginBottom: 0 }}>
+              This removes RecompDeck&apos;s RetroDECK Steam shortcut and launcher script.
+              Your ROM, saves and RetroDECK are not changed. Steam restarts if it is running.
+            </p>
+          </div>
+        }
+        strOKButtonText="Remove shortcut"
         strCancelButtonText="Cancel"
         onOK={() => finish(true)}
         onCancel={() => finish(false)}
@@ -769,18 +912,21 @@ function PluginTabs({
   onChange,
   updateCount,
   installCount,
+  emulationCount,
   tabNavRefs,
 }: {
   active: Tab;
   onChange: (tab: Tab) => void;
   updateCount: number;
   installCount: number;
+  emulationCount: number;
   tabNavRefs: Record<Tab, RefObject<SteamFocusableHandle | null>>;
 }) {
   const controllerPrompt = useControllerPrompt();
   const items: { id: Tab; label: string; badge?: number }[] = [
     { id: "updates", label: "Updates", badge: updateCount },
     { id: "install", label: "Install", badge: installCount },
+    { id: "emulation", label: "Emulation", badge: emulationCount },
     { id: "settings", label: "Settings" },
   ];
   const showBumpers = controllerPrompt.connected;
@@ -794,8 +940,8 @@ function PluginTabs({
         style={{
           display: "grid",
           gridTemplateColumns: showBumpers
-            ? "18px repeat(3, minmax(0, 1fr)) 18px"
-            : "repeat(3, minmax(0, 1fr))",
+            ? "18px repeat(4, minmax(0, 1fr)) 18px"
+            : "repeat(4, minmax(0, 1fr))",
           alignItems: "stretch",
           gap: 3,
           padding: 3,
@@ -940,7 +1086,11 @@ function JobView({
                 ? "Delete"
                 : job.kind === "launcher"
                   ? "RecompLauncher"
-                  : "Install"}
+                  : job.kind === "emulation"
+                    ? "RetroDECK shortcut"
+                    : job.kind === "emulation-remove"
+                      ? "Remove RetroDECK shortcut"
+                      : "Install"}
           : {job.name}
         </b>
       </div>
@@ -964,7 +1114,9 @@ function JobView({
       {job.error && <div style={errorStyle}>{job.error}</div>}
       {steamError && (
         <div style={warningStyle}>
-          {job.kind === "delete" ? "Steam cleanup failed: " : "Steam shortcut was not added: "}
+          {job.kind === "delete" || job.kind === "emulation-remove"
+            ? "Steam cleanup failed: "
+            : "Steam shortcut was not added: "}
           {steamError}
         </div>
       )}
@@ -993,6 +1145,14 @@ function Content() {
   const [rommPassword, setRommPassword] = useState("");
   const [rommToken, setRommToken] = useState("");
   const [rommPairing, setRommPairing] = useState("");
+  const [emulationQuery, setEmulationQuery] = useState("");
+  const [emulationLimit, setEmulationLimit] = useState(INSTALL_PAGE_SIZE);
+  const [emulationGames, setEmulationGames] = useState<EmulationGame[]>([]);
+  const [emulationTotal, setEmulationTotal] = useState(0);
+  const [emulationLoading, setEmulationLoading] = useState(false);
+  const [emulationError, setEmulationError] = useState<string | null>(null);
+  const [expandedEmulationId, setExpandedEmulationId] = useState<string | null>(null);
+  const [emulationSelected, setEmulationSelected] = useState<Record<string, string>>({});
   const [showAllRecomps, setShowAllRecomps] = useState(false);
   const [searchQuery, setSearchQuery] = useState("");
   const [installLimit, setInstallLimit] = useState(INSTALL_PAGE_SIZE);
@@ -1002,12 +1162,20 @@ function Content() {
   const [prepareChoices, setPrepareChoices] = useState<Record<string, boolean>>({});
   const activeRef = useRef(0);
   const pollingRef = useRef(false);
+  const initialTabChosen = useRef(false);
   const tabNavRefs = useRef<Record<Tab, RefObject<SteamFocusableHandle | null>>>({
     updates: createRef<SteamFocusableHandle>(),
     install: createRef<SteamFocusableHandle>(),
+    emulation: createRef<SteamFocusableHandle>(),
     settings: createRef<SteamFocusableHandle>(),
   });
   const pendingTabFocus = useRef<GamepadButton | null>(null);
+  const launcherReady = Boolean(snapshot?.launcher?.installed && snapshot?.launcher?.onboarded);
+  const retrodeckReady = Boolean(snapshot?.retrodeck?.ready);
+  const hasAnyMode = launcherReady || retrodeckReady;
+  const emulationJobsKey = (snapshot?.jobs ?? [])
+    .map((job) => `${job.id}:${job.state}`)
+    .join("|");
 
   const installSnapshot = (next: Snapshot) => {
     setSnapshot(next);
@@ -1062,6 +1230,49 @@ function Content() {
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
+
+  useEffect(() => {
+    if (!snapshot || initialTabChosen.current) return;
+    if (launcherReady) {
+      initialTabChosen.current = true;
+      return;
+    }
+    if (retrodeckReady) {
+      initialTabChosen.current = true;
+      setTab("emulation");
+    }
+  }, [snapshot, launcherReady, retrodeckReady]);
+
+  useEffect(() => {
+    if (tab !== "emulation" || !retrodeckReady) return;
+    let cancelled = false;
+    setEmulationLoading(true);
+    setEmulationError(null);
+    listEmulation(emulationQuery.trim(), 0, emulationLimit)
+      .then((result) => {
+        if (cancelled) return;
+        setEmulationGames(result.items);
+        setEmulationTotal(result.total);
+      })
+      .catch((err) => {
+        if (cancelled) return;
+        setEmulationError(errorText(err));
+      })
+      .finally(() => {
+        if (!cancelled) setEmulationLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [
+    tab,
+    emulationQuery,
+    emulationLimit,
+    retrodeckReady,
+    snapshot?.launcher?.last_refresh,
+    snapshot?.romm?.last_refresh,
+    emulationJobsKey,
+  ]);
 
   useEffect(() => {
     const button = pendingTabFocus.current;
@@ -1139,7 +1350,6 @@ function Content() {
   const easyCandidates = candidates.filter((c) => c.supported && c.easy_install);
   const otherCandidates = candidates.filter((c) => !(c.supported && c.easy_install));
   const visibleCandidates = showAllRecomps ? candidates : easyCandidates;
-  const launcherReady = Boolean(launcher?.installed && launcher?.onboarded);
   const installCount = showAllRecomps ? supportedCandidates.length : easyCandidates.length;
   const normalizedQuery = searchQuery.trim().toLowerCase();
   const queryTokens = normalizedQuery ? normalizedQuery.split(/\s+/).filter(Boolean) : [];
@@ -1190,12 +1400,13 @@ function Content() {
           <div role="alert" style={errorStyle}>{actionError}</div>
         </PanelSectionRow>
       )}
-      {launcherReady && (
+      {hasAnyMode && (
         <PluginTabs
           active={tab}
           onChange={setTab}
           updateCount={updates.length}
           installCount={installCount}
+          emulationCount={snapshot?.emulation?.shortcuts?.filter((item) => item.in_steam).length ?? 0}
           tabNavRefs={tabNavRefs.current}
         />
       )}
@@ -1208,10 +1419,19 @@ function Content() {
           </div>
         </PanelSectionRow>
       )}
+      {!launcherReady && retrodeckReady && (
+        <PanelSectionRow>
+          <div style={muted}>
+            RetroDECK ready · {snapshot?.retrodeck?.system_count ?? 0} systems ·{" "}
+            {snapshot?.emulation?.total ?? 0} game{(snapshot?.emulation?.total ?? 0) === 1 ? "" : "s"} · last checked:{" "}
+            {timeText(launcher?.last_refresh ?? null)}
+          </div>
+        </PanelSectionRow>
+      )}
     </PanelSection>
   );
 
-  const launcherSetupPanel = !launcherReady && (
+  const launcherSetupPanel = (
     <Focusable flow-children="down">
       <PanelSection title="RecompLauncher setup">
         <PanelSectionRow>
@@ -1220,7 +1440,9 @@ function Content() {
           </div>
           <div style={{ ...muted, marginTop: 4 }}>
             {!launcher?.installed
-              ? "RecompDeck needs RecompLauncher to install recomps and launch games."
+              ? retrodeckReady
+                ? "RetroDECK is ready, so the Emulation tab works without RecompLauncher. Install and set up RecompLauncher to also install recomps."
+                : "RecompDeck needs RecompLauncher to install recomps and launch games."
               : "RecompLauncher is installed, but its one-time welcome setup is not finished yet."}
           </div>
         </PanelSectionRow>
@@ -1269,6 +1491,11 @@ function Content() {
             <div style={{ ...muted, overflowWrap: "anywhere" }}>
               Installed: {baseName(launcher.launcher_path)}
             </div>
+          </PanelSectionRow>
+        )}
+        {snapshot?.retrodeck?.found && !snapshot.retrodeck.ready && snapshot.retrodeck.error && (
+          <PanelSectionRow>
+            <div style={warningStyle}>RetroDECK: {snapshot.retrodeck.error}</div>
           </PanelSectionRow>
         )}
       </PanelSection>
@@ -1796,6 +2023,294 @@ function Content() {
     </Focusable>
   );
 
+  const emulationTab = (
+    <Focusable flow-children="down">
+      <PanelSection title="Play with RetroDECK">
+        <PanelSectionRow>
+          <div style={muted}>
+            {retrodeckReady
+              ? `RetroDECK ready · ${snapshot?.retrodeck?.system_count ?? 0} systems · ${emulationTotal} game${emulationTotal === 1 ? "" : "s"}`
+              : snapshot?.retrodeck?.found
+                ? "RetroDECK was found, but it is not ready yet."
+                : "RetroDECK was not detected on this device."}
+          </div>
+        </PanelSectionRow>
+        {snapshot?.retrodeck?.error && (
+          <PanelSectionRow>
+            <div style={warningStyle}>{snapshot.retrodeck.error}</div>
+          </PanelSectionRow>
+        )}
+        {retrodeckReady && (
+          <>
+            {snapshot?.retrodeck?.warnings && snapshot.retrodeck.warnings.length > 0 && (
+              <PanelSectionRow>
+                <div style={muted}>{snapshot.retrodeck.warnings[0]}</div>
+              </PanelSectionRow>
+            )}
+            <PanelSectionRow>
+              <TextField
+                label="Search games"
+                placeholder="Search RomM, RetroDECK and RecompLauncher ROMs"
+                value={emulationQuery}
+                onChange={(e) => {
+                  setEmulationQuery(e.currentTarget.value);
+                  setEmulationLimit(INSTALL_PAGE_SIZE);
+                }}
+              />
+            </PanelSectionRow>
+            <PanelSectionRow>
+              <div style={muted}>
+                {emulationLoading
+                  ? "Loading games..."
+                  : `${emulationTotal} game${emulationTotal === 1 ? "" : "s"}`}
+                {emulationQuery.trim() ? ` matching “${emulationQuery.trim()}”` : ""}
+                {" · "}choose a row to add a RetroDECK shortcut or install a recomp from the Install tab
+              </div>
+            </PanelSectionRow>
+            {emulationError && (
+              <PanelSectionRow>
+                <div style={errorStyle}>{emulationError}</div>
+              </PanelSectionRow>
+            )}
+            {!emulationLoading && !emulationError && emulationGames.length === 0 && (
+              <PanelSectionRow>
+                <div style={muted}>
+                  {emulationQuery.trim()
+                    ? `No games match “${emulationQuery.trim()}”.`
+                    : "No ROMs found for systems RetroDECK supports. Add ROMs to RetroDECK or connect RomM, then select Refresh everything in Settings."}
+                </div>
+              </PanelSectionRow>
+            )}
+            {emulationGames.map((game) => {
+              const chosenPath = emulationSelected[game.id] ?? game.selected_path;
+              const chosenMatch =
+                game.matches.find((m) => m.path === chosenPath) ?? game.matches[0];
+              const chosenSource = chosenMatch?.source === "romm" ? "RomM" : "local";
+              const idx = Math.max(
+                0,
+                game.matches.findIndex((m) => m.path === chosenPath),
+              );
+              const expanded = expandedEmulationId === game.id;
+              const inSteam = game.in_steam;
+              const viaTender = game.in_steam_via === "tender";
+              const running = activeJobs.some(
+                (j) => j.target_id === game.id && j.kind === "emulation",
+              );
+              const needsDownload = chosenPath.startsWith("romm://");
+              const blockedByDownload = needsDownload && chosenMatch?.downloadable === false;
+              const rowDisabled =
+                busy || activeJobs.length > 0 || !retrodeckReady || blockedByDownload;
+              const switchMatch = () => {
+                if (game.matches.length < 2) return;
+                const next = game.matches[(idx + 1) % game.matches.length];
+                setEmulationSelected((prev) => ({ ...prev, [game.id]: next.path }));
+              };
+              const addShortcut = async () => {
+                if (rowDisabled) return;
+                const ok = await confirmEmulationSteam(
+                  game.name,
+                  platformLabel(game.system),
+                  needsDownload,
+                );
+                if (!ok) return;
+                void withAction(() => startEmulation(chosenPath, game.name, game.system));
+              };
+              const recompNames = [
+                ...game.recomp_candidates.map((c) => c.name),
+                ...game.installed_recomps.map((c) => c.name),
+              ];
+              return (
+                <Focusable
+                  key={game.id}
+                  flow-children="down"
+                  style={{ borderBottom: "1px solid rgba(255,255,255,0.08)" }}
+                >
+                  <Focusable
+                    role="button"
+                    aria-expanded={expanded}
+                    aria-label={`${game.name}${expanded ? ", collapse" : ", expand"}`}
+                    className="recompdeck-focus-ring recompdeck-row-focus"
+                    onClick={() => setExpandedEmulationId(expanded ? null : game.id)}
+                    onActivate={() => setExpandedEmulationId(expanded ? null : game.id)}
+                    style={{
+                      display: "flex",
+                      alignItems: "center",
+                      gap: 8,
+                      padding: "8px 4px",
+                      minHeight: 44,
+                      borderRadius: 6,
+                      cursor: "pointer",
+                    }}
+                  >
+                    <div style={{ flex: 1, minWidth: 0 }}>
+                      <div
+                        style={{
+                          display: "flex",
+                          alignItems: "center",
+                          gap: 5,
+                          minWidth: 0,
+                          flexWrap: "wrap",
+                        }}
+                      >
+                        <span
+                          style={{
+                            color: "#f0f6fa",
+                            fontSize: 13,
+                            fontWeight: 600,
+                            overflow: "hidden",
+                            textOverflow: "ellipsis",
+                            whiteSpace: "nowrap",
+                          }}
+                        >
+                          {game.name}
+                        </span>
+                        <span style={pillStyle}>{platformLabel(game.system)}</span>
+                        {game.has_recomp && <span style={manualPillStyle}>Recomp</span>}
+                        {inSteam && <span style={easyPillStyle}>In Steam</span>}
+                        {viaTender && <span style={easyPillStyle}>Tender</span>}
+                      </div>
+                      <div
+                        style={{
+                          color: "#9fb0be",
+                          fontSize: 11,
+                          marginTop: 2,
+                          overflow: "hidden",
+                          textOverflow: "ellipsis",
+                          whiteSpace: "nowrap",
+                        }}
+                      >
+                        {chosenMatch?.name || baseName(chosenPath)} · {chosenSource}
+                        {needsDownload && !blockedByDownload ? " · download" : ""}
+                      </div>
+                    </div>
+                    <span style={{ color: "#8fa4b5", flexShrink: 0 }} aria-hidden="true">
+                      {expanded ? <FaChevronUp size={11} /> : <FaChevronDown size={11} />}
+                    </span>
+                  </Focusable>
+                  {expanded && (
+                    <div style={{ padding: "0 2px 10px" }}>
+                      <div style={{ fontSize: 12, color: "#dce6ef" }}>
+                        {chosenMatch?.name || baseName(chosenPath)}
+                      </div>
+                      <div style={muted}>
+                        RetroDECK system: {game.retrodeck_system}
+                        {chosenMatch?.size ? ` · ${humanSize(chosenMatch.size)}` : ""}
+                        {` · ${chosenSource}`}
+                      </div>
+                      {game.matches.length > 1 && (
+                        <Focusable
+                          role="button"
+                          className="recompdeck-focus-ring"
+                          onClick={switchMatch}
+                          onActivate={switchMatch}
+                          style={smallButtonStyle}
+                        >
+                          Change ROM ({idx + 1}/{game.matches.length})
+                        </Focusable>
+                      )}
+                      {game.has_recomp && (
+                        <div style={{ ...muted, marginTop: 6 }}>
+                          {game.installed_recomps.length > 0
+                            ? `Installed recomp: ${game.installed_recomps.map((c) => c.name).join(", ")}. You can still add a RetroDECK shortcut instead.`
+                            : `A recomp is available in the Install tab (${recompNames.join(", ")}). You can install that or add a RetroDECK shortcut instead.`}
+                        </div>
+                      )}
+                      {needsDownload && (
+                        <div
+                          style={{
+                            ...(blockedByDownload ? warningStyle : muted),
+                            marginTop: 6,
+                          }}
+                        >
+                          {blockedByDownload
+                            ? "This multi-file RomM entry cannot be downloaded yet. Choose another ROM or add it locally."
+                            : `Will be downloaded to RetroDECK's ${game.retrodeck_system} folder when adding the shortcut.`}
+                        </div>
+                      )}
+                      {viaTender ? (
+                        <div style={{ ...muted, marginTop: 6 }}>
+                          A Tender shortcut named “{game.name}” already exists in Steam. RecompDeck
+                          will not add a duplicate.
+                        </div>
+                      ) : inSteam ? (
+                        <div style={actionRowStyle}>
+                          <span style={inSteamStyle}>
+                            <FaCheck size={10} aria-hidden="true" /> In Steam
+                          </span>
+                        </div>
+                      ) : (
+                        <ButtonItem
+                          layout="below"
+                          disabled={rowDisabled}
+                          onClick={() => void addShortcut()}
+                        >
+                          {running ? "Adding..." : "Add to Steam with RetroDECK"}
+                        </ButtonItem>
+                      )}
+                    </div>
+                  )}
+                </Focusable>
+              );
+            })}
+            {emulationTotal > emulationLimit && (
+              <PanelSectionRow>
+                <ButtonItem
+                  layout="below"
+                  onClick={() => setEmulationLimit((current) => current + INSTALL_PAGE_SIZE)}
+                >
+                  Show more ({emulationTotal - emulationLimit} remaining)
+                </ButtonItem>
+              </PanelSectionRow>
+            )}
+          </>
+        )}
+      </PanelSection>
+      <PanelSection title="RecompDeck RetroDECK shortcuts">
+        {(snapshot?.emulation?.shortcuts?.length ?? 0) === 0 ? (
+          <PanelSectionRow>
+            <div style={muted}>No RetroDECK shortcuts added by RecompDeck yet.</div>
+          </PanelSectionRow>
+        ) : (
+          snapshot?.emulation?.shortcuts?.map((item) => {
+            const removing = activeJobs.some(
+              (j) => j.target_id === item.id && j.kind === "emulation-remove",
+            );
+            const disabled = busy || activeJobs.length > 0;
+            const remove = () => {
+              if (disabled) return;
+              void confirmRemoveEmulation(item.name).then((ok) => {
+                if (ok) void withAction(() => removeEmulation(item.id));
+              });
+            };
+            return (
+              <div key={item.id} style={cardStyle}>
+                <div>
+                  <b>{item.name}</b>{" "}
+                  <span style={muted}>
+                    {platformLabel(item.recomp_system || item.system)}
+                    {item.source === "romm" ? " · RomM" : ""}
+                  </span>
+                </div>
+                <div style={muted}>{item.in_steam ? "In Steam" : "Not in Steam anymore"}</div>
+                <Focusable
+                  role="button"
+                  aria-label={`Remove ${item.name} from Steam`}
+                  className="recompdeck-focus-ring recompdeck-danger-focus"
+                  onClick={remove}
+                  onActivate={remove}
+                  style={{ ...destructiveButtonStyle, opacity: disabled ? 0.45 : 1 }}
+                >
+                  <FaTrashAlt size={10} aria-hidden="true" />
+                  {removing ? "Removing..." : "Remove shortcut"}
+                </Focusable>
+              </div>
+            );
+          })
+        )}
+      </PanelSection>
+    </Focusable>
+  );
+
   const settingsTab = (
     <Focusable flow-children="down">
       <PanelSection title="Settings">
@@ -1830,14 +2345,18 @@ function Content() {
           </ButtonItem>
         </PanelSectionRow>
         <PanelSectionRow>
-          <ButtonItem layout="below" disabled={busy || !launcher?.found} onClick={() => void doRefresh(true)}>
+          <ButtonItem
+            layout="below"
+            disabled={busy || (!launcher?.found && !retrodeckReady)}
+            onClick={() => void doRefresh(true)}
+          >
             {busy ? "Working..." : "Refresh everything"}
           </ButtonItem>
         </PanelSectionRow>
         <PanelSectionRow>
           <ButtonItem
             layout="below"
-            disabled={busy || !launcher?.found}
+            disabled={busy || (!launcher?.found && !retrodeckReady)}
             onClick={() => void withAction(rescanRoms)}
           >
             Rescan ROM folders (plugin scan)
@@ -1860,8 +2379,31 @@ function Content() {
         )}
         <PanelSectionRow>
           <div style={muted}>
-            RecompLauncher must be closed while updating or installing. RecompDeck only writes to the
-            RecompLauncher library and library.json, and keeps its own caches in the Decky plugin folder.
+            RecompLauncher must be closed while updating or installing recomps. RecompDeck writes to
+            the RecompLauncher library and library.json, adds Steam shortcuts, and keeps its own
+            caches and RetroDECK launcher scripts in the Decky plugin folder.
+          </div>
+        </PanelSectionRow>
+      </PanelSection>
+      <PanelSection title="RetroDECK">
+        <PanelSectionRow>
+          <div style={muted}>
+            {snapshot?.retrodeck?.found
+              ? snapshot.retrodeck.ready
+                ? `Ready · ${snapshot.retrodeck.system_count} systems · ROM folder: ${snapshot.retrodeck.roms_dir}`
+                : snapshot.retrodeck.error || "RetroDECK was found, but it is not ready."
+              : "RetroDECK was not detected. Install and start RetroDECK once to use the Emulation tab."}
+          </div>
+        </PanelSectionRow>
+        {snapshot?.retrodeck?.found && snapshot.retrodeck.error && (
+          <PanelSectionRow>
+            <div style={warningStyle}>{snapshot.retrodeck.error}</div>
+          </PanelSectionRow>
+        )}
+        <PanelSectionRow>
+          <div style={muted}>
+            RecompDeck only reads RetroDECK and ES-DE settings; it never edits them. Refresh
+            everything re-detects RetroDECK and rescans its ROM folders.
           </div>
         </PanelSectionRow>
       </PanelSection>
@@ -2052,12 +2594,13 @@ function Content() {
       <style>{keyboardFocusCss}</style>
       {statusBanner}
       {jobsPanel}
-      {!launcherReady ? (
+      {!hasAnyMode ? (
         launcherSetupPanel
       ) : (
         <>
-          {tab === "updates" && updatesTab}
-          {tab === "install" && installTab}
+          {tab === "updates" && (launcherReady ? updatesTab : launcherSetupPanel)}
+          {tab === "install" && (launcherReady ? installTab : launcherSetupPanel)}
+          {tab === "emulation" && emulationTab}
           {tab === "settings" && settingsTab}
         </>
       )}

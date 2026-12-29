@@ -17,6 +17,8 @@ from .errors import SteamError
 from .launcher import find_recomp_launcher
 
 STEAM_TAG = "RecompDeck"
+EMULATION_MARKER_PREFIX = "recompdeck-retrodeck:"
+TENDER_LAUNCHER_SUFFIX = "/bin/tender-rom-launcher"
 PLAY_ID_RE = re.compile(r"(?:^|\s)--play\s+['\"]?([^\s'\"]+)")
 LAUNCHER_ENV_KEYS = (
     "HOME",
@@ -302,11 +304,21 @@ def _entry_is_ours(entry: Any, exe_quoted: str, name: str, launch: str, recomp_i
     entry_launch = _get(entry, "LaunchOptions")
     if entry_exe == exe_quoted and entry_launch == launch:
         return True
+    tags = _get(entry, "tags")
+    has_tag = isinstance(tags, list) and any(v == STEAM_TAG for _, v in tags)
+    # RecompDeck's RetroDECK shortcuts carry a unique marker in launch options;
+    # the wrapper path may move with plugin settings, so the marker plus our tag
+    # is what keeps the entry replaceable in place instead of duplicating it.
+    if (
+        launch.startswith(EMULATION_MARKER_PREFIX)
+        and entry_launch == launch
+        and (has_tag or (isinstance(entry_exe, str) and "recompdeck" in entry_exe.lower()))
+    ):
+        return True
     if played_id(entry_launch) == recomp_id and isinstance(entry_exe, str):
         if "recomplauncher" in entry_exe.lower():
             return True
-        tags = _get(entry, "tags")
-        if isinstance(tags, list) and any(v == STEAM_TAG for _, v in tags):
+        if has_tag:
             return True
     return False
 
@@ -372,6 +384,229 @@ def add_shortcut_bytes(
         kept.append((str(next_key), entry))
     shortcuts_map[:] = kept
     return write_vdf(top), app_id
+
+
+# ---------------------------------------------------------------------------
+# RetroDECK emulation shortcuts
+
+
+def emulation_marker(shortcut_id: str) -> str:
+    return f"{EMULATION_MARKER_PREFIX}{shortcut_id}"
+
+
+def normalise_shortcut_name(name: str) -> str:
+    return " ".join(str(name or "").split()).casefold()
+
+
+def _shortcut_entries(steam_root: Optional[Path]):
+    if steam_root is None:
+        return
+    for account in steam_accounts(steam_root):
+        path = account / "config" / "shortcuts.vdf"
+        try:
+            data = path.read_bytes()
+        except OSError:
+            continue
+        try:
+            top = parse_vdf(data)
+        except SteamError:
+            continue
+        for key, value in top:
+            if key.lower() != "shortcuts" or not isinstance(value, list):
+                continue
+            for _slot, entry in value:
+                if isinstance(entry, list):
+                    yield entry
+
+
+def _has_recompdeck_tag(entry: Any) -> bool:
+    if not isinstance(entry, list):
+        return False
+    tags = _get(entry, "tags")
+    return isinstance(tags, list) and any(v == STEAM_TAG for _, v in tags)
+
+
+def tender_shortcut_names(steam_root: Optional[Path]) -> set[str]:
+    """Display names of non-Steam shortcuts owned by Tender."""
+    names: set[str] = set()
+    for entry in _shortcut_entries(steam_root):
+        exe = _unquote_path(_get(entry, "Exe"))
+        if exe is None or not str(exe).endswith(TENDER_LAUNCHER_SUFFIX):
+            continue
+        app_name = _get(entry, "AppName")
+        if isinstance(app_name, str) and app_name.strip():
+            names.add(normalise_shortcut_name(app_name))
+    return names
+
+
+def emulation_marker_ids(steam_root: Optional[Path]) -> set[str]:
+    """Shortcut ids of RecompDeck's own RetroDECK shortcuts present in Steam."""
+    ids: set[str] = set()
+    for entry in _shortcut_entries(steam_root):
+        launch = _get(entry, "LaunchOptions")
+        if not isinstance(launch, str) or not launch.startswith(EMULATION_MARKER_PREFIX):
+            continue
+        if not _has_recompdeck_tag(entry):
+            continue
+        shortcut_id = launch[len(EMULATION_MARKER_PREFIX) :]
+        if shortcut_id:
+            ids.add(shortcut_id)
+    return ids
+
+
+def preflight_emulation_shortcut(
+    name: str,
+    *,
+    env: Optional[dict[str, str]] = None,
+    steam_root: Optional[Path] = None,
+) -> Path:
+    """Check Steam readiness and refuse to duplicate a Tender shortcut."""
+    env = os.environ if env is None else env
+    root = steam_root or steam_dir(env)
+    if root is None:
+        raise SteamError("Steam's userdata folder was not found. Sign in to Steam once on this PC first.")
+    if not steam_accounts(root):
+        raise SteamError("Sign in to Steam once on this PC first.")
+    normalised = normalise_shortcut_name(name)
+    if normalised and normalised in tender_shortcut_names(root):
+        raise SteamError(
+            f"Tender already has a Steam shortcut named '{name}'. RecompDeck will not add a duplicate."
+        )
+    return root
+
+
+def remove_emulation_shortcut_bytes(
+    old: Optional[bytes],
+    *,
+    shortcut_id: str,
+    wrapper_exe: str,
+) -> tuple[bytes, int]:
+    top = parse_vdf(old or b"")
+    marker = emulation_marker(shortcut_id)
+    removed = 0
+    changed = False
+    new_top: list[tuple[str, Any]] = []
+    for key, value in top:
+        if key.lower() == "shortcuts" and isinstance(value, list):
+            kept: list[tuple[str, Any]] = []
+            for slot, entry in value:
+                remove = False
+                if isinstance(entry, list) and _get(entry, "LaunchOptions") == marker:
+                    exe = _unquote_path(_get(entry, "Exe"))
+                    if (exe is not None and str(exe) == str(wrapper_exe)) or _has_recompdeck_tag(entry):
+                        remove = True
+                if remove:
+                    removed += 1
+                    changed = True
+                else:
+                    kept.append((slot, entry))
+            new_top.append((key, kept))
+        else:
+            new_top.append((key, value))
+    if not changed:
+        return old or b"", 0
+    return write_vdf(new_top), removed
+
+
+def remove_emulation_shortcuts(
+    steam_root: Optional[Path],
+    shortcut_id: str,
+    wrapper_exe: str,
+) -> dict[str, Any]:
+    planned: list[tuple[Path, bytes, bytes, int]] = []
+    errors: list[str] = []
+    if steam_root is None:
+        return {"accounts": 0, "removed": 0, "errors": []}
+    for account in steam_accounts(steam_root):
+        path = account / "config" / "shortcuts.vdf"
+        if not path.exists():
+            continue
+        try:
+            old = path.read_bytes()
+            new, removed = remove_emulation_shortcut_bytes(
+                old, shortcut_id=shortcut_id, wrapper_exe=wrapper_exe
+            )
+        except (OSError, SteamError) as exc:
+            errors.append(f"{account.name}: {exc}")
+            continue
+        if removed:
+            planned.append((path, old, new, removed))
+    for path, old, new, _removed in planned:
+        try:
+            backup = path.with_name(path.name + ".recompdeck-backup")
+            backup.write_bytes(old)
+        except OSError:
+            pass
+        _atomic_write(path, new)
+    return {
+        "accounts": len(planned),
+        "removed": sum(item[3] for item in planned),
+        "errors": errors,
+    }
+
+
+def add_emulation_to_steam(
+    shortcut_id: str,
+    name: str,
+    wrapper_exe: str,
+    *,
+    env: Optional[dict[str, str]] = None,
+    steam_root: Optional[Path] = None,
+    restart: bool = True,
+) -> dict[str, Any]:
+    """Add or update RecompDeck's RetroDECK shortcut and restart Steam."""
+    env = os.environ if env is None else env
+    root = preflight_emulation_shortcut(name, env=env, steam_root=steam_root)
+    marker = emulation_marker(shortcut_id)
+    accounts, app_id = write_shortcuts(
+        root,
+        recomp_id=shortcut_id,
+        name=name,
+        exe=str(wrapper_exe),
+        start_dir=str(Path(wrapper_exe).parent),
+        launch=marker,
+        icon="",
+    )
+    restart_info: dict[str, Any] = {}
+    restart_error: Optional[str] = None
+    if restart:
+        try:
+            restart_info = restart_steam(env=env, steam_root=root)
+        except SteamError as exc:
+            restart_error = str(exc)
+    result: dict[str, Any] = {
+        "accounts": accounts,
+        "app_id": app_id,
+        "name": name,
+        "shortcut_id": shortcut_id,
+        "marker": marker,
+        "wrapper": str(wrapper_exe),
+        "restarted": bool(restart_info),
+    }
+    if restart_error:
+        result["restart_error"] = restart_error
+    return result
+
+
+def remove_emulation_from_steam(
+    shortcut_id: str,
+    wrapper_exe: str,
+    *,
+    env: Optional[dict[str, str]] = None,
+    steam_root: Optional[Path] = None,
+    restart: bool = True,
+) -> dict[str, Any]:
+    env = os.environ if env is None else env
+    root = steam_root or steam_dir(env)
+    result = remove_emulation_shortcuts(root, shortcut_id, wrapper_exe)
+    result["restarted"] = False
+    if result["removed"] > 0 and restart and steam_running(env):
+        try:
+            info = restart_steam(env=env, steam_root=root)
+            result["restarted"] = bool(info)
+        except SteamError as exc:
+            result["restart_error"] = str(exc)
+    return result
 
 
 # ---------------------------------------------------------------------------

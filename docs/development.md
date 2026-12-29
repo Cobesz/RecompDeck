@@ -38,13 +38,15 @@ with the required top-level `RecompDeck/` folder in `release/`.
 | `recompdeck/romm.py` | Separate RomM HTTP client: URL/origin rules, redirect refusal, token auth, version gate and downloads |
 | `recompdeck/romm_library.py` | RomM platform mapping, ROM conversion, pagination and library cache |
 | `recompdeck/romm_downloads.py` | Safe single-file RomM downloads with size/hash verification and conflict protection |
+| `recompdeck/retrodeck.py` | Read-only RetroDECK/ES-DE detection, system parsing, ROM scanning and safe launcher wrappers |
+| `recompdeck/emulation.py` | Emulation game grouping and the owner-only RetroDECK shortcut registry |
 | `recompdeck/manifest.py` | `recomplauncher.json` parser, validation and placeholder expansion |
 | `recompdeck/setup.py` | `prepare` step execution with progress, logs and cancellation |
 | `recompdeck/archives.py` | Safe ZIP/tar/7z/AppImage extraction (never runs AppImages) |
 | `recompdeck/disc_extract.py` | XDVDFS parser and ISO9660 extraction via `7z` |
 | `recompdeck/install_engine.py` | Download, verification, staging, extraction, atomic replacement, rollback and safe deletion |
 | `recompdeck/http.py` | Public catalog/release HTTP client, URL validation, ETag cache, checksummed downloads; shared TLS context helper |
-| `recompdeck/steam.py` | Binary `shortcuts.vdf` handling, shortcut detection/removal and Steam restart |
+| `recompdeck/steam.py` | Binary `shortcuts.vdf` handling, recomp and RetroDECK shortcut detection/removal, Tender duplicate checks and Steam restart |
 | `recompdeck/jobs.py` | Background jobs, queueing, cancellation and log tail |
 | `recompdeck/nup.py` | `.nup` build ID reader |
 | `recompdeck/__main__.py` | CLI for backend debugging outside Decky |
@@ -127,6 +129,49 @@ refuses to overwrite a different one. The existing serial `JobManager` reports
 the `download` phase and cancellation; downloaded file paths replace virtual
 paths before the existing validation and setup steps.
 
+### RetroDECK emulation flow
+
+`retrodeck.detect()` checks for RetroDECK's Flatpak config marker
+`~/.var/app/net.retrodeck.retrodeck/config/retrodeck/retrodeck.json`. When
+present it reads `retrodeck.json` paths (top-level or under `paths`), ES-DE's
+`es_settings.xml` `ROMDirectory` and ES-DE's `es_systems.xml` (bundled Flatpak
+deployment, overlaid by `custom_systems`). `%ROMPATH%` paths are resolved
+against the configured ROM root; system names are validated and folders outside
+that root are rejected with a warning. A system's accepted extensions come from
+its `<extension>` list. Detection reports `found` and `ready` separately so the
+UI can show why RetroDECK is unavailable (missing systems file, invalid JSON,
+missing ROM folder or missing `flatpak`).
+
+`retrodeck.scan_roms()` scans files in declared system folders using the
+declared extensions. `service._collect_roms()` merges RecompLauncher ROMs
+(from `library.roms` or a lightweight fallback scan), RetroDECK-scanned ROMs
+(deduplicated by path) and RomM entries (local preferred by system + filename).
+The same combined list feeds recomp matching and emulation grouping, so a ROM
+found in RetroDECK can also be used for a recomp and a RomM ROM can be used for
+either route. `emulation.build_games()` groups variants of a game by ES-DE
+system and title words, resolves the ES-DE system via the alias map, records
+whether a recomp candidate or installed recomp exists, and marks the default
+ROM match.
+
+`service.start_emulation()` resolves the selected local or `romm://` ROM (or
+accepts an explicit validated system for an unlisted local file), validates its
+extension against the ES-DE system and creates a background job. The job first
+preflights Steam (signed-in account, Tender name conflict), downloads a RomM
+ROM into the ES-DE system folder inside RetroDECK's existing ROM root (reusing
+`romm_downloads.py` size/hash/cancellation checks), writes an executable
+`retrodeck-launcher/<id>.sh` wrapper with `shlex.quote`-escaped fixed argv
+(`exec <flatpak> run net.retrodeck.retrodeck -s <system> <path>`), and calls
+`steam.add_emulation_to_steam()`. That adds or updates a RecompDeck-tagged Steam
+shortcut whose launch options hold a unique
+`recompdeck-retrodeck:<shortcut_id>` marker. A short owner-only
+`emulation.json` registry tracks created shortcuts and wrapper paths so
+`remove_emulation()` can remove only RecompDeck's own entry and wrapper. Tender
+shortcuts are detected by their `/bin/tender-rom-launcher` executable suffix and
+are never edited or removed; a matching Tender display name blocks adding a
+duplicate. `refresh()` also has an emulation-only path when no RecompLauncher
+`library.json` exists, so RetroDECK-only use works without onboarding
+RecompLauncher.
+
 ### Frontend
 
 The QAM is a small React/TypeScript screen using `@decky/api` callables and
@@ -150,10 +195,16 @@ batches instead of rendering every candidate card at once. Selecting **Install &
 add to Steam** opens a Steam `ConfirmModal` that clearly explains the Steam
 restart before any job starts; when a RomM ROM is selected it also notes that
 the ROM file will be downloaded from RomM first. Release-note previews strip
-Markdown markers to keep the QAM compact. The Settings tab includes the RomM URL,
-SSL and download-folder fields plus password, API-token and pairing-code sign-in
-actions; password and token fields use masked text inputs and are cleared after
-submission.
+Markdown markers to keep the QAM compact. The Emulation tab uses the same
+compact search and paged-row pattern with a `list_emulation` callable query
+(games are not embedded in the polling snapshot), shows Recomp/Tender/In Steam
+badges, download awareness and ROM switching, and lists RecompDeck's own
+RetroDECK shortcuts with confirmation before removal. The Settings tab includes
+the RomM URL, SSL and download-folder fields plus password, API-token and
+pairing-code sign-in actions; password and token fields use masked text inputs
+and are cleared after submission. It also shows a read-only RetroDECK status
+panel. When RecompLauncher is not ready but RetroDECK is, the QAM opens on
+Emulation and keeps RecompLauncher setup available inside Updates/Install.
 
 ## Manifest and profile support
 
@@ -192,6 +243,11 @@ The default suite uses synthetic data only:
   mapping, cache/offline fallback, safe downloads (hash/size/cancel/conflict),
   token clearing, local preference and end-to-end RomM install through a
   synthetic RomM HTTP server;
+- `tests/test_retrodeck.py` covers RetroDECK/ES-DE parsing, extension/path
+  safety, ROM scanning/grouping, wrapper quoting, Tender deduplication,
+  RecompDeck shortcut ownership/update/removal and end-to-end emulation jobs
+  (local and RomM, including no-RecompLauncher mode, cancellation and conflict
+  errors);
 - `tests/test_steam.py` covers binary VDF parsing/writing, preserving existing
   shortcuts, launch-script detection, shortcut removal, multi-account updates,
   invalid-file refusal, launcher discovery and Steam restart sequencing with

@@ -106,6 +106,18 @@ class PluginEntrypointTests(unittest.TestCase):
                 calls.append(("romm-sign-out",))
                 return {"signed_in": False}
 
+            def list_emulation(self, query="", offset=0, limit=40):
+                calls.append(("emulation-list", query, offset, limit))
+                return {"items": [], "total": 0}
+
+            def start_emulation(self, input_path, name="", system=""):
+                calls.append(("emulation-start", input_path, name, system))
+                return {"id": "job6"}
+
+            def remove_emulation(self, shortcut_id):
+                calls.append(("emulation-remove", shortcut_id))
+                return {"id": "job7"}
+
         old = plugin_module.Plugin._service
         plugin_module.Plugin._service = FakeService()
         try:
@@ -123,6 +135,9 @@ class PluginEntrypointTests(unittest.TestCase):
                 r9 = await plugin.romm_sign_in_token("tok", "http://romm.local", False)
                 r10 = await plugin.romm_sign_in_pairing("abc", "http://romm.local", None)
                 r11 = await plugin.romm_sign_out()
+                r12 = await plugin.list_emulation("mario", 4, 8)
+                r13 = await plugin.start_emulation("/rom/game.sfc", "Game", "snes")
+                r14 = await plugin.remove_emulation("rd-snes-game-12345678")
                 assert r1 == {"id": "job1"}
                 assert r2 == {"id": "job2"}
                 assert r3 == {"id": "job1"}
@@ -134,6 +149,9 @@ class PluginEntrypointTests(unittest.TestCase):
                 assert r9 == {"signed_in": True}
                 assert r10 == {"signed_in": True}
                 assert r11 == {"signed_in": False}
+                assert r12 == {"items": [], "total": 0}
+                assert r13 == {"id": "job6"}
+                assert r14 == {"id": "job7"}
 
             asyncio.run(flow())
             self.assertEqual(
@@ -150,6 +168,9 @@ class PluginEntrypointTests(unittest.TestCase):
                     ("romm-token", "tok", "http://romm.local", False),
                     ("romm-pairing", "abc", "http://romm.local", None),
                     ("romm-sign-out",),
+                    ("emulation-list", "mario", 4, 8),
+                    ("emulation-start", "/rom/game.sfc", "Game", "snes"),
+                    ("emulation-remove", "rd-snes-game-12345678"),
                 ],
             )
         finally:

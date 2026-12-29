@@ -5,15 +5,17 @@
 - Linux **x86_64** (SteamOS / Steam Deck or a compatible Linux desktop).
 - **Decky Loader** with plugin ZIP installation. Tested with Decky Loader across
   current Steam Big Picture / GamePad UI and desktop Steam UI.
-- A local **RecompLauncher** installation with a `library.json` file in format 4
-  and a configured library folder. RecompLauncher must have been started at least
-  once and completed its one-time onboarding (`settings.setup_done` true) so its
-  data folder, catalog and ROM scan exist. The RecompLauncher AppImage or
-  executable must be in a standard location (for example `~/Applications`) or be
-  set with `RECOMPDECK_RECOMPLAUNCHER_PATH`; Flatpak installations are detected.
-  If RecompLauncher is missing, RecompDeck can download and verify the official
+- For installing and updating recomps: a local **RecompLauncher** installation
+  with a `library.json` file in format 4 and a configured library folder.
+  RecompLauncher must have been started at least once and completed its one-time
+  onboarding (`settings.setup_done` true) so its data folder, catalog and ROM
+  scan exist. The RecompLauncher AppImage or executable must be in a standard
+  location (for example `~/Applications`) or be set with
+  `RECOMPDECK_RECOMPLAUNCHER_PATH`; Flatpak installations are detected. If
+  RecompLauncher is missing, RecompDeck can download and verify the official
   Linux AppImage into `~/Applications`; the user must then open it once to finish
-  onboarding. Headless onboarding is not supported by RecompLauncher.
+  onboarding. Headless onboarding is not supported by RecompLauncher. For
+  RetroDECK-only emulation, RecompLauncher is not required.
 - **Steam** installed and signed in once, with a writable `userdata/<account>/config`
   folder. Adding or deleting a recomp shortcut writes `shortcuts.vdf` and restarts
   Steam so it reloads the Non-Steam Games list. The confirmation dialog warns
@@ -36,8 +38,15 @@
   RomM connection; a self-signed HTTPS certificate requires **Allow insecure
   SSL** in Settings. Sign in with a username/password (used once to mint a
   scoped Client API Token), an existing API token, or a RomM pairing code.
-  RecompLauncher must still be installed and onboarded; RomM is an additional
-  ROM source, not a replacement for RecompLauncher in this version.
+  RomM is an additional ROM source for both recomp matching and RetroDECK
+  emulation; RecompLauncher is still required for recomp installs and updates.
+- Optional **RetroDECK** Flatpak (`net.retrodeck.retrodeck`) for the **Emulation**
+  tab. RetroDECK must have been started once so
+  `~/.var/app/net.retrodeck.retrodeck/config/retrodeck/retrodeck.json` exists,
+  its ES-DE `ROMDirectory` resolves to an existing ROM folder, and ES-DE's
+  `es_systems.xml` is present (bundled Flatpak deployment or
+  `custom_systems`). The `flatpak` command must be available. RecompDeck reads
+  these files read-only and never edits RetroDECK or ES-DE settings.
 
 Meeting these requirements is not a blanket support claim for every Linux
 installation. RecompLauncher itself and the release's `prepare` step can have
@@ -82,7 +91,8 @@ and unsupported entries show the reason.
   must be completed once in the RecompLauncher window.
 - RecompDeck downloads RecompLauncher's official Linux x86_64 AppImage only. It
   does not install `.deb`, Arch, Nix or Flatpak packages, and does not update
-  RecompLauncher itself.
+  RecompLauncher, RetroDECK or ES-DE. RecompDeck does not install or configure
+  emulators or BIOS/firmware files.
 - Deleting an installed recomp keeps user-created files inside its folder under
   `.backups/` beside the library instead of deleting them with release files.
   Local builds are removed from the library, not deleted from disk.
@@ -99,9 +109,25 @@ and unsupported entries show the reason.
   `.m3u`) that need sibling files, are marked as not downloadable yet and show a
   clear error. Existing files are never overwritten; a matching file is reused
   after size/hash verification.
-- RomM saves, firmware, DLC/update packages, multi-disc downloads and RetroDECK
-  emulation launch are not part of this version yet. RecompLauncher remains the
-  launcher for installed recomps.
+- RomM saves, firmware, DLC/update packages and multi-disc downloads are not
+  part of this version yet.
+- RetroDECK emulation shortcuts use RetroDECK's default emulator for the selected
+  ES-DE system via `flatpak run net.retrodeck.retrodeck -s <system> <path>`.
+  RecompDeck does not offer per-game core/emulator selection or edit ES-DE
+  gamelists. Only systems declared in ES-DE's `es_systems.xml` and mapped to a
+  known platform are listed; unrecognised systems are skipped.
+- RetroDECK ROM downloads support single-file ROMs only and must target the
+  system folder declared by ES-DE inside RetroDECK's existing ROM root.
+  Multi-file entries and disc descriptor sets are skipped or rejected with a
+  clear error.
+- Tender deduplication matches Tender's shortcut display names
+  (`/bin/tender-rom-launcher` entries in Steam's `shortcuts.vdf`). RecompDeck
+  never edits or removes Tender entries; a game with a same-named Tender
+  shortcut is marked **Tender** and RecompDeck refuses to add a duplicate.
+- RecompDeck owns its RetroDECK launcher scripts and shortcuts. Removing a
+  shortcut deletes the wrapper and Steam entry, not the ROM or saves. Steam
+  restarts only when Steam has a signed-in account and the shortcut is added or
+  removed.
 - RomM offline support is read-only cache fallback for the ROM list. Installing
   a RomM ROM requires a working connection to download the selected file.
 

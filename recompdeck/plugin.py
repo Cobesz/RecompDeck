@@ -181,3 +181,17 @@ class Plugin:
     async def romm_sign_out(self) -> dict:
         service = await self._call(self._ensure_service)
         return await self._call(service.romm_sign_out)
+
+    async def list_emulation(self, query: str = "", offset: int = 0, limit: int = 40) -> dict:
+        service = await self._call(self._ensure_service)
+        return await self._call(service.list_emulation, query, int(offset), int(limit))
+
+    async def start_emulation(
+        self, input_path: str, name: str = "", system: str = ""
+    ) -> dict:
+        service = await self._call(self._ensure_service)
+        return await self._call(service.start_emulation, input_path, name, system)
+
+    async def remove_emulation(self, shortcut_id: str) -> dict:
+        service = await self._call(self._ensure_service)
+        return await self._call(service.remove_emulation, shortcut_id)
