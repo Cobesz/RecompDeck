@@ -7,6 +7,7 @@ import pwd
 import re
 import shutil
 import subprocess
+import time
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable, Optional
@@ -211,6 +212,79 @@ def install_launcher(
     }
 
 
+def session_env(env: Optional[dict[str, str]] = None) -> dict[str, str]:
+    """Complete the desktop-session variables Decky's service environment lacks.
+
+    Decky runs the plugin from a systemd service whose environment usually has no
+    DISPLAY, WAYLAND_DISPLAY, XDG_RUNTIME_DIR or D-Bus address. GUI apps such as
+    RecompLauncher's GTK/Tauri window and RetroDECK need those to connect to the
+    active desktop or Steam Game Mode session.
+    """
+    out = dict(os.environ if env is None else env)
+    uid = os.getuid()
+    try:
+        account = pwd.getpwuid(uid)
+    except KeyError:
+        account = None
+    if not out.get("HOME") and account is not None:
+        out["HOME"] = account.pw_dir
+    if not out.get("USER") and account is not None:
+        out["USER"] = account.pw_name
+    if not out.get("LOGNAME") and out.get("USER"):
+        out["LOGNAME"] = out["USER"]
+    if not out.get("PATH"):
+        out["PATH"] = "/usr/local/bin:/usr/bin:/bin"
+    runtime = Path(out.get("XDG_RUNTIME_DIR") or f"/run/user/{uid}")
+    if runtime.is_dir():
+        out["XDG_RUNTIME_DIR"] = str(runtime)
+    bus = runtime / "bus"
+    if not out.get("DBUS_SESSION_BUS_ADDRESS") and bus.exists():
+        out["DBUS_SESSION_BUS_ADDRESS"] = f"unix:path={bus}"
+    if not out.get("WAYLAND_DISPLAY"):
+        for pattern in ("wayland-*", "gamescope-*"):
+            try:
+                candidates = sorted(runtime.glob(pattern))
+            except OSError:
+                candidates = []
+            for candidate in candidates:
+                if candidate.name.endswith(".lock"):
+                    continue
+                try:
+                    is_socket = candidate.is_socket()
+                except OSError:
+                    is_socket = False
+                if is_socket:
+                    out["WAYLAND_DISPLAY"] = candidate.name
+                    break
+            if out.get("WAYLAND_DISPLAY"):
+                break
+    if not out.get("DISPLAY"):
+        x11 = Path("/tmp/.X11-unix")
+        try:
+            sockets = sorted(x11.glob("X*"))
+        except OSError:
+            sockets = []
+        out["DISPLAY"] = f":{sockets[0].name[1:]}" if sockets else ":0"
+    if not out.get("XDG_SESSION_TYPE"):
+        out["XDG_SESSION_TYPE"] = "wayland" if out.get("WAYLAND_DISPLAY") else "x11"
+    if not out.get("XAUTHORITY") and out.get("HOME"):
+        xauthority = Path(out["HOME"]) / ".Xauthority"
+        if xauthority.is_file():
+            out["XAUTHORITY"] = str(xauthority)
+    return out
+
+
+def _check_started(process: subprocess.Popen, label: str) -> None:
+    """Surface an immediate display/GTK crash instead of claiming success."""
+    time.sleep(0.4)
+    code = process.poll()
+    if isinstance(code, int) and code != 0:
+        raise RecompDeckError(
+            f"{label} closed immediately after starting (exit code {code}). "
+            "Make sure a desktop or Game Mode session is available."
+        )
+
+
 def open_launcher(env: Optional[dict[str, str]], data_dir: Optional[Path] = None) -> dict:
     """Start the installed RecompLauncher so the player can finish its onboarding."""
     base_env = dict(os.environ if env is None else env)
@@ -219,9 +293,9 @@ def open_launcher(env: Optional[dict[str, str]], data_dir: Optional[Path] = None
         raise LauncherNotFound("RecompLauncher is not installed.")
     argv = [str(command.path), *command.prefix_args]
     try:
-        subprocess.Popen(
+        process = subprocess.Popen(
             argv,
-            env=base_env,
+            env=session_env(base_env),
             stdin=subprocess.DEVNULL,
             stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL,
@@ -230,4 +304,5 @@ def open_launcher(env: Optional[dict[str, str]], data_dir: Optional[Path] = None
         )
     except OSError as exc:
         raise RecompDeckError(f"Could not open RecompLauncher: {exc}") from exc
+    _check_started(process, "RecompLauncher")
     return {"launched": True, "path": str(command.path), "kind": command.kind}

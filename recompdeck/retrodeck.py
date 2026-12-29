@@ -21,6 +21,7 @@ from typing import Any, Mapping, Optional
 
 from . import roms
 from .errors import Cancelled, RecompDeckError
+from .launcher import session_env, _check_started
 from .util import atomic_write_bytes
 
 RETRODECK_APP_ID = "net.retrodeck.retrodeck"
@@ -1146,9 +1147,9 @@ def open_retrodeck(env: Mapping[str, str]) -> dict[str, Any]:
         raise RecompDeckError("RetroDECK is not installed yet.")
     command = [flatpak, "run", RETRODECK_APP_ID]
     try:
-        subprocess.Popen(
+        process = subprocess.Popen(
             command,
-            env=env_copy,
+            env=session_env(env_copy),
             stdin=subprocess.DEVNULL,
             stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL,
@@ -1157,4 +1158,5 @@ def open_retrodeck(env: Mapping[str, str]) -> dict[str, Any]:
         )
     except OSError as exc:
         raise RecompDeckError(f"Could not open RetroDECK: {exc}") from exc
+    _check_started(process, "RetroDECK")
     return {"launched": True, "kind": "flatpak", "app_id": RETRODECK_APP_ID, "command": command}

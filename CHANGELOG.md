@@ -1,5 +1,16 @@
 # Changelog
 
+## v0.4.1 — Open RecompLauncher and RetroDECK from Decky
+
+- Pass the active desktop or Steam Game Mode session environment (`DISPLAY`,
+  `WAYLAND_DISPLAY`, `XDG_RUNTIME_DIR`, `D-Bus`, `XAUTHORITY`) when RecompDeck
+  opens RecompLauncher or RetroDECK. Decky's service environment lacks these,
+  which made RecompLauncher fail at GTK start-up and exit immediately.
+- Report an immediate launch failure (non-zero exit within the start window)
+  instead of returning success when RecompLauncher or RetroDECK closes right
+  after starting.
+- Cover the session environment merge and immediate-failure reporting with tests.
+
 ## v0.4.0 — Three-tab redesign, RomM game installs and Tender-style Settings
 
 - Redesign the QAM to three tabs: **Updates**, **Install** and **Settings**. The

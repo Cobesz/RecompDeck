@@ -78,7 +78,11 @@ with the required top-level `RecompDeck/` folder in `release/`.
    restarts Steam so the non-Steam entry is loaded. Existing shortcuts are
    preserved and an existing RecompDeck entry for the same recomp is replaced in
    place.
-9. `recompdeck/launcher.py` checks installation and onboarding. If RecompLauncher
+9. `recompdeck/launcher.py` checks installation and onboarding. Launching
+   RecompLauncher or RetroDECK merges desktop-session variables (`DISPLAY`,
+   `WAYLAND_DISPLAY`, `XDG_RUNTIME_DIR`, `DBUS_SESSION_BUS_ADDRESS`,
+   `XAUTHORITY`) because Decky's service environment omits them, and reports an
+   immediate non-zero exit as an error. If RecompLauncher
    is missing, its official Linux build metadata is read from
    `https://recomplauncher.com/launcher/version.json`, the AppImage is downloaded
    to `~/Applications/RecompLauncher.AppImage`, verified against the feed's

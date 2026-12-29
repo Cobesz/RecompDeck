@@ -1,10 +1,14 @@
 import hashlib
+import os
+import pwd
+import socket
 import tempfile
 import unittest
 from pathlib import Path
 from unittest import mock
 
 from recompdeck import launcher
+from recompdeck.errors import RecompDeckError
 from recompdeck.errors import LauncherNotFound, NetworkError
 
 
@@ -118,6 +122,48 @@ class LauncherFilesTests(unittest.TestCase):
             popen.assert_called_once()
             self.assertEqual(popen.call_args.args[0], [str(command)])
             self.assertTrue(popen.call_args.kwargs["start_new_session"])
+            launch_env = popen.call_args.kwargs["env"]
+            self.assertTrue(launch_env.get("DISPLAY"))
+            self.assertEqual(launch_env.get("HOME"), str(home))
+
+    def test_session_env_adds_wayland_dbus_and_display(self):
+        with tempfile.TemporaryDirectory() as td:
+            runtime = Path(td)
+            sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+            sock.bind(str(runtime / "wayland-9"))
+            self.addCleanup(sock.close)
+            (runtime / "bus").write_text("", encoding="utf-8")
+            env = launcher.session_env(
+                {
+                    "HOME": td,
+                    "XDG_RUNTIME_DIR": str(runtime),
+                    "PATH": "/usr/bin:/bin",
+                }
+            )
+            self.assertEqual(env["WAYLAND_DISPLAY"], "wayland-9")
+            self.assertEqual(env["DBUS_SESSION_BUS_ADDRESS"], f"unix:path={runtime / 'bus'}")
+            self.assertEqual(env["XDG_SESSION_TYPE"], "wayland")
+            self.assertTrue(env["DISPLAY"])
+            self.assertEqual(env["USER"], pwd.getpwuid(os.getuid()).pw_name)
+
+    def test_open_launcher_reports_immediate_crash(self):
+        with tempfile.TemporaryDirectory() as td:
+            home = Path(td)
+            command = home / "RecompLauncher.AppImage"
+            command.write_bytes(b"x")
+            command.chmod(0o755)
+            env = {
+                "HOME": str(home),
+                "PATH": "/usr/bin:/bin",
+                "RECOMPDECK_RECOMPLAUNCHER_PATH": str(command),
+            }
+            proc = mock.Mock()
+            proc.poll.return_value = 1
+            with mock.patch("recompdeck.launcher.subprocess.Popen", return_value=proc), \
+                 mock.patch("recompdeck.launcher.time.sleep"):
+                with self.assertRaises(RecompDeckError) as ctx:
+                    launcher.open_launcher(env)
+            self.assertIn("closed immediately", str(ctx.exception))
 
     def test_open_launcher_without_install_fails_clearly(self):
         with tempfile.TemporaryDirectory() as td:

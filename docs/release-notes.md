@@ -1,19 +1,16 @@
-This release redesigns RecompDeck around three tabs and a Tender-style Settings screen.
+This release fixes opening RecompLauncher and RetroDECK from Decky.
 
 ## What's changed
 
-- **Updates**, **Install** and **Settings** are the three tabs. Updates is unchanged.
-- **Install** lists games from your RomM library with their original platform.
-  Installed games are hidden. Expand a game to choose **Recomp** or **RetroDECK
-  emulation**. Recomp choices are labelled **Easy Install**, **Manual** or
-  **Unsupported**, with **Show non-Easy recomps** kept. Emulation is only offered
-  when that emulator is installed in RetroDECK; otherwise the game shows
-  **Emulator not installed**.
-- **Settings** is split into RomM connection, Save Sync, Firmware & BIOS,
-  RetroDECK, RecompLauncher and Advanced sections with edit modals, modelled on
-  RomM-Tender.
-- **RetroDECK** can be installed from Flathub when missing, with the same setup
-  flow as RecompLauncher; Discover or Bazaar work too.
+- **Open RecompLauncher** and **Open RecompLauncher to finish setup** now pass
+  the desktop or Game Mode display, Wayland/X11, D-Bus and runtime environment
+  to the app. Previously RecompLauncher could fail at GTK start-up when launched
+  from Decky's service environment.
+- **Open RetroDECK** and **Open RetroDECK to finish setup** use the same
+  desktop-session environment.
+- If the app exits immediately with an error, RecompDeck now reports it instead
+  of claiming it opened.
+- The fix covers the setup panel and **Settings → RecompLauncher / RetroDECK**.
 
 Install or update the plugin ZIP from **Assets** (not **Source code**), through
 Decky Loader. See the [user guide](user-guide.md) for setup and usage.

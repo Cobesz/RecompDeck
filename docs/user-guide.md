@@ -417,6 +417,7 @@ is running.
 | RecompLauncher is not installed | Select **Install RecompLauncher** to download and verify the official Linux AppImage, or install RecompLauncher yourself. |
 | Finish RecompLauncher setup | RecompLauncher is installed but onboarding is not finished. Select **Open RecompLauncher**, complete its welcome screens, then return and select **Check again**. |
 | RecompLauncher is running | Close RecompLauncher (including the tray icon) and try again. |
+| RecompLauncher closed immediately after starting | RecompLauncher exited with an error before its window appeared. Make sure a desktop or Game Mode session is available, then try **Open RecompLauncher** again. RecompDeck passes display, Wayland/X11, D-Bus and runtime variables from your session. |
 | No RecompLauncher data folder found | Complete RecompLauncher onboarding first, or set the path in **Settings → RecompLauncher → Data folder**. |
 | library.json has format ... | RecompDeck only supports writing format 4. Update RecompLauncher or use read-only mode. |
 | This release has no SHA-256 checksum | The release has no verifiable file; nothing is installed for security reasons. |
