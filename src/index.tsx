@@ -682,14 +682,12 @@ function confirmInstallSteam(name: string, needsDownload = false): Promise<boole
         strDescription={
           <div style={{ textAlign: "left" }}>
             <p style={{ marginTop: 0 }}>
-              RecompDeck will download, verify and install <b>{name}</b>.
+              RecompDeck downloads and installs <b>{name}</b>.
+              {needsDownload ? " Needed ROM files are downloaded from RomM first." : ""}
             </p>
-            {needsDownload && (
-              <p>The needed ROM files will be downloaded from RomM first.</p>
-            )}
             <p style={{ marginBottom: 0 }}>
-              It will then be added to Steam&apos;s <b>Non-Steam Games</b> tab.{" "}
-              <b>Steam will restart</b> to load the new shortcut.
+              The game is added to Steam&apos;s <b>Non-Steam Games</b> tab.{" "}
+              <b>Steam will restart</b>.
             </p>
           </div>
         }
@@ -725,15 +723,13 @@ function confirmEmulationSteam(
         strDescription={
           <div style={{ textAlign: "left" }}>
             <p style={{ marginTop: 0 }}>
-              RecompDeck will add a Steam shortcut that starts <b>{name}</b> through
-              RetroDECK ({systemLabel}).
+              RecompDeck adds a Steam shortcut that starts <b>{name}</b> through RetroDECK (
+              {systemLabel}).
+              {needsDownload ? " Its ROM file is downloaded from RomM first." : ""}
             </p>
-            {needsDownload && (
-              <p>The needed ROM file will be downloaded from RomM into RetroDECK&apos;s ROM folder first.</p>
-            )}
             <p style={{ marginBottom: 0 }}>
-              It will appear in Steam&apos;s <b>Non-Steam Games</b> tab.{" "}
-              <b>Steam will restart</b> to load the new shortcut.
+              The shortcut appears in Steam&apos;s <b>Non-Steam Games</b> tab.{" "}
+              <b>Steam will restart</b>.
             </p>
           </div>
         }
@@ -765,16 +761,12 @@ function confirmInstallRetrodeck(): Promise<boolean> {
         strDescription={
           <div style={{ textAlign: "left" }}>
             <p style={{ marginTop: 0 }}>
-              RecompDeck will install <b>RetroDECK</b> as a Flatpak from Flathub. This
-              downloads several gigabytes and needs an internet connection.
-            </p>
-            <p>
-              After installing, open RetroDECK once and finish its first-run setup so
-              RecompDeck can detect its systems and emulators. You can also install it
-              from Discover or Bazaar instead.
+              RecompDeck installs <b>RetroDECK</b> as a Flatpak from Flathub. This is a large
+              download and needs an internet connection.
             </p>
             <p style={{ marginBottom: 0 }}>
-              Nothing else on this device is changed.
+              Open RetroDECK once afterwards to finish its first-run setup. Discover or
+              Bazaar works as an alternative.
             </p>
           </div>
         }
@@ -806,8 +798,8 @@ function confirmRemoveEmulation(name: string): Promise<boolean> {
         strDescription={
           <div style={{ textAlign: "left" }}>
             <p style={{ marginTop: 0, marginBottom: 0 }}>
-              This removes RecompDeck&apos;s RetroDECK Steam shortcut and launcher script.
-              Your ROM, saves and RetroDECK are not changed. Steam restarts if it is running.
+              RecompDeck&apos;s RetroDECK shortcut and launcher script are removed. ROMs,
+              saves and RetroDECK stay intact. Steam restarts if it is running.
             </p>
           </div>
         }
@@ -839,8 +831,8 @@ function confirmAddToSteam(name: string): Promise<boolean> {
         strDescription={
           <div style={{ textAlign: "left" }}>
             <p style={{ marginTop: 0, marginBottom: 0 }}>
-              RecompDeck will add <b>{name}</b> to Steam&apos;s <b>Non-Steam Games</b> tab.{" "}
-              <b>Steam will restart</b> to load the new shortcut.
+              RecompDeck adds <b>{name}</b> to Steam&apos;s <b>Non-Steam Games</b> tab.{" "}
+              <b>Steam will restart</b>.
             </p>
           </div>
         }
@@ -874,17 +866,15 @@ function confirmDelete(name: string, inSteam: boolean, local: boolean): Promise<
           <div style={{ textAlign: "left" }}>
             <p style={{ marginTop: 0 }}>
               {local
-                ? "This removes the local build from RecompLauncher's library. Its folder is kept."
-                : "This removes the recomp from RecompLauncher's library and deletes its installed files."}{" "}
-              Your ROMs and other games are not touched.
+                ? "Removes the local build from RecompLauncher's library; its folder is kept."
+                : "Removes the recomp from RecompLauncher's library and deletes its installed files."}{" "}
+              ROMs and other games are untouched.
             </p>
             {inSteam && (
-              <p>
-                Its Steam shortcut will also be removed; Steam restarts if it is running.
-              </p>
+              <p>Its Steam shortcut is also removed; Steam restarts if it is running.</p>
             )}
             <p style={{ marginBottom: 0 }}>
-              <b>Are you sure?</b> This cannot be undone.
+              <b>Delete it?</b> This cannot be undone.
             </p>
           </div>
         }
@@ -1352,9 +1342,7 @@ function SaveManagerModal({
               RomM saves
             </div>
             {info.remote.length === 0 ? (
-              <div style={muted}>
-                No RomM saves for this ROM yet. Upload a local save to create a backup on RomM.
-              </div>
+              <div style={muted}>No RomM saves yet. Upload a local save to back it up.</div>
             ) : (
               info.remote.map((remoteSave) => {
                 const confirming = pendingDownload?.id === remoteSave.id;
@@ -1399,8 +1387,8 @@ function SaveManagerModal({
                         }}
                       >
                         <div style={{ ...muted, marginBottom: 5 }}>
-                          Download into RetroDECK&apos;s save folder? A different local save with
-                          this name is backed up first.
+                          Download into RetroDECK&apos;s save folder? A different local save is
+                          backed up first.
                         </div>
                         <Focusable flow-children="right" style={{ display: "flex", gap: 6 }}>
                           <Focusable
@@ -1429,8 +1417,7 @@ function SaveManagerModal({
               })
             )}
             <div style={{ ...muted, marginTop: 8 }}>
-              Uploading creates a new backup version on RomM. Downloading backs up a different
-              local save before replacing it.
+              Uploads create a new RomM backup. Downloads back up a different local save first.
             </div>
           </>
         ) : (
@@ -1535,7 +1522,7 @@ function RomFolderModal({
       submitDisabled={!path.trim()}
       onSubmit={() => void submit()}
       closeModal={closeModal}
-      note="Use ES-DE system folders such as snes, psx, n3ds, gc or switch. Existing other structures are scanned with extension detection."
+      note="Use ES-DE folders like snes, psx or switch. Other layouts are scanned best-effort."
     >
       <TextField
         focusOnMount={true}
@@ -1744,7 +1731,7 @@ function SetupWizard({
             an optional fallback when a game has no recomp; RomM is an optional ROM library.
           </div>
           <div style={{ ...muted, marginTop: 8, lineHeight: 1.5 }}>
-            RecompLauncher is required. Everything optional can be changed later in Settings.
+            RecompLauncher is required. Optional parts can be changed later in Settings.
           </div>
         </PanelSectionRow>
       </PanelSection>
@@ -1901,8 +1888,7 @@ function SetupWizard({
         </PanelSectionRow>
         <PanelSectionRow>
           <div style={{ ...muted, lineHeight: 1.5 }}>
-            RetroDECK downloads several gigabytes and needs an internet connection. After
-            installing, open it once to finish its first-run setup.
+            Large download. Open RetroDECK once after installing.
           </div>
         </PanelSectionRow>
       </PanelSection>
@@ -1919,8 +1905,7 @@ function SetupWizard({
           </div>
           {!signedIn && (
             <div style={{ ...muted, marginTop: 8, lineHeight: 1.5 }}>
-              Connect RomM for its game library, downloads, saves and firmware. RomM is
-              optional.
+              Optional: connect RomM for games, ROM downloads, saves and firmware.
             </div>
           )}
         </PanelSectionRow>
@@ -2928,7 +2913,7 @@ function Content() {
         <PanelSectionRow>
           <div style={muted}>
             {launcher.format !== null ? `library.json format ${launcher.format} · ` : ""}
-            {launcher.roms_count} ROM{launcher.roms_count === 1 ? "" : "s"} found · last checked:{" "}
+            {launcher.roms_count} ROM{launcher.roms_count === 1 ? "" : "s"} found · checked:{" "}
             {timeText(launcher.last_refresh)}
           </div>
         </PanelSectionRow>
@@ -2938,7 +2923,7 @@ function Content() {
           <div style={muted}>
             RetroDECK ready · {retrodeck?.system_count ?? 0} systems ·{" "}
             {snapshot?.emulation?.total ?? 0} game{(snapshot?.emulation?.total ?? 0) === 1 ? "" : "s"}
-            {" · "}last checked: {timeText(launcher?.last_refresh ?? null)}
+            {" · "}checked: {timeText(launcher?.last_refresh ?? null)}
           </div>
         </PanelSectionRow>
       )}
@@ -2974,7 +2959,7 @@ function Content() {
         {updates.length === 0 && (
           <PanelSectionRow>
             <div style={muted}>
-              {launcher?.last_refresh ? "All installed recomps are up to date." : "Not checked yet."}
+              {launcher?.last_refresh ? "All installed recomps are up to date." : "No update check yet."}
             </div>
           </PanelSectionRow>
         )}
@@ -3047,13 +3032,13 @@ function Content() {
       <PanelSection title="Installed">
         {installed.length === 0 && (
           <PanelSectionRow>
-            <div style={muted}>No recomps found in library.json.</div>
+            <div style={muted}>No recomps installed yet.</div>
           </PanelSectionRow>
         )}
         {installed.map((item) => {
           let note = "";
           if (item.local) note = "local build";
-          else if (item.proton) note = "Windows/Proton (updates not supported)";
+          else if (item.proton) note = "Proton build · updates not supported";
           else if (item.pinned) note = "pinned";
           else if (item.update_status === "update") note = `update ${item.target_tag} available`;
           else if (item.update_status === "up-to-date") note = "up-to-date";
@@ -3085,7 +3070,7 @@ function Content() {
                 <div style={errorStyle}>{item.update_error}</div>
               )}
               {item.build_cut && (
-                <div style={warningStyle}>The last setup did not finish; RecompLauncher will rebuild on launch.</div>
+                <div style={warningStyle}>Setup unfinished · RecompLauncher will rebuild on launch.</div>
               )}
               <SteamFocusable
                 flow-children="right"
@@ -3150,8 +3135,8 @@ function Content() {
             <PanelSectionRow>
               <div style={muted}>
                 {romm?.configured
-                  ? "Connect your RomM account or add a local ROM folder to see games here."
-                  : "Add a local ROM folder to play your own ROMs, or connect a RomM server to use your RomM library. You can use both."}
+                  ? "Connect RomM or add a ROM folder to see games."
+                  : "Add a ROM folder or connect RomM to see games."}
               </div>
             </PanelSectionRow>
             {romm?.error && (
@@ -3171,8 +3156,8 @@ function Content() {
             </PanelSectionRow>
             <PanelSectionRow>
               <div style={muted}>
-                Local folders use the ES-DE per-system layout (for example snes/, psx/, switch/).
-                RetroDECK is optional and only needed for emulation.
+                ROM folders use the ES-DE per-system layout. RetroDECK emulation is an optional
+                fallback.
               </div>
             </PanelSectionRow>
           </>
@@ -3222,7 +3207,7 @@ function Content() {
             {!signedIn && hasLocalSource && (
               <PanelSectionRow>
                 <div style={{ ...muted, lineHeight: 1.5 }}>
-                  RomM is not connected; showing your local ROM library.
+                  Showing local ROMs. RomM is not connected.
                   <Focusable
                     flow-children="right"
                     style={{ display: "flex", gap: 6, flexWrap: "wrap", marginTop: 6 }}
@@ -3264,7 +3249,7 @@ function Content() {
                 label={`Show non-Easy recomps${
                   installMeta?.non_easy_total ? ` (${installMeta.non_easy_total})` : ""
                 }`}
-                description="Include Manual and Unsupported recomp options as well as Easy Install ones."
+                description="Show Manual and Unsupported recomps too."
                 checked={showNonEasy}
                 onChange={(value) => {
                   setShowNonEasy(value);
@@ -3283,8 +3268,8 @@ function Content() {
                   {installQuery.trim()
                     ? `No games match “${installQuery.trim()}”.`
                     : installTotal === 0 && (installMeta?.local_games ?? 0) + (installMeta?.romm_games ?? 0) > 0
-                      ? "Every game in your configured sources is already installed or already has a Steam shortcut. Turn on non-Easy recomps if you hid recomp matches."
-                      : "No games were found in your configured sources. Add a ROM folder or connect RomM in Settings."}
+                      ? "All games are already installed or in Steam. Turn on non-Easy recomps to show hidden matches."
+                      : "No games found. Add a ROM folder or connect RomM."}
                 </div>
               </PanelSectionRow>
             )}
@@ -3437,10 +3422,10 @@ function Content() {
                         {game.recomps.length === 0 ? (
                           <div style={muted}>
                             {game.hidden_non_easy_recomps > 0 && !showNonEasy
-                              ? `No Easy Install recomp for this game. ${game.hidden_non_easy_recomps} manual/unsupported recomp${
-                                  game.hidden_non_easy_recomps === 1 ? " is" : "s are"
-                                } hidden — turn on “Show non-Easy recomps”.`
-                              : "No recomp is available for this game."}
+                              ? `${game.hidden_non_easy_recomps} hidden non-Easy recomp${
+                                  game.hidden_non_easy_recomps === 1 ? "" : "s"
+                                }. Turn on “Show non-Easy recomps”.`
+                              : "No recomp available for this game."}
                           </div>
                         ) : (
                           <>
@@ -3615,7 +3600,7 @@ function Content() {
                                   )}
                                   <div style={muted}>
                                     {!candidate.manifest_known
-                                      ? "Manifest will be checked after download."
+                                      ? "Manifest not checked yet."
                                       : candidate.input_hint}
                                   </div>
                                   {candidateInputs.map((input) => {
@@ -3660,8 +3645,8 @@ function Content() {
                                         {chosenMatch?.source === "romm" && (
                                           <div style={{ ...muted, marginTop: 2 }}>
                                             {chosenMatch.downloadable === false
-                                              ? "This multi-file RomM entry cannot be downloaded yet."
-                                              : "Will be downloaded from RomM into your local ES-DE library folder when installing."}
+                                              ? "Multi-file RomM entries cannot be downloaded yet."
+                                              : "Will be downloaded from RomM to your local ES-DE library first."}
                                           </div>
                                         )}
                                         {input.matches.length > 1 && (
@@ -3706,8 +3691,7 @@ function Content() {
                                   })}
                                   {candidate.supported && !candidate.easy_install && (
                                     <div style={{ ...warningStyle, marginTop: 6 }}>
-                                      Manual install: this recomp&apos;s own launcher may ask
-                                      for files after installing.
+                                      Manual install: its launcher may ask for files afterwards.
                                     </div>
                                   )}
                                   {!candidate.supported && candidate.unsupported_reason && (
@@ -3717,8 +3701,7 @@ function Content() {
                                   )}
                                   {!launcherReady && (
                                     <div style={{ ...warningStyle, marginTop: 6 }}>
-                                      RecompLauncher is not set up yet. Set it up in Settings →
-                                      RecompLauncher to install recomps.
+                                      RecompLauncher is not set up yet.
                                       <div>
                                         <Focusable
                                           role="button"
@@ -3758,9 +3741,9 @@ function Content() {
                             })()}
                             {!showNonEasy && game.hidden_non_easy_recomps > 0 && (
                               <div style={{ ...muted, marginTop: 6 }}>
-                                {game.hidden_non_easy_recomps} manual/unsupported recomp
-                                {game.hidden_non_easy_recomps === 1 ? "" : "s"} hidden. Turn on
-                                “Show non-Easy recomps” to see them.
+                                {game.hidden_non_easy_recomps} hidden non-Easy recomp
+                                {game.hidden_non_easy_recomps === 1 ? "" : "s"}. Turn on
+                                “Show non-Easy recomps”.
                               </div>
                             )}
                           </>
@@ -3776,7 +3759,9 @@ function Content() {
                             marginBottom: 4,
                           }}
                         >
-                          <b style={{ fontSize: 12, color: "#eaf2f8" }}>RetroDECK emulation</b>
+                          <b style={{ fontSize: 12, color: "#eaf2f8" }}>
+                            RetroDECK emulation · fallback
+                          </b>
                           <span
                             style={
                               retrodeckReady && game.emulator_available
@@ -3791,12 +3776,15 @@ function Content() {
                                 : game.emulator_label}
                           </span>
                         </div>
+                        <div style={{ ...muted, marginBottom: 6 }}>
+                          Optional fallback when no recomp is available.
+                        </div>
                         {!retrodeckReady ? (
                           <>
                             <div style={muted}>
                               {retrodeckInstalled
-                                ? "RetroDECK is installed, but its first-run setup is not finished. Open RetroDECK once, then refresh."
-                                : "RetroDECK is not installed. Install it from Flathub in Settings to emulate games."}
+                                ? "RetroDECK setup is unfinished. Open it once, then refresh."
+                                : "RetroDECK is not installed."}
                             </div>
                             <Focusable
                               role="button"
@@ -3839,8 +3827,8 @@ function Content() {
                                 }}
                               >
                                 {rdBlockedByDownload
-                                  ? "This multi-file RomM entry cannot be downloaded yet. Choose another ROM or add it locally."
-                                  : `Will be downloaded to RetroDECK's ${game.retrodeck_system} folder when adding the shortcut.`}
+                                  ? "Multi-file RomM entries cannot be downloaded yet."
+                                  : `Will be downloaded to RetroDECK's ${game.retrodeck_system} folder first.`}
                               </div>
                             )}
                             <ButtonItem
@@ -3857,9 +3845,9 @@ function Content() {
                           <div style={muted}>
                             {game.emulator_reason === "unsupported_type"
                               ? "This ROM file type is not accepted by RetroDECK for this system."
-                              : `No installed emulator was found for ${
+                              : `No ${
                                   game.platform_name || platformLabel(game.system)
-                                } in RetroDECK. Install the emulator in RetroDECK, then refresh.`}
+                                } emulator installed in RetroDECK. Install it, then refresh.`}
                           </div>
                         )}
                       </div>
@@ -3969,7 +3957,7 @@ function Content() {
       <TextInputModal
         title="ROM download folder"
         label="Folder for downloaded ROM files"
-        description="Leave empty to download into your primary local ROM folder's ES-DE system subfolder (or ~/ROMs until a local folder is configured)."
+        description="Leave empty to use the ES-DE system folder in your local ROM library."
         initial={settings.romm_download_dir ?? ""}
         placeholder="Automatic"
         allowEmpty={true}
@@ -4020,11 +4008,11 @@ function Content() {
   let settingsContent: ReactNode;
   if (settingsSection === null) {
     const rommSummary = signedIn
-      ? `Signed in${romm?.user ? ` as ${romm.user}` : ""}${
+      ? `Connected${romm?.user ? ` as ${romm.user}` : ""}${
           romm?.server_version ? ` · RomM ${romm.server_version}` : ""
         }`
       : romm?.configured
-        ? `Not signed in · ${rommUrl}`
+        ? `Not connected · ${rommUrl}`
         : "Not connected";
     const savesSummary = `${
       settings.romm_saves_auto_download ? "Auto-download on" : "Auto-download off"
@@ -4050,7 +4038,7 @@ function Content() {
       <PanelSection title="Settings">
         <PanelSectionRow>
           <div style={muted}>
-            Choose a section to view and change settings. Changes are saved on this device.
+            Choose a section to view and change settings.
           </div>
         </PanelSectionRow>
         {settingsNavRow("connections", "RomM connection", rommSummary)}
@@ -4075,11 +4063,11 @@ function Content() {
             label="Status"
             description={
               signedIn
-                ? `Signed in${romm?.user ? ` as ${romm.user}` : ""}${
+                ? `Connected${romm?.user ? ` as ${romm.user}` : ""}${
                     romm?.server_version ? ` · RomM ${romm.server_version}` : ""
                   }${romm?.offline ? " · offline cache" : ""}`
                 : romm?.configured
-                  ? "Configured, not signed in"
+                  ? "Configured · not connected"
                   : "Not configured"
             }
             focusable={true}
@@ -4102,7 +4090,7 @@ function Content() {
         <PanelSectionRow>
           <Field
             label="RomM account"
-            description={signedIn ? "Token on this device" : "Not signed in"}
+            description={signedIn ? "Stored on this device" : "Not connected"}
           >
             <DialogButton
               style={{ minWidth: "auto", width: "auto", whiteSpace: "nowrap" }}
@@ -4124,7 +4112,7 @@ function Content() {
           <PanelSectionRow>
             <ToggleField
               label="Allow insecure SSL"
-              description="Skip certificate checks for a self-signed HTTPS RomM server. Only use this on a network you trust; anyone who can intercept the connection can read your RomM token and data."
+              description="Skip certificate checks for self-signed HTTPS. Only use on a trusted network."
               checked={Boolean(settings.romm_allow_insecure_ssl)}
               onChange={(value) =>
                 void withAction(async () => {
@@ -4155,7 +4143,7 @@ function Content() {
           <PanelSectionRow>
             <div style={muted}>
               {romm?.platforms ?? 0} platform{(romm?.platforms ?? 0) === 1 ? "" : "s"} ·{" "}
-              {romm?.roms ?? 0} ROM{(romm?.roms ?? 0) === 1 ? "" : "s"} · last checked:{" "}
+              {romm?.roms ?? 0} ROM{(romm?.roms ?? 0) === 1 ? "" : "s"} · checked{" "}
               {timeText(romm?.last_refresh ?? null)}
             </div>
           </PanelSectionRow>
@@ -4166,7 +4154,7 @@ function Content() {
             disabled={busy || !signedIn}
             onClick={() => void doRefresh(true)}
           >
-            Sync RomM library now
+            Sync RomM library
           </ButtonItem>
         </PanelSectionRow>
       </PanelSection>
@@ -4179,7 +4167,7 @@ function Content() {
           <PanelSectionRow>
             <ToggleField
               label="Download a RomM save when adding a RetroDECK shortcut"
-              description="Only when no local save exists for that game. Local saves are never overwritten automatically."
+              description="Only if no local save exists. Existing local saves are not overwritten."
               checked={Boolean(settings.romm_saves_auto_download)}
               onChange={(value) =>
                 void withAction(async () => {
@@ -4191,15 +4179,14 @@ function Content() {
           <PanelSectionRow>
             <div style={muted}>
               {signedIn
-                ? "Manage saves per installed RetroDECK shortcut below. Uploading creates a new backup version on RomM; downloading backs up a different local save before replacing it."
-                : "Sign in to RomM in RomM connection to manage saves."}
+                ? "Choose a RetroDECK shortcut to manage its saves."
+                : "Connect RomM to manage saves."}
             </div>
           </PanelSectionRow>
           {shortcuts.length === 0 ? (
             <PanelSectionRow>
               <div style={muted}>
-                No RetroDECK shortcuts added by RecompDeck yet. Add a game with RetroDECK
-                emulation from the Install tab.
+                No RetroDECK shortcuts yet. Add one from the Install tab.
               </div>
             </PanelSectionRow>
           ) : (
@@ -4244,12 +4231,12 @@ function Content() {
           <PanelSectionRow>
             <div style={muted}>
               {signedIn
-                ? `Firmware/BIOS files are downloaded to RetroDECK's BIOS folder${
+                ? `Downloads go to RetroDECK's BIOS folder${
                     firmwareBiosDir || retrodeck?.bios_dir
                       ? `: ${firmwareBiosDir || retrodeck?.bios_dir}`
                       : " (not configured)"
-                  }. Existing different files are backed up first.`
-                : "Sign in to RomM to list and download firmware or BIOS files."}
+                  }. Existing files are backed up first.`
+                : "Connect RomM to list and download firmware or BIOS files."}
             </div>
           </PanelSectionRow>
           <PanelSectionRow>
@@ -4266,7 +4253,7 @@ function Content() {
               disabled={busy || firmwareLoading || !signedIn}
               onClick={() => void loadFirmwareList()}
             >
-              {firmwareLoading ? "Checking..." : "Check RomM firmware"}
+              {firmwareLoading ? "Loading..." : "Load firmware from RomM"}
             </ButtonItem>
           </PanelSectionRow>
           {firmwareError && (
@@ -4333,8 +4320,7 @@ function Content() {
           {firmwareLoaded && firmwareTotal > firmwareItems.length && (
             <PanelSectionRow>
               <div style={muted}>
-                Showing {firmwareItems.length} of {firmwareTotal} files; search to narrow the
-                list.
+                Showing {firmwareItems.length} of {firmwareTotal} · search to narrow.
               </div>
             </PanelSectionRow>
           )}
@@ -4416,13 +4402,6 @@ function Content() {
               Check again
             </ButtonItem>
           </PanelSectionRow>
-          <PanelSectionRow>
-            <div style={muted}>
-              RecompDeck can install RetroDECK from Flathub as a per-user Flatpak. After
-              installing, open it once to finish its first-run setup. RecompDeck only reads
-              RetroDECK and ES-DE settings; it never edits them.
-            </div>
-          </PanelSectionRow>
           {(retrodeck?.warnings ?? []).slice(0, 3).map((warning) => (
             <PanelSectionRow key={warning}>
               <div style={muted}>{warning}</div>
@@ -4432,7 +4411,7 @@ function Content() {
         <PanelSection title="RetroDECK shortcuts">
           {shortcuts.length === 0 ? (
             <PanelSectionRow>
-              <div style={muted}>No RetroDECK shortcuts added by RecompDeck yet.</div>
+              <div style={muted}>No RetroDECK shortcuts yet.</div>
             </PanelSectionRow>
           ) : (
             shortcuts.map((item) => {
@@ -4551,15 +4530,15 @@ function Content() {
               </DialogButton>
             </Field>
           </PanelSectionRow>
-          <PanelSectionRow>
-            <div style={muted}>
-              {!launcher?.installed
-                ? "RecompDeck downloads the official Linux AppImage to ~/Applications. After installing, open it once to finish its welcome setup."
-                : launcherReady
-                  ? "RecompLauncher is set up. Installed recomps and updates are in the Updates tab; new recomps are installed from the Install tab."
-                  : "Open RecompLauncher once to finish its welcome setup; it closes automatically when done."}
-            </div>
-          </PanelSectionRow>
+          {!launcherReady && (
+            <PanelSectionRow>
+              <div style={muted}>
+                {!launcher?.installed
+                  ? "Installs to ~/Applications. Open it once to finish setup."
+                  : "Finish its welcome setup once; it closes automatically when done."}
+              </div>
+            </PanelSectionRow>
+          )}
         </PanelSection>
       </Focusable>
     );

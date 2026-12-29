@@ -50,7 +50,8 @@ load the shortcut.
   unsupported options too.
 - **Install** lists local, RomM or combined games with source and platform
   labels; already installed games or existing Steam shortcuts are hidden. Expand
-  a game to choose a **Recomp** or optional **RetroDECK emulation**.
+  a game to choose a **Recomp**, with **RetroDECK emulation** as an optional
+  fallback when no recomp is available.
 - RetroDECK emulation is only offered when that system's emulator is actually
   installed in RetroDECK. Otherwise the game shows **Emulator not installed**.
 - Check for updates and install new versions from the **Updates** tab. Long

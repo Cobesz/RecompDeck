@@ -1,5 +1,16 @@
 # Changelog
 
+## v0.5.4 — Consistent, shorter copy across the plugin
+
+- Shorten and align user-facing text across the Updates, Install and Settings
+  screens, modals and confirmations. Empty-source, empty-list, RomM, Save Sync,
+  firmware and RecompLauncher messages are more concise; status wording uses
+  **Connected** while buttons keep **Sign in**.
+- Mark the RetroDECK emulation box in the Install tab as **fallback**
+  (“Optional fallback when no recomp is available”).
+- Keep the wizard RecompLauncher step and Finish summary unchanged; add
+  consistent paragraph/row spacing in the updated screens.
+
 ## v0.5.3 — Compact Advanced & library settings
 
 - Trim Settings → Advanced & library to the essential rows: Refresh everything,

@@ -118,9 +118,9 @@ The Install tab combines **two ROM sources**: your **RecompLauncher ROM folder**
 source label (**Local**, **RomM**, or both when a game is available from both).
 Local matches are preferred by default.
 
-- Without local ROMs and without RomM, the tab shows buttons for **Add ROM
-  folder** and **Connect RomM**, plus a short explanation. RecompLauncher's ROM
-  folder is used automatically; downloads use ES-DE system subfolders.
+- Without local ROMs and without RomM, the tab shows **Add ROM folder** and
+  **Connect RomM**, plus a short explanation. RecompLauncher's ROM folder is used
+  automatically; downloads use ES-DE system subfolders.
 - With only local ROMs, the tab lists local games and notes that RomM is not
   connected, with **Open local ROMs folder** and **Connect RomM** buttons next
   to each other. Use **Open local ROMs folder** to place ROM files in the
@@ -180,10 +180,11 @@ Select a game to expand it. The expanded view has two sections:
 - Recomp installs need RecompLauncher to be set up. If it is not, the Recomp
   section says so and links to **Settings → RecompLauncher**.
 
-**RetroDECK emulation**
+**RetroDECK emulation (fallback)**
 
-- Offered only when RetroDECK is ready and the emulator for that game's system is
-  actually installed in RetroDECK. RecompDeck reads ES-DE's `es_systems.xml`
+- Shown as an optional fallback when no recomp is available, and offered only
+  when RetroDECK is ready and the emulator for that game's system is actually
+  installed in RetroDECK. RecompDeck reads ES-DE's `es_systems.xml`
   commands, `es_find_rules.xml`, bundled RetroDECK components and installed
   cores/emulators. If no emulator is installed for that system, or ES-DE does not
   declare it, the game shows **Emulator not installed** and there is no
@@ -236,7 +237,7 @@ overview. Edits open in modals, and changes are saved on this device.
 
 The overview rows show live status:
 
-- **RomM connection** — signed-in account/server, not signed in, or not connected.
+- **RomM connection** — connected account/server or not connected.
 - **Save Sync** — auto-download state and the number of RetroDECK shortcuts.
 - **Firmware & BIOS** — the RetroDECK BIOS folder.
 - **RetroDECK** — Optional: ready with system count, installed but setup
@@ -247,7 +248,7 @@ The overview rows show live status:
 
 #### RomM connection
 
-- **Status** shows the signed-in user, RomM server version and offline state, or
+- **Status** shows the connected user, RomM server version and offline state, or
   why it is not connected.
 - **RomM URL → Edit** opens an edit modal. Enter an `http://` or `https://`
   address such as `http://romm.local:8080`. Leave the path out unless RomM is
@@ -272,7 +273,7 @@ The overview rows show live status:
   primary extra local folder, otherwise your RecompLauncher ROM folder, or
   `~/ROMs/<system>/` when none exists.
 - The footer shows matched platform/ROM counts and the last check time.
-  **Sync RomM library now** refreshes the catalog, RomM library, RetroDECK state
+  **Sync RomM library** refreshes the catalog, RomM library, RetroDECK state
   and candidates.
 
 #### Save Sync
@@ -306,7 +307,7 @@ RecompLauncher's native recomp saves or cloud backups.
 #### Firmware & BIOS
 
 Lists firmware/BIOS files RomM exposes on its platform list, with a search field
-and **Check RomM firmware**. Select **Download to BIOS** to fetch one into
+and **Load firmware from RomM**. Select **Download to BIOS** to fetch one into
 RetroDECK's configured BIOS folder (`bios_path`). RecompDeck verifies the file's
 RomM checksum (MD5, SHA-1 or CRC32), writes through a temporary file, reuses an
 identical existing file and copies a different existing file into
@@ -356,7 +357,7 @@ RetroDECK is optional and only needed for emulation.
 #### Advanced & library
 
 - **Refresh everything** reloads the catalog, releases, updates and candidates,
-  refreshes the RomM library when signed in, and re-detects RetroDECK, local ROM
+  refreshes the RomM library when connected, and re-detects RetroDECK, local ROM
   folders and its ROM folders.
 - **Rescan ROM folders** scans the configured RecompLauncher ROM folders, local
   folders and RetroDECK system folders with the lightweight scanner.
