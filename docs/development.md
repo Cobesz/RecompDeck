@@ -17,6 +17,9 @@ python3 scripts/package_plugin.py
 `npm ci` installs the locked frontend dependencies. `npm run build` produces
 `dist/index.js` (ignored by Git). `scripts/package_plugin.py` creates a Decky ZIP
 with the required top-level `RecompDeck/` folder in `release/`.
+`python3 scripts/check_version.py` verifies that `package.json`,
+`package-lock.json`, `recompdeck/__init__.py` and the latest `CHANGELOG.md`
+heading agree; add `--tag <tag>` to verify a release tag as well.
 
 ## Architecture and code map
 
@@ -59,6 +62,7 @@ with the required top-level `RecompDeck/` folder in `release/`.
 | `recompdeck/__main__.py` | CLI for backend debugging outside Decky |
 | `tests/` | `unittest` suite with synthetic fixtures and a local HTTP server |
 | `scripts/package_plugin.py` | Builds the Decky-installable ZIP |
+| `scripts/check_version.py` | Verifies that release version markers and tags agree |
 
 ### Data and update flow
 
@@ -517,6 +521,24 @@ The ZIP has a top-level `RecompDeck/` folder containing `plugin.json`, `main.py`
 `recompdeck/`, `dist/index.js` and docs. Install it through Decky Loader's
 **Developer → Install Plugin from ZIP File**, or extract the folder to Decky's
 plugins directory and reload Decky Loader.
+
+## CI, releases and CodeQL
+
+The CI workflow runs the Python tests on two supported versions, then checks
+version markers, typechecks, builds the frontend, packages the ZIP and validates
+its layout. It runs on pushes to `main`, pull requests and manual dispatches.
+
+Pushing a `v*` tag triggers the Release workflow, which calls the same CI checks
+and only then publishes the GitHub release with the packaged ZIP and a `.sha256`
+checksum file, using `docs/release-notes.md` as the release notes. To prepare a
+release, update every version marker, the changelog entry and the release notes,
+commit, create the matching `v<version>` tag and push the tag. Re-running the
+workflow never replaces already published assets; it only uploads any missing
+assets.
+
+The CodeQL workflow scans Python and TypeScript/JavaScript on pushes to `main`,
+pull requests and a weekly schedule; findings appear under the repository's
+Security → Code scanning alerts.
 
 For CLI debugging:
 

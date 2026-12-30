@@ -1,0 +1,59 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  checks:
+    name: Release checks
+    uses: ./.github/workflows/ci.yml
+    permissions:
+      contents: read
+
+  publish:
+    name: Publish GitHub release
+    needs: checks
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with:
+          name: recompdeck-plugin
+          path: release
+      - name: Build checksum and publish release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          tag="${GITHUB_REF_NAME}"
+          zip="$(find release -maxdepth 1 -name 'recompdeck-*.zip' -print -quit)"
+          test -n "$zip"
+          name="$(basename "$zip")"
+          (cd release && sha256sum "$name" > "$name.sha256")
+          assets=("release/$name" "release/$name.sha256")
+          if gh release view "$tag" >/dev/null 2>&1; then
+            existing="$(gh release view "$tag" --json assets --jq '.assets[].name')"
+            for asset in "${assets[@]}"; do
+              base="$(basename "$asset")"
+              if printf '%s\n' "$existing" | grep -Fxq "$base"; then
+                echo "Asset $base is already published; leaving it unchanged."
+              else
+                gh release upload "$tag" "$asset"
+              fi
+            done
+          else
+            gh release create "$tag" "${assets[@]}" --verify-tag --title "$tag" --notes-file docs/release-notes.md
+          fi

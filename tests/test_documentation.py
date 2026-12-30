@@ -147,8 +147,18 @@ class DocumentationTests(unittest.TestCase):
         for phrase in ('DeckyHub', 'repository', 'tag', 'plugin ZIP'):
             self.assertIn(phrase, release)
         ci = (ROOT / '.github' / 'workflows' / 'ci.yml').read_text(encoding='utf-8')
-        self.assertIn('Validate tag matches package version', ci)
+        self.assertIn('Validate version markers', ci)
+        self.assertIn('scripts/check_version.py', ci)
         self.assertIn('Cobesz/RecompDeck', ci)
+        release_workflow = (ROOT / '.github' / 'workflows' / 'release.yml').read_text(encoding='utf-8')
+        self.assertIn('./.github/workflows/ci.yml', release_workflow)
+        self.assertIn('sha256sum', release_workflow)
+        self.assertIn('docs/release-notes.md', release_workflow)
+        codeql = (ROOT / '.github' / 'workflows' / 'codeql.yml').read_text(encoding='utf-8')
+        self.assertIn('codeql-action/init@', codeql)
+        self.assertIn('codeql-action/analyze@', codeql)
+        self.assertIn('python', codeql)
+        self.assertIn('javascript-typescript', codeql)
 
     def test_easy_setup_deletion_and_launcher_setup_are_documented(self):
         plain = lambda name: re.sub(r'\s+', ' ', (ROOT / name).read_text(encoding='utf-8'))
