@@ -12,7 +12,9 @@ available for rollback.
    [release notes](release-notes.md). Keep general documentation
    version-independent.
 3. Review the diff for personal paths, tokens, ROMs, keys, saves, local
-   RecompLauncher files and generated artifacts.
+   RecompLauncher files and generated artifacts. Do not tag docs-only, test-only
+   or CI-only changes as a release: the release workflow rejects tags without
+   plugin code or dependency changes since the previous tag.
 4. Run `python3 scripts/check_version.py` and the
    [clean-checkout checks](development.md#clean-checkout-checks).
 5. Commit the changes, create the matching `v<version>` tag and push `main` and
