@@ -93,9 +93,18 @@ jobs:
           auto_merge=false
           files_ok=false
           non_major=false
+          major=false
+          semver_update=false
 
           case "$UPDATE_TYPE" in
-            version-update:semver-patch|version-update:semver-minor) non_major=true ;;
+            version-update:semver-patch|version-update:semver-minor)
+              non_major=true
+              semver_update=true
+              ;;
+            version-update:semver-major)
+              major=true
+              semver_update=true
+              ;;
           esac
 
           if [[ "$ECOSYSTEM" == "npm" || "$ECOSYSTEM" == "npm_and_yarn" ]]; then
@@ -122,13 +131,14 @@ jobs:
 
           if [ "$files_ok" = "true" ] &&
              [ "$MAINTAINER_CHANGES" != "true" ] &&
-             [ "$non_major" = "true" ]; then
+             [ "$semver_update" = "true" ]; then
             auto_merge=true
           fi
 
           echo "production=$production" >> "$GITHUB_OUTPUT"
           echo "critical=$critical" >> "$GITHUB_OUTPUT"
           echo "auto_merge=$auto_merge" >> "$GITHUB_OUTPUT"
+          echo "major=$major" >> "$GITHUB_OUTPUT"
 
           if [ "$production" = "true" ]; then
             gh pr edit "$PR_URL" --add-label "release-pending"
@@ -138,6 +148,11 @@ jobs:
           if [ "$critical" = "true" ]; then
             gh pr edit "$PR_URL" --add-label "security-release"
             echo "Critical production security update: security-release label added."
+          fi
+
+          if [ "$production" = "true" ] && [ "$major" = "true" ]; then
+            gh pr edit "$PR_URL" --add-label "maintenance-release"
+            echo "Major production update: maintenance-release label added for an immediate patch release."
           fi
 
           if [ "$auto_merge" = "true" ]; then

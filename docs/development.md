@@ -544,24 +544,25 @@ they cannot run untrusted scans with a write token; CI still tests their built
 plugin.
 
 `.github/dependabot.yml` groups minor/patch npm version updates by production
-and development dependencies and groups GitHub Actions updates. Routine major
-version updates are ignored so they only happen as deliberate manual upgrades;
-Dependabot still opens security updates for any severity, including majors.
-The Dependabot automation workflow labels production npm updates
-`release-pending` and auto-merges patch/minor updates that touch only package
-files (npm) or workflow files (GitHub Actions) after the required CI checks.
-Critical production security updates (CVSS 9.0 or higher, patch/minor, no
-maintainer changes, package files only) also get `security-release` for an
-immediate release; major security updates stay open for manual review.
+and development dependencies and groups GitHub Actions updates. Major version
+updates stay individual pull requests and are still tested by CI. The
+Dependabot automation workflow labels production npm updates `release-pending`
+and auto-merges semver updates that touch only package files (npm) or workflow
+files (GitHub Actions) after the required CI checks; a failing check leaves the
+pull request open for manual work. Critical production security updates
+(CVSS 9.0 or higher, patch/minor, no maintainer changes, package files only)
+get `security-release`, and major production updates get `maintenance-release`;
+both trigger an immediate bundled release after merging.
 
 The Release train workflow runs on Monday/Wednesday/Friday and on pushes to
 `main`. Scheduled and manual runs release all merged `release-pending` pull
 requests as one patch release; a push only releases immediately when a merged
-`security-release` pull request is pending. Runs with nothing pending do
-nothing. The release script bumps the version once, updates the changelog and
-release notes, commits and pushes the tag, which triggers the Release workflow.
-Automation requires an `AUTOMATION_TOKEN` secret in both Actions and Dependabot
-secrets; see [releasing](releasing.md#automated-dependency-releases).
+`security-release` or `maintenance-release` pull request is pending. Runs with
+nothing pending do nothing. The release script bumps the version once, updates
+the changelog and release notes, commits and pushes the tag, which triggers the
+Release workflow. Automation requires an `AUTOMATION_TOKEN` secret in both
+Actions and Dependabot secrets; see
+[releasing](releasing.md#automated-dependency-releases).
 
 For CLI debugging:
 

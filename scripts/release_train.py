@@ -3,8 +3,9 @@
 
 The scheduled release train runs on Monday/Wednesday/Friday and only releases
 when merged pull requests carry the ``release-pending`` label. Critical
-production security PRs also carry ``security-release`` and trigger an
-immediate run on the resulting push to main.
+production security PRs also carry ``security-release`` and major production
+updates carry ``maintenance-release``; both trigger an immediate run on the
+resulting push to main.
 """
 
 from __future__ import annotations
@@ -26,6 +27,8 @@ from check_version import check_versions  # noqa: E402
 ROOT = SCRIPTS_DIR.parent
 RELEASE_PENDING_LABEL = "release-pending"
 SECURITY_RELEASE_LABEL = "security-release"
+MAINTENANCE_RELEASE_LABEL = "maintenance-release"
+IMMEDIATE_RELEASE_LABELS = {SECURITY_RELEASE_LABEL, MAINTENANCE_RELEASE_LABEL}
 RELEASE_NOTES_TEMPLATE = (
     "Install or update the plugin ZIP from **Assets** (not **Source code**), "
     "through Decky Loader. See the [user guide](user-guide.md) for setup and usage. "
@@ -276,9 +279,9 @@ def main(argv: Optional[list[str]] = None) -> int:
         print("No release-pending merged pull requests; nothing to release.")
         return 0
     if args.mode == "immediate" and not any(
-        SECURITY_RELEASE_LABEL in label_names(pr) for pr in pending
+        IMMEDIATE_RELEASE_LABELS & label_names(pr) for pr in pending
     ):
-        print("No critical security release pending; waiting for the scheduled train.")
+        print("No immediate release pending; waiting for the scheduled train.")
         return 0
 
     new_version = next_patch(old_version)

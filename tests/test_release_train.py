@@ -103,6 +103,12 @@ class ReleaseTrainTests(unittest.TestCase):
         )
         self.assertEqual([pr["number"] for pr in pending], [1, 5])
 
+    def test_immediate_release_labels(self):
+        self.assertEqual(
+            release_train.IMMEDIATE_RELEASE_LABELS,
+            {"security-release", "maintenance-release"},
+        )
+
     def test_update_version_files_updates_every_marker_and_notes(self):
         with tempfile.TemporaryDirectory() as td:
             root = Path(td)
