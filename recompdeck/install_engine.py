@@ -13,7 +13,7 @@ from pathlib import Path
 from typing import Any, Callable, Optional
 
 from . import __version__
-from . import roms
+from . import dumpcheck, roms
 from .archives import extract_release_archive
 from .disc_extract import extract_disc
 from .errors import (
@@ -277,6 +277,14 @@ def _validate_input(spec, path: Path, ctx) -> None:
         raise SetupError(
             f"'{path.name}' is not the kind of file this recomp requires ({spec.formats_text()})."
         )
+    if spec.dumps:
+        dump_result = dumpcheck.check_local(path, spec.dumps)
+        if dump_result.status == "mismatch":
+            raise SetupError(dumpcheck.mismatch_message(path.name, dump_result))
+        if dump_result.status == "unknown":
+            raise SetupError(dump_result.error or f"Could not verify the ROM dump '{path.name}'.")
+        if dump_result.matched is not None:
+            ctx.log(f"Verified ROM dump: {dump_result.matched.name}.")
     check = spec.check or {}
     ids = check.get("ids")
     if ids is not None:

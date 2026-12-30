@@ -46,7 +46,9 @@ is not currently listed in the Decky Store.
    the library and then replaces files.
 7. Sign in to Steam once so its `userdata` folder exists. RecompDeck adds games
    to **Non-Steam Games** and asks afterwards whether to restart Steam now or
-   later to load them.
+   later to load them. Steam restart detection tracks the Steam processes from
+   before shutdown, so a slow shutdown or a Steam instance already restarted by
+   the session is handled without a false error.
 
 ## First-run setup wizard
 
@@ -102,11 +104,13 @@ The Updates tab is unchanged by the redesign:
 - **Update to ...** downloads the release, verifies its SHA-256 checksum, extracts
   it safely, replaces release files and keeps your own files such as saves,
   settings, mods and `recompdata/`.
-- **Installed** lists each installed recomp. When a Steam shortcut already exists
-  for it, RecompDeck shows **In Steam** plus an **Update shortcut** button instead
-  of **Add to Steam**. **Add to Steam** and **Update shortcut** ask for
-  confirmation, add or refresh the entry in Steam's **Non-Steam Games** tab, then
-  ask whether to restart Steam now or later.
+- **Installed recomps** lists each installed recomp. When a Steam shortcut
+  already exists for it, RecompDeck shows **In Steam** plus an **Update
+  shortcut** button instead of **Add to Steam**. **Add to Steam** and **Update
+  shortcut** ask for confirmation, add or refresh the entry in Steam's
+  **Non-Steam Games** tab, then ask whether to restart Steam now or later. If
+  the installed recomp's ROM no longer matches the profile's known `dumps`, a
+  warning like **not a supported ROM dump** appears on the card.
 - Shortcut names combine the original game with the recomp name, for example
   **The Legend of Zelda: Twilight Princess (Dusklight)**. RecompDeck also writes
   the catalog's portrait cover, landscape grid, hero, logo and icon into Steam's
@@ -121,6 +125,19 @@ The Updates tab is unchanged by the redesign:
   asks whether to restart Steam now or later. Local builds are removed from the
   library while their folder is kept.
 - Pinned, local and Proton recomps are not offered for updates.
+
+**Emulated games**
+
+- **Emulated games** is the separate list of RetroDECK emulation shortcuts made
+  by RecompDeck. It is distinct from recomps so you can see at a glance what is
+  a native recomp and what runs through RetroDECK emulation.
+- Each card shows the game name, platform, source (**Local** or **RomM**), Steam
+  status and a **RetroDECK emulation** badge.
+- **Remove emulated game** asks for confirmation, removes the Steam shortcut,
+  RetroDECK launcher script and RecompDeck registry entry, keeps your ROM and
+  saves, and then asks whether to restart Steam now or later. It also cleans up
+  entries whose Steam shortcut is already missing. The same list is available
+  under **Settings → RetroDECK**.
 
 ### Install
 
@@ -156,7 +173,16 @@ Select a game to expand it. The expanded view has two sections:
 - Lists each matching recomp with a clear label: **Easy Install**, **Manual** or
   **Unsupported**. Easy Install recomps can be fully set up from the matched ROM;
   a Manual recomp's own launcher may still ask for files after installing;
-  Unsupported recomps show the reason and cannot be installed.
+  Unsupported recomps show the reason and cannot be installed. A profile with
+  `dumps` metadata marks a wrong-region or wrong ROM as **Wrong ROM dump** and
+  explains what dump it expects (for example CRC32 and size); the correct
+  matching copy is selected automatically when one is available.
+- ROM dump checks accept headerless and headered copies of a known dump where
+  applicable (for example a 512-byte SNES copier header or a 16-byte NES iNES
+  header). Mismatching local files are refused before installation, and RomM
+  selections are checked against cached RomM hashes before downloading and
+  against the downloaded file afterwards. A newly downloaded wrong ROM is not
+  left behind.
 - Select a recomp to see its details, author/version, matched inputs and
   `prepare.options` toggles. If several ROM matches exist, use **Change ROM**.
 - Missing required inputs are clearly marked. Key files (`prod.keys`,
@@ -171,7 +197,7 @@ Select a game to expand it. The expanded view has two sections:
   fails, the shortcut is already saved and is read the next time Steam starts;
   the Activity panel reports the error.
 - A recomp installed through RecompDeck or RecompLauncher disappears from the
-  Install list and appears under **Updates → Installed**.
+  Install list and appears under **Updates → Installed recomps**.
 - When the selected ROM match is from RomM, RecompDeck downloads it first into
   the **ES-DE system subfolder of your local ROM library** (your RecompLauncher
   ROM folder, or the primary extra folder in Settings, or a configured
@@ -209,7 +235,7 @@ Select a game to expand it. The expanded view has two sections:
   safely-quoted arguments, and writes a Steam non-Steam shortcut tagged
   **RecompDeck**. Afterwards RecompDeck asks whether to restart Steam now or
   later to load it. The game disappears from the Install list and is listed under
-  **Settings → RetroDECK** for removal.
+  **Updates → Emulated games** (and **Settings → RetroDECK**) for removal.
 - When the chosen ROM is a RomM match, RecompDeck first downloads that single
   file into the RetroDECK system folder declared by ES-DE (not the general RomM
   download folder), with progress and cancellation in **Activity**. The same
@@ -231,19 +257,19 @@ Select a game to expand it. The expanded view has two sections:
 
 ### Activity
 
-Activity sits at the bottom of the page, below the active tab.
-
-- Shows the queue and active job with progress bar, phase, log tail and a
-  **Cancel** button. This includes RecompLauncher downloads, RetroDECK Flatpak
-  installation, recomps installs/updates, Steam actions, RetroDECK shortcut
-  additions/removals, save transfers, firmware downloads and deletes.
-- **Clear finished** removes completed, failed and cancelled entries from the
-  list. Active jobs stay visible and continue running.
+- While a job is running, **Active job** appears at the top of the page with
+  progress bar, phase, log tail and a **Cancel** button. This includes
+  RecompLauncher downloads, RetroDECK Flatpak installation, recomp
+  installs/updates, Steam actions, emulated game additions/removals, save
+  transfers, firmware downloads and deletes.
+- Finished failures stay in **Activity** at the bottom of the page, with
+  **Clear finished** to remove completed, failed and cancelled entries. Active
+  jobs remain at the top and continue running.
 - **Cancel** stops a download or setup, including processes started by the setup
   step. A cancelled download leaves nothing behind. A cancelled or failed setup
   marks the installation as `build_cut` so RecompLauncher or a later attempt can
   rebuild it.
-- Errors remain visible in the recent activity list until cleared.
+- Failed entries are shown once and remain visible until cleared.
 
 ### Settings
 
@@ -375,11 +401,12 @@ RetroDECK is optional and only needed for emulation.
 - When installed but not ready, **Open RetroDECK to finish setup** launches it
   through Flatpak. Finish its first-run setup once, then select **Check again**.
   When ready, **Open RetroDECK** launches it.
-- **RetroDECK shortcuts** lists shortcuts added by RecompDeck with their platform
-  and Steam status, plus **Remove shortcut**. Removal asks for confirmation,
-  deletes the Steam shortcut and launcher script, then asks whether to restart
-  Steam now or later, and keeps your ROM and saves. It only ever removes
-  shortcuts tagged and marked by RecompDeck, never Tender's.
+- **Emulated games** lists the RetroDECK emulation shortcuts added by
+  RecompDeck with their platform, source and Steam status, plus **Remove
+  emulated game** (the same list as **Updates → Emulated games**). Removal asks
+  for confirmation, deletes the Steam shortcut and launcher script, then asks
+  whether to restart Steam now or later, and keeps your ROM and saves. It only
+  ever removes shortcuts tagged and marked by RecompDeck, never Tender's.
 - Detection reads `~/.var/app/net.retrodeck.retrodeck/config/retrodeck/retrodeck.json`.
   Missing `es_systems.xml`, invalid `retrodeck.json`, a missing ROM folder (for
   example an unplugged drive) or a missing `flatpak` command are reported here
@@ -495,6 +522,9 @@ files you confirm, plus its own launcher scripts and shortcut registry.
 | Unsafe path / link outside install folder | The archive was rejected; the installation was not changed. |
 | Setup step failed with exit code ... | The release setup failed. Logs are in Decky's runtime folder under `logs/`. After an update the release files have already been replaced and `build_cut` is set. |
 | Steam shortcut was not added | The game is installed, but RecompLauncher, Steam's `userdata` folder, or `shortcuts.vdf` could not be read or written. Check the reported error, start RecompLauncher/Steam once, and use **Add to Steam** again. |
+| ... is not a supported ROM dump for this recomp | The selected ROM does not match the `dumps` metadata in the recomp profile (CRC32/size). Choose the matching region/dump from **Change ROM**. If none is available, the recomp cannot be installed with this ROM; RetroDECK emulation may still work. |
+| Steam is still shutting down | The old Steam processes have not exited yet. Wait a moment and try **Restart Steam now** again, or restart Steam yourself; the shortcut is already saved. |
+| Steam did not start again | The shortcut is already saved. Start Steam yourself later; the game appears in **Non-Steam Games**. |
 | Steam did not restart | The shortcut is already written. Start Steam manually later; the game appears in **Non-Steam Games**. |
 | Not enough space | Free space on the library drive and try again. |
 | Emulator not installed | RetroDECK has no installed emulator for that game's ES-DE system, or ES-DE does not declare the system (for example Switch 2 without a configured emulator). Install that emulator in RetroDECK, then refresh. The RetroDECK option is disabled for that game. |

@@ -1,5 +1,27 @@
 # Changelog
 
+## v0.6.3 — ROM dump validation, reliable Steam restarts and emulated games list
+
+- Validate ROM files against the `dumps` metadata in recomp profiles
+  (CRC32, size and optional hashes) before installing. Wrong-region or wrong
+  dumps such as a European Aladdin ROM for AgrabahPort are rejected with a
+  clear "not a supported ROM dump" message; the correct match is selected
+  automatically when available. Headerless and headered SNES/NES copies of a
+  known dump are accepted.
+- Block mismatching RomM selections from cached RomM hashes before download
+  and verify the downloaded file before installation. Existing installed
+  recomps with a wrong dump show a warning in Installed recomps.
+- Rework Steam restart detection to track the Steam processes that existed
+  before shutdown, tolerate slow shutdowns, and detect a Steam instance that
+  was already restarted. Restart failures no longer claim the shortcut was
+  not added, activity errors are shown once, and the restart job is labelled
+  correctly.
+- Add a separate **Emulated games** section to the Updates tab with platform,
+  source, Steam status and **Remove emulated game** action, clearly separated
+  from **Installed recomps**. Settings → RetroDECK reuses the same list.
+- Show active install/update jobs at the top of the page while running; finished
+  failures remain in the bottom Activity section with **Clear finished**.
+
 ## v0.6.2 — Steam shortcut names and artwork for recomps
 
 - Name RecompLauncher Steam shortcuts with the original game plus the recomp,

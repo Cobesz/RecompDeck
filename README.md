@@ -47,7 +47,9 @@ to **Restart Steam now** or restart later yourself.
 - Start with **Easy Install** recomps in the per-game Recomp section. Every
   matching recomp is clearly labelled **Easy Install**, **Manual** or
   **Unsupported**. Turn on **Show non-Easy recomps** to reveal manual-setup and
-  unsupported options too.
+  unsupported options too. RecompDeck validates ROM files against the profile's
+  known `dumps` (CRC32/size) before installing, so a wrong-region or wrong
+  dump is rejected with a clear message and the matching copy is preferred.
 - **Install** lists local, RomM or combined games with source and platform
   labels; already installed games or existing Steam shortcuts are hidden. Expand
   a game to choose a **Recomp**, with **RetroDECK emulation** as an optional
@@ -55,8 +57,10 @@ to **Restart Steam now** or restart later yourself.
 - RetroDECK emulation is only offered when that system's emulator is actually
   installed in RetroDECK. Otherwise the game shows **Emulator not installed**.
 - Check for updates and install new versions from the **Updates** tab. Long
-  release notes stay tucked behind **Release notes**, and each installed recomp
-  shows **In Steam** or **Add to Steam** plus **Delete**. Steam shortcuts use
+  release notes stay tucked behind **Release notes**, and **Installed recomps**
+  is separate from **Emulated games (RetroDECK)**. Each installed recomp
+  shows **In Steam** or **Add to Steam** plus **Delete**; emulated games have
+  their own **Remove emulated game** action. Steam shortcuts use
   the original game name plus the recomp name, for example *The Legend of Zelda:
   Twilight Princess (Dusklight)*, and catalog artwork is written to Steam's
   non-Steam grid files. Existing shortcuts can be refreshed with **Update
@@ -159,17 +163,20 @@ release ZIP:
    **Open local ROMs folder** next to **Connect RomM** to add ROM files.
 3. In **Updates**, select **Check for updates** to find new versions, select
    **Update to ...** to install one, or **Release notes** to read what changed.
-   The installed list shows **Add to Steam** or **In Steam**, plus **Delete** for
-   removing a recomp.
+   **Installed recomps** shows **Add to Steam** or **In Steam**, plus **Delete**
+   for removing a recomp. **Emulated games** separately lists RetroDECK
+   emulations with **Remove emulated game**.
 4. Open **Settings** for the overview: **RomM connection**, **Save Sync**,
    **Firmware & BIOS**, **RetroDECK**, **RecompLauncher** and **Advanced &
    library**. Each section opens its own screen with edit modals. Manage local
    ROM folders, open the local ROMs folder and restart the wizard under
    **Advanced & library**; manage saves for RetroDECK shortcuts and recomps
-   under **Save Sync**; manage RetroDECK shortcuts under **RetroDECK**.
-5. **Activity** sits at the bottom of the page and shows download and install
-   progress, including RetroDECK Flatpak installation, with **Cancel** if you
-   change your mind and **Clear finished** to tidy completed or failed entries.
+   under **Save Sync**; manage emulated games from **Updates → Emulated games**
+   or **Settings → RetroDECK**.
+5. While a download or install is running, its progress appears at the top under
+   **Active job** with **Cancel** if you change your mind. Finished or failed
+   entries stay in **Activity** at the bottom, with **Clear finished** to tidy
+   them.
 
 You can switch between **Updates**, **Install** and **Settings** by selecting a
 tab or using **LB/RB** (**L1/R1** on PlayStation). The controller glyphs beside

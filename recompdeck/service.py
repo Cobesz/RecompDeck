@@ -37,12 +37,14 @@ from .errors import (
     SteamError,
 )
 from .http import HttpClient, JsonCache
+from . import dumpcheck
 from . import romm as romm_api
 from . import local_library, recomp_saves, romm_downloads, romm_library
 from . import steam as steam_lib
 from .install_engine import InstallEngine
 from .jobs import JobManager
 from .library import LibraryFile, library_dir_for, load_library
+from .manifest import InputSpec, Profile, manifest_from_catalog, parse_profile
 from .releases import ReleaseService, repo_ok
 from .steam import (
     add_emulation_to_steam,
@@ -1083,6 +1085,7 @@ class RecompService:
                         "update_offline": bool(result.get("offline")),
                         "can_update": can_update,
                         "in_steam": bool(recomp_id in steam_ids),
+                        "dump_warning": self._installed_dump_warning(recomp_id, prev),
                     }
                 )
         try:
@@ -3061,6 +3064,98 @@ class RecompService:
 
         return self.jobs.start("update", recomp_id, name, work)
 
+    def _profile_from_entry(self, entry: Optional[dict]) -> Optional[Profile]:
+        if not isinstance(entry, dict):
+            return None
+        manifest = manifest_from_catalog(entry, str(entry.get("tag") or ""))
+        if not isinstance(manifest, dict):
+            return None
+        try:
+            return parse_profile(manifest)
+        except Exception:
+            return None
+
+    def _dump_inputs(
+        self,
+        profile: Profile,
+        input_path: Optional[str],
+        input_paths: Optional[dict[str, str]],
+    ) -> list[tuple[InputSpec, str]]:
+        provided: dict[str, str] = {}
+        if isinstance(input_paths, dict):
+            for key, value in input_paths.items():
+                if isinstance(key, str) and isinstance(value, str) and value:
+                    provided[key] = value
+        main = profile.main_input()
+        if isinstance(input_path, str) and input_path and main is not None:
+            provided.setdefault(main.id, input_path)
+        out: list[tuple[InputSpec, str]] = []
+        for spec in profile.inputs:
+            if spec.dumps and spec.id in provided:
+                out.append((spec, provided[spec.id]))
+        return out
+
+    def _validate_dump_selection(
+        self,
+        profile: Optional[Profile],
+        input_path: Optional[str],
+        input_paths: Optional[dict[str, str]],
+    ) -> None:
+        if profile is None:
+            return
+        for spec, selected in self._dump_inputs(profile, input_path, input_paths):
+            if selected.startswith(romm_library.ROMM_VIRTUAL_PREFIX):
+                rom = next(
+                    (item for item in self._romm_roms if str(item.get("path") or "") == selected),
+                    None,
+                )
+                if rom is None:
+                    continue
+                result = dumpcheck.check_romm_entry(rom, spec.dumps)
+                if result.status == "mismatch":
+                    label = str(rom.get("name") or selected)
+                    raise RecompDeckError(dumpcheck.mismatch_message(label, result))
+                continue
+            path = Path(selected)
+            if not path.is_file():
+                continue
+            result = dumpcheck.check_local(path, spec.dumps)
+            if result.status == "mismatch":
+                raise RecompDeckError(dumpcheck.mismatch_message(path.name, result))
+            if result.status == "unknown":
+                raise RecompDeckError(result.error or f"Could not verify the ROM dump '{path.name}'.")
+
+    def _installed_dump_warning(self, recomp_id: str, entry: dict) -> Optional[str]:
+        profile: Optional[Profile] = None
+        release_manifest = entry.get("release_file")
+        if isinstance(release_manifest, dict):
+            try:
+                profile = parse_profile(release_manifest)
+            except Exception:
+                profile = None
+        if profile is None:
+            catalog = self._last_catalog.data if self._last_catalog else None
+            catalog_entry = app_by_id(catalog, recomp_id) if catalog else None
+            profile = self._profile_from_entry(catalog_entry)
+        if profile is None:
+            return None
+        setup = entry.get("setup_inputs")
+        if not isinstance(setup, dict):
+            return None
+        for spec in profile.inputs:
+            if not spec.dumps:
+                continue
+            value = setup.get(spec.id)
+            if not isinstance(value, str) or not value or value.startswith(romm_library.ROMM_VIRTUAL_PREFIX):
+                continue
+            path = Path(value)
+            if not path.is_file():
+                continue
+            result = dumpcheck.check_local(path, spec.dumps)
+            if result.status == "mismatch":
+                return dumpcheck.mismatch_message(path.name, result)
+        return None
+
     def start_install(
         self,
         app_id: str,
@@ -3080,10 +3175,9 @@ class RecompService:
         if self.running_check():
             raise BusyError("Close RecompLauncher before installing recomps and try again.")
         candidate = next((c for c in self._candidates if c.get("id") == app_id), None)
-        entry = None
+        catalog = self._last_catalog.data if self._last_catalog else None
+        entry = app_by_id(catalog, app_id) if catalog else None
         if candidate is None:
-            catalog = self._last_catalog.data if self._last_catalog else None
-            entry = app_by_id(catalog, app_id) if catalog else None
             if entry is None:
                 raise RecompDeckError("Unknown recomp. Refresh the list first.")
             name = str(entry.get("name") or app_id)
@@ -3100,6 +3194,8 @@ class RecompService:
             if input_path:
                 input_id = candidate.get("input_id", "game") if candidate else "game"
                 input_paths[str(input_id)] = input_path
+        profile = self._profile_from_entry(entry or candidate)
+        self._validate_dump_selection(profile, input_path, input_paths)
         has_remote = any(
             isinstance(value, str) and value.startswith(romm_library.ROMM_VIRTUAL_PREFIX)
             for value in [input_path, *input_paths.values()]
@@ -3145,6 +3241,7 @@ class RecompService:
                 client = self._romm_client(require_token=True)
                 dest_dir = self._resolve_romm_download_dir(system_hint or None)
                 downloaded: dict[str, str] = {}
+                created_remote: set[str] = set()
                 total_refs = len(remote_refs)
                 for index, remote_ref in enumerate(remote_refs):
                     label = remote_ref.rsplit("/", 1)[-1]
@@ -3155,6 +3252,13 @@ class RecompService:
 
                     ctx.phase("download", f"Downloading {label} from RomM...")
                     ctx.progress(min(0.49, (index / total_refs) * 0.5), f"Downloading {label} from RomM...")
+                    existed = False
+                    try:
+                        _rom_id, filename = romm_library.parse_virtual_rom_path(remote_ref) or (0, "")
+                        if filename:
+                            existed = (dest_dir / filename).exists() or (dest_dir / filename).is_symlink()
+                    except Exception:
+                        existed = False
                     local_path = romm_downloads.download_rom_path(
                         client,
                         remote_ref,
@@ -3163,6 +3267,8 @@ class RecompService:
                         cancel=ctx.cancel_event,
                         log=ctx.log,
                     )
+                    if not existed and str(local_path) not in created_remote:
+                        created_remote.add(str(local_path))
                     downloaded[remote_ref] = str(local_path)
                 if isinstance(resolved_input_path, str) and resolved_input_path in downloaded:
                     resolved_input_path = downloaded[resolved_input_path]
@@ -3170,16 +3276,36 @@ class RecompService:
                     key: (downloaded[value] if isinstance(value, str) and value in downloaded else value)
                     for key, value in resolved_inputs.items()
                 }
-            catalog = self._last_catalog.data if self._last_catalog else None
-            result = self.engine.install(
-                app_id,
-                input_path=resolved_input_path,
-                input_paths=resolved_inputs,
-                prepare_opts=prepare_opts,
-                ctx=ctx,
-                job_id=ctx.job.id,
-                catalog=catalog,
-            )
+                try:
+                    self._validate_dump_selection(profile, resolved_input_path, resolved_inputs)
+                except Exception:
+                    for value in created_remote:
+                        try:
+                            Path(value).unlink(missing_ok=True)
+                        except OSError:
+                            pass
+                    raise
+            result = None
+            try:
+                result = self.engine.install(
+                    app_id,
+                    input_path=resolved_input_path,
+                    input_paths=resolved_inputs,
+                    prepare_opts=prepare_opts,
+                    ctx=ctx,
+                    job_id=ctx.job.id,
+                    catalog=catalog,
+                )
+            except Exception as exc:
+                if remote_refs and ("ROM dump" in str(exc) or "supported ROM dump" in str(exc)):
+                    for ref in remote_refs:
+                        value = downloaded.get(ref)
+                        if value and value in created_remote:
+                            try:
+                                Path(value).unlink(missing_ok=True)
+                            except OSError:
+                                pass
+                raise
             with self._lock:
                 self._candidates = [c for c in self._candidates if c.get("id") != app_id]
                 self._last_refresh = None
@@ -3279,10 +3405,21 @@ class RecompService:
                 info = steam_lib.restart_steam(env=self.env)
             except Exception as exc:
                 raise SteamError(str(exc)) from exc
-            ctx.log("Restarted Steam.")
+            info = info if isinstance(info, dict) else {}
+            if info.get("already_restarted"):
+                ctx.log("Steam was already restarted; new Steam instance detected.")
+            else:
+                ctx.log("Restarted Steam.")
             ctx.phase("done", "Steam restarted.")
             ctx.progress(1.0, "Steam restarted.")
-            return {"restarted": True, "was_running": bool((info or {}).get("was_running"))}
+            return {
+                "restarted": True,
+                "was_running": bool(info.get("was_running")),
+                "stopped": bool(info.get("stopped")),
+                "already_restarted": bool(info.get("already_restarted")),
+                "already_running": bool(info.get("already_running")),
+                "started_by_plugin": bool(info.get("started_by_plugin")),
+            }
 
         return self.jobs.start("steam-restart", "steam", "Steam", work)
 

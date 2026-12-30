@@ -76,6 +76,7 @@ type Installed = {
   update_offline: boolean;
   can_update: boolean;
   in_steam: boolean;
+  dump_warning?: string | null;
 };
 
 type RomMatch = {
@@ -239,6 +240,7 @@ type Candidate = {
   supported: boolean;
   unsupported_reason: string | null;
   manifest_known: boolean;
+  dump_mismatch?: boolean;
   easy_install: boolean;
   input_id: string;
   input_label: string;
@@ -861,17 +863,17 @@ function confirmRemoveEmulation(name: string): Promise<boolean> {
     };
     const modal = showModal(
       <ConfirmModal
-        strTitle={`Remove ${name} from Steam?`}
+        strTitle={`Remove emulated game ${name}?`}
         strDescription={
           <div style={{ textAlign: "left" }}>
             <p style={{ marginTop: 0, marginBottom: 0 }}>
-              RecompDeck&apos;s RetroDECK shortcut and launcher script are removed. ROMs,
-              saves and RetroDECK stay intact. Afterwards you can restart Steam to load
-              the change, or restart it yourself later.
+              RecompDeck removes the RetroDECK shortcut and launcher script. ROMs, saves
+              and RetroDECK stay intact. Afterwards you can restart Steam to load the
+              change, or restart it yourself later.
             </p>
           </div>
         }
-        strOKButtonText="Remove shortcut"
+        strOKButtonText="Remove emulated game"
         strCancelButtonText="Cancel"
         onOK={() => finish(true)}
         onCancel={() => finish(false)}
@@ -2883,16 +2885,18 @@ function JobView({
                 : job.kind === "launcher"
                   ? "RecompLauncher"
                   : job.kind === "emulation"
-                    ? "RetroDECK shortcut"
+                    ? "Emulated game (RetroDECK)"
                     : job.kind === "emulation-remove"
-                      ? "Remove RetroDECK shortcut"
-                      : job.kind === "retrodeck-install"
-                        ? "RetroDECK install"
-                        : job.kind === "recomp-save-upload"
-                          ? "Recomp save upload"
-                          : job.kind === "recomp-save-download"
-                            ? "Recomp save restore"
-                            : "Install"}
+                      ? "Remove emulated game"
+                      : job.kind === "steam-restart"
+                        ? "Restart Steam"
+                        : job.kind === "retrodeck-install"
+                          ? "RetroDECK install"
+                          : job.kind === "recomp-save-upload"
+                            ? "Recomp save upload"
+                            : job.kind === "recomp-save-download"
+                              ? "Recomp save restore"
+                              : "Install"}
           : {job.name}
         </b>
       </div>
@@ -2906,7 +2910,7 @@ function JobView({
               : job.state === "cancelled"
                 ? "Cancelled"
                 : "Error"}
-        {job.message ? ` — ${job.message}` : ""}
+        {job.message && job.message !== job.error ? ` — ${job.message}` : ""}
       </div>
       {active && (
         <div style={{ margin: "6px 0" }}>
@@ -3227,7 +3231,17 @@ function Content() {
     if (!result || result.steam_error || result.steam_restart_required !== true) return;
     const shouldRestart = await promptSteamRestart(completed);
     if (shouldRestart) {
-      void withAction(() => restartSteam());
+      void (async () => {
+        const restartJob = await withAction(() => restartSteam());
+        if (!restartJob || !restartJob.id) return;
+        const finished = await waitForJobDone(restartJob.id);
+        if (finished && finished.state === "error") {
+          setActionError(
+            finished.error ||
+              "Steam did not restart. Restart Steam yourself later to see the change.",
+          );
+        }
+      })();
     } else {
       setActionNotice("Restart Steam later to see the change in Non-Steam Games.");
     }
@@ -3366,15 +3380,6 @@ function Content() {
         installCount={installCount}
         tabNavRefs={tabNavRefs.current}
       />
-      {launcherReady && launcher?.found && (
-        <PanelSectionRow>
-          <div style={muted}>
-            {launcher.format !== null ? `library.json format ${launcher.format} · ` : ""}
-            {launcher.roms_count} ROM{launcher.roms_count === 1 ? "" : "s"} found · checked:{" "}
-            {timeText(launcher.last_refresh)}
-          </div>
-        </PanelSectionRow>
-      )}
       {!launcherReady && retrodeckReady && (
         <PanelSectionRow>
           <div style={muted}>
@@ -3387,23 +3392,9 @@ function Content() {
     </PanelSection>
   );
 
-  const jobsPanel = (activeJobs.length > 0 || recentJobs.length > 0) && (
+  const activeJobsPanel = activeJobs.length > 0 && (
     <Focusable flow-children="down">
-      <PanelSection title="Activity">
-        {recentJobs.length > 0 && (
-          <PanelSectionRow>
-            <Focusable
-              role="button"
-              aria-label="Clear finished activity"
-              className="recompdeck-focus-ring"
-              onClick={() => void withAction(() => clearJobs())}
-              onActivate={() => void withAction(() => clearJobs())}
-              style={{ ...inlineButtonStyle, opacity: busy ? 0.45 : 1 }}
-            >
-              <FaTrashAlt size={10} aria-hidden="true" /> Clear finished
-            </Focusable>
-          </PanelSectionRow>
-        )}
+      <PanelSection title="Active job">
         {activeJobs.map((job) => (
           <JobView
             key={job.id}
@@ -3411,13 +3402,82 @@ function Content() {
             onCancel={(id) => void withAction(() => cancelJob(id))}
           />
         ))}
-        {activeJobs.length === 0 &&
-          recentJobs.map((job) => (
-            <JobView key={job.id} job={job} onCancel={(id) => void withAction(() => cancelJob(id))} />
-          ))}
       </PanelSection>
     </Focusable>
   );
+
+  const jobsPanel = recentJobs.length > 0 && (
+    <Focusable flow-children="down">
+      <PanelSection title="Activity">
+        <PanelSectionRow>
+          <Focusable
+            role="button"
+            aria-label="Clear finished activity"
+            className="recompdeck-focus-ring"
+            onClick={() => void withAction(() => clearJobs())}
+            onActivate={() => void withAction(() => clearJobs())}
+            style={{ ...inlineButtonStyle, opacity: busy ? 0.45 : 1 }}
+          >
+            <FaTrashAlt size={10} aria-hidden="true" /> Clear finished
+          </Focusable>
+        </PanelSectionRow>
+        {recentJobs.map((job) => (
+          <JobView key={job.id} job={job} onCancel={(id) => void withAction(() => cancelJob(id))} />
+        ))}
+      </PanelSection>
+    </Focusable>
+  );
+
+  const renderEmulationShortcuts = (emptyText: string) => {
+    if (shortcuts.length === 0) {
+      return (
+        <PanelSectionRow>
+          <div style={muted}>{emptyText}</div>
+        </PanelSectionRow>
+      );
+    }
+    return shortcuts.map((item) => {
+      const removing = activeJobs.some(
+        (j) => j.target_id === item.id && j.kind === "emulation-remove",
+      );
+      const disabled = busy || activeJobs.length > 0;
+      const remove = () => {
+        if (disabled) return;
+        void confirmRemoveEmulation(item.name).then((ok) => {
+          if (ok) {
+            void runSteamAction(
+              () => removeEmulation(item.id),
+              `${item.name} was removed from Steam.`,
+            );
+          }
+        });
+      };
+      return (
+        <div key={item.id} style={cardStyle}>
+          <div>
+            <b>{item.name}</b>{" "}
+            <span style={pillStyle}>RetroDECK emulation</span>
+          </div>
+          <div style={muted}>
+            {platformLabel(item.recomp_system || item.system)} ·{" "}
+            {item.source === "romm" ? "RomM" : "Local"}
+          </div>
+          <div style={muted}>{item.in_steam ? "In Steam" : "Not in Steam anymore"}</div>
+          <Focusable
+            role="button"
+            aria-label={`Remove emulated game ${item.name}`}
+            className="recompdeck-focus-ring recompdeck-danger-focus"
+            onClick={remove}
+            onActivate={remove}
+            style={{ ...destructiveButtonStyle, opacity: disabled ? 0.45 : 1 }}
+          >
+            <FaTrashAlt size={10} aria-hidden="true" />
+            {removing ? "Removing..." : "Remove emulated game"}
+          </Focusable>
+        </div>
+      );
+    });
+  };
 
   const updatesTab = (
     <Focusable flow-children="down">
@@ -3500,7 +3560,7 @@ function Content() {
           );
         })}
       </PanelSection>
-      <PanelSection title="Installed">
+      <PanelSection title="Installed recomps">
         {installed.length === 0 && (
           <PanelSectionRow>
             <div style={muted}>No recomps installed yet.</div>
@@ -3555,6 +3615,7 @@ function Content() {
               {item.build_cut && (
                 <div style={warningStyle}>Setup unfinished · RecompLauncher will rebuild on launch.</div>
               )}
+              {item.dump_warning && <div style={warningStyle}>{item.dump_warning}</div>}
               <SteamFocusable
                 flow-children="right"
                 navEntryPreferPosition={NavEntryPositionPreferences.FIRST}
@@ -3613,6 +3674,11 @@ function Content() {
             </Focusable>
           );
         })}
+      </PanelSection>
+      <PanelSection title="Emulated games">
+        {renderEmulationShortcuts(
+          "No emulated games yet. Add one from Install → RetroDECK emulation.",
+        )}
       </PanelSection>
     </Focusable>
   );
@@ -3934,7 +4000,9 @@ function Content() {
                               {game.recomps.map((recomp) => {
                                 const active = selectedRecomp?.id === recomp.id;
                                 const label = !recomp.supported
-                                  ? "Unsupported"
+                                  ? recomp.dump_mismatch
+                                    ? "Wrong ROM dump"
+                                    : "Unsupported"
                                   : recomp.easy_install
                                     ? "Easy Install"
                                     : "Manual";
@@ -4237,7 +4305,9 @@ function Content() {
                                       ? "Working..."
                                       : candidate.supported
                                         ? "Install recomp & add to Steam"
-                                        : "Unsupported recomp"}
+                                        : candidate.dump_mismatch
+                                          ? "Wrong ROM dump"
+                                          : "Unsupported recomp"}
                                   </ButtonItem>
                                 </div>
                               );
@@ -4968,53 +5038,8 @@ function Content() {
             </PanelSectionRow>
           ))}
         </PanelSection>
-        <PanelSection title="RetroDECK shortcuts">
-          {shortcuts.length === 0 ? (
-            <PanelSectionRow>
-              <div style={muted}>No RetroDECK shortcuts yet.</div>
-            </PanelSectionRow>
-          ) : (
-            shortcuts.map((item) => {
-              const removing = activeJobs.some(
-                (j) => j.target_id === item.id && j.kind === "emulation-remove",
-              );
-              const disabled = busy || activeJobs.length > 0;
-              const remove = () => {
-                if (disabled) return;
-                void confirmRemoveEmulation(item.name).then((ok) => {
-                  if (ok) {
-                    void runSteamAction(
-                      () => removeEmulation(item.id),
-                      `${item.name} was removed from Steam.`,
-                    );
-                  }
-                });
-              };
-              return (
-                <div key={item.id} style={cardStyle}>
-                  <div>
-                    <b>{item.name}</b>{" "}
-                    <span style={muted}>
-                      {platformLabel(item.recomp_system || item.system)}
-                      {item.source === "romm" ? " · RomM" : ""}
-                    </span>
-                  </div>
-                  <div style={muted}>{item.in_steam ? "In Steam" : "Not in Steam anymore"}</div>
-                  <Focusable
-                    role="button"
-                    aria-label={`Remove ${item.name} from Steam`}
-                    className="recompdeck-focus-ring recompdeck-danger-focus"
-                    onClick={remove}
-                    onActivate={remove}
-                    style={{ ...destructiveButtonStyle, opacity: disabled ? 0.45 : 1 }}
-                  >
-                    <FaTrashAlt size={10} aria-hidden="true" />
-                    {removing ? "Removing..." : "Remove shortcut"}
-                  </Focusable>
-                </div>
-              );
-            })
-          )}
+        <PanelSection title="Emulated games">
+          {renderEmulationShortcuts("No emulated games yet. Add one from the Install tab.")}
         </PanelSection>
       </Focusable>
     );
@@ -5300,6 +5325,7 @@ function Content() {
       ) : (
         <>
           {statusBanner}
+          {activeJobsPanel}
           {tab === "updates" && updatesTab}
           {tab === "install" && installTab}
           {tab === "settings" && settingsTab}

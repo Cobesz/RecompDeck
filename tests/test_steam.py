@@ -401,30 +401,67 @@ class SteamRestartTests(unittest.TestCase):
 
     def test_restart_closes_waits_and_starts_steam(self):
         spawned = []
-        states = iter([True, False, False, True])
-
-        def fake_running(env=None):
-            return next(states, True)
+        pids = iter([{100}, set(), {200}])
 
         env = {"HOME": "/home/deck", "PATH": "/usr/bin:/bin"}
         with mock.patch("recompdeck.steam._steam_env", return_value=env), \
              mock.patch("recompdeck.steam._steam_command", return_value=("steam", "/usr/bin/steam", "/usr/bin/steam")), \
-             mock.patch("recompdeck.steam.steam_running", side_effect=fake_running), \
+             mock.patch("recompdeck.steam._steam_pids", side_effect=lambda: next(pids, {200})), \
+             mock.patch("recompdeck.steam._alive_pids", return_value=[]), \
+             mock.patch("recompdeck.steam._scoped_start_command", return_value=None), \
              mock.patch("recompdeck.steam._spawn_detached", side_effect=lambda cmd, e: spawned.append(cmd)), \
              mock.patch("recompdeck.steam.time.sleep"):
             result = steam.restart_steam(env=env, steam_root=Path("/home/deck/.local/share/Steam"), timeout=2, settle=0)
         self.assertTrue(result["was_running"])
+        self.assertTrue(result["started_by_plugin"])
+        self.assertFalse(result["already_restarted"])
         self.assertEqual(spawned, [["/usr/bin/steam", "-shutdown"], ["/usr/bin/steam"]])
 
-    def test_restart_fails_when_steam_does_not_close(self):
+    def test_restart_detects_steam_already_restarted_by_session(self):
+        spawned = []
+        pids = iter([{100}, {200}])
         env = {"HOME": "/home/deck", "PATH": "/usr/bin:/bin"}
         with mock.patch("recompdeck.steam._steam_env", return_value=env), \
              mock.patch("recompdeck.steam._steam_command", return_value=("steam", "/usr/bin/steam", "/usr/bin/steam")), \
-             mock.patch("recompdeck.steam.steam_running", return_value=True), \
-             mock.patch("recompdeck.steam._spawn_detached"), \
+             mock.patch("recompdeck.steam._steam_pids", side_effect=lambda: next(pids, {200})), \
+             mock.patch("recompdeck.steam._alive_pids", return_value=[]), \
+             mock.patch("recompdeck.steam._spawn_detached", side_effect=lambda cmd, e: spawned.append(cmd)), \
              mock.patch("recompdeck.steam.time.sleep"):
-            with self.assertRaises(SteamError):
+            result = steam.restart_steam(env=env, steam_root=Path("/home/deck/.local/share/Steam"), timeout=2, settle=0)
+        self.assertTrue(result["was_running"])
+        self.assertTrue(result["already_restarted"])
+        self.assertTrue(result["already_running"])
+        self.assertFalse(result["started_by_plugin"])
+        self.assertEqual(spawned, [["/usr/bin/steam", "-shutdown"]])
+
+    def test_restart_without_running_steam_starts_it(self):
+        spawned = []
+        pids = iter([set(), set(), {200}])
+        env = {"HOME": "/home/deck", "PATH": "/usr/bin:/bin"}
+        with mock.patch("recompdeck.steam._steam_env", return_value=env), \
+             mock.patch("recompdeck.steam._steam_command", return_value=("steam", "/usr/bin/steam", "/usr/bin/steam")), \
+             mock.patch("recompdeck.steam._steam_pids", side_effect=lambda: next(pids, {200})), \
+             mock.patch("recompdeck.steam._scoped_start_command", return_value=None), \
+             mock.patch("recompdeck.steam._spawn_detached", side_effect=lambda cmd, e: spawned.append(cmd)):
+            result = steam.restart_steam(env=env, steam_root=Path("/home/deck/.local/share/Steam"), timeout=2, settle=0)
+        self.assertFalse(result["was_running"])
+        self.assertTrue(result["started_by_plugin"])
+        self.assertEqual(spawned, [["/usr/bin/steam"]])
+
+    def test_restart_reports_shutdown_pending_without_starting_another_steam(self):
+        spawned = []
+        env = {"HOME": "/home/deck", "PATH": "/usr/bin:/bin"}
+        with mock.patch("recompdeck.steam._steam_env", return_value=env), \
+             mock.patch("recompdeck.steam._steam_command", return_value=("steam", "/usr/bin/steam", "/usr/bin/steam")), \
+             mock.patch("recompdeck.steam._steam_pids", return_value={100}), \
+             mock.patch("recompdeck.steam._alive_pids", return_value=[100]), \
+             mock.patch("recompdeck.steam._spawn_detached", side_effect=lambda cmd, e: spawned.append(cmd)), \
+             mock.patch("recompdeck.steam.time.sleep"):
+            with self.assertRaises(SteamError) as ctx:
                 steam.restart_steam(env=env, steam_root=Path("/tmp/steam"), timeout=0, settle=0)
+        self.assertIn("still shutting down", str(ctx.exception))
+        self.assertIn("shortcut is already saved", str(ctx.exception))
+        self.assertEqual(spawned, [["/usr/bin/steam", "-shutdown"]])
 
 
 if __name__ == "__main__":

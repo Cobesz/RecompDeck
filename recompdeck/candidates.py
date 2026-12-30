@@ -6,7 +6,7 @@ import re
 from pathlib import Path
 from typing import Optional
 
-from . import roms
+from . import dumpcheck, roms
 from .errors import UnsupportedProfile
 from .manifest import InputSpec, manifest_from_catalog, parse_profile, prepare_options_public
 from .releases import repo_ok
@@ -75,6 +75,38 @@ def _hint_score(spec: InputSpec, name: str) -> int:
     return score
 
 
+def _dump_result_for_item(spec: InputSpec, item: dict) -> Optional[dumpcheck.DumpResult]:
+    if not spec.dumps or not isinstance(item, dict):
+        return None
+    raw_path = str(item.get("path") or "")
+    if raw_path.startswith("romm://"):
+        return dumpcheck.check_romm_entry(item, spec.dumps)
+    path = Path(raw_path)
+    if path.is_file():
+        return dumpcheck.check_local(path, spec.dumps)
+    return dumpcheck.DumpResult(
+        status="unknown",
+        dumps=dumpcheck.normalise_dumps(spec.dumps),
+        error="The ROM file no longer exists.",
+    )
+
+
+def _filter_dump_items(
+    spec: InputSpec, items: list[dict]
+) -> tuple[list[dict], list[tuple[dict, dumpcheck.DumpResult]]]:
+    if not spec.dumps:
+        return list(items), []
+    kept: list[dict] = []
+    rejected: list[tuple[dict, dumpcheck.DumpResult]] = []
+    for item in items:
+        result = _dump_result_for_item(spec, item)
+        if result is not None and result.status == "mismatch":
+            rejected.append((item, result))
+        else:
+            kept.append(item)
+    return kept, rejected
+
+
 def _matches_for_input(
     spec: InputSpec,
     found: list[dict],
@@ -104,6 +136,7 @@ def _matches_for_input(
                 continue
             if spec.fits(path):
                 out.append(rom)
+        out, _rejected = _filter_dump_items(spec, out)
         out.sort(key=lambda r: str(r.get("path") or ""))
         return [_rom_public(r) for r in out]
     if role == "other":
@@ -120,6 +153,7 @@ def _matches_for_input(
                 continue
             if spec.fits(path):
                 out.append(aux)
+        out, _rejected = _filter_dump_items(spec, out)
         return [_rom_public(r) if "system" in r else _aux_public(r) for r in out]
     if role in ("game", "disc"):
         copies = []
@@ -132,6 +166,7 @@ def _matches_for_input(
             if not spec.fits(path):
                 continue
             copies.append(rom)
+        copies, _rejected = _filter_dump_items(spec, copies)
         if not copies:
             return []
         if role == "disc":
@@ -193,6 +228,7 @@ def find_candidates(
         reason: Optional[str] = None
         manifest_known = manifest is not None
         easy_install = False
+        dump_mismatch = False
         if manifest is not None:
             try:
                 profile = parse_profile(manifest)
@@ -247,6 +283,7 @@ def find_candidates(
                     "supported": supported,
                     "unsupported_reason": reason,
                     "manifest_known": manifest_known,
+                    "dump_mismatch": False,
                     "easy_install": False,
                     "input_id": "game",
                     "input_label": label,
@@ -260,13 +297,20 @@ def find_candidates(
             continue
 
         used: set[str] = set()
-        main_matches = _matches_for_input(main_spec, found, aux_files, used, main=True)
+        available_found, rejected_found = _filter_dump_items(main_spec, found)
+        main_matches = _matches_for_input(main_spec, available_found, aux_files, used, main=True)
         chosen: dict[str, dict] = {}
         chosen_matches: dict[str, list[dict]] = {}
         if not main_matches:
             if supported:
                 supported = False
-                reason = "The found ROM does not match the file format this recomp requires."
+                if main_spec.dumps and rejected_found and not available_found:
+                    rom, dump_result = rejected_found[0]
+                    label_name = str(rom.get("name") or rom.get("path") or "ROM")
+                    reason = dumpcheck.mismatch_message(label_name, dump_result)
+                    dump_mismatch = True
+                else:
+                    reason = "The found ROM does not match the file format this recomp requires."
             # Keep a display match so the unsupported card can still explain the problem.
             fallback = sorted(found, key=_sort_key, reverse=True)
             main_matches = [_rom_public(r) for r in fallback[:8]]
@@ -379,6 +423,7 @@ def find_candidates(
                 "supported": supported,
                 "unsupported_reason": reason,
                 "manifest_known": manifest_known,
+                "dump_mismatch": dump_mismatch,
                 "easy_install": easy_install,
                 "input_id": main_spec.id,
                 "input_label": main_spec.label,

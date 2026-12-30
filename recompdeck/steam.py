@@ -582,7 +582,7 @@ def add_emulation_to_steam(
         "shortcut_id": shortcut_id,
         "marker": marker,
         "wrapper": str(wrapper_exe),
-        "restarted": bool(restart_info),
+        "restarted": bool(restart_info.get("restarted", True)) if isinstance(restart_info, dict) and restart_info else False,
     }
     if restart_error:
         result["restart_error"] = restart_error
@@ -604,7 +604,7 @@ def remove_emulation_from_steam(
     if result["removed"] > 0 and restart and steam_running(env):
         try:
             info = restart_steam(env=env, steam_root=root)
-            result["restarted"] = bool(info)
+            result["restarted"] = bool(info.get("restarted", True))
         except SteamError as exc:
             result["restart_error"] = str(exc)
     return result
@@ -978,6 +978,14 @@ def steam_running(env: Optional[dict[str, str]] = None) -> bool:
     return bool(steam_processes())
 
 
+def _steam_pids() -> set[int]:
+    return {int(pid) for pid, _comm in steam_processes()}
+
+
+def _alive_pids(pids: set[int]) -> list[int]:
+    return [pid for pid in pids if _process_state(str(pid)) not in ("", "Z", "X")]
+
+
 def _steam_env(env: Optional[dict[str, str]] = None) -> dict[str, str]:
     base = dict(os.environ if env is None else env)
     for pid, _comm in steam_processes():
@@ -1073,25 +1081,48 @@ def restart_steam(
     *,
     env: Optional[dict[str, str]] = None,
     steam_root: Optional[Path] = None,
-    timeout: float = 60.0,
+    timeout: float = 180.0,
     settle: float = 2.0,
 ) -> dict:
-    """Close Steam if needed, then start it again so new shortcuts are loaded."""
+    """Close Steam if needed, then start it again so new shortcuts are loaded.
+
+    Tracks the Steam processes that existed before shutdown instead of waiting
+    until no process named Steam exists. This avoids false failures when a
+    helper lingers or Steam is already restarted by the session while we wait.
+    """
     env = _steam_env(env)
     kind, command, _label = _steam_command(steam_root, env)
     if not command:
         raise SteamError("Steam is not installed or could not be found.")
-    was_running = steam_running(env)
+    old_pids = _steam_pids()
+    was_running = bool(old_pids)
     if was_running:
         if kind == "flatpak":
             shutdown = [command, "run", "com.valvesoftware.Steam", "-shutdown"]
         else:
             shutdown = [command, "-shutdown"]
         _spawn_detached(shutdown, env)
-        if not _wait_for(lambda: not steam_running(env), timeout):
-            raise SteamError("Steam did not close. Close it yourself and try again.")
+        if timeout <= 0:
+            gone = not _alive_pids(old_pids)
+        else:
+            gone = _wait_for(lambda: not _alive_pids(old_pids), timeout)
+        if not gone:
+            raise SteamError(
+                "Steam is still shutting down. Wait a moment and try again, or restart Steam yourself. "
+                "The shortcut is already saved."
+            )
         if settle > 0:
             time.sleep(settle)
+    current_pids = _steam_pids()
+    if current_pids:
+        return {
+            "was_running": was_running,
+            "stopped": was_running,
+            "already_restarted": was_running,
+            "already_running": True,
+            "started_by_plugin": False,
+            "restarted": True,
+        }
     if kind == "flatpak":
         start = [command, "run", "com.valvesoftware.Steam"]
     else:
@@ -1099,14 +1130,23 @@ def restart_steam(
     scoped = _scoped_start_command(command, env) if kind == "steam" else None
     if scoped:
         _spawn_detached(scoped, env)
-        if not _wait_for(lambda: steam_running(env), min(timeout, 15.0)):
+        if not _wait_for(lambda: bool(_steam_pids()), min(timeout, 15.0)):
             # The user manager may be unavailable or refuse a scope; fall back to a plain start.
             _spawn_detached(start, env)
     else:
         _spawn_detached(start, env)
-    if not _wait_for(lambda: steam_running(env), timeout):
-        raise SteamError("Steam did not start again after adding the shortcut.")
-    return {"was_running": was_running}
+    if not _wait_for(lambda: bool(_steam_pids()), timeout):
+        raise SteamError(
+            "Steam did not start again. The shortcut is already saved; start Steam yourself and try again."
+        )
+    return {
+        "was_running": was_running,
+        "stopped": was_running,
+        "already_restarted": False,
+        "already_running": False,
+        "started_by_plugin": True,
+        "restarted": True,
+    }
 
 
 def add_game_to_steam(
@@ -1171,7 +1211,7 @@ def add_game_to_steam(
         "exe": exe_str,
         "launch": launch,
         "art": sorted(art),
-        "restarted": bool(restart_info),
+        "restarted": bool(restart_info.get("restarted", True)) if isinstance(restart_info, dict) and restart_info else False,
     }
     if art_errors:
         result["art_errors"] = art_errors
@@ -1198,7 +1238,7 @@ def remove_game_from_steam(
     if result["removed"] > 0 and restart and steam_running(env):
         try:
             info = restart_steam(env=env, steam_root=root)
-            result["restarted"] = bool(info)
+            result["restarted"] = bool(info.get("restarted", True))
         except SteamError as exc:
             result["restart_error"] = str(exc)
     return result

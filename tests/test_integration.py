@@ -10,12 +10,14 @@ import time
 import unittest
 from unittest import mock
 import zipfile
+import zlib
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
 from recompdeck import steam
-from recompdeck.errors import BusyError, LibraryError, SteamError
+from recompdeck.errors import RecompDeckError
+from recompdeck.errors import BusyError, LibraryError, RecompDeckError, SteamError
 from recompdeck.service import RecompService
 from tests.helpers import make_iso9660_image, make_xdvdfs_image
 
@@ -1228,6 +1230,73 @@ print('progress 0.5 Building', flush=True)
         ]
         self.assertIn("newgame", matches, listing)
         self.assertNotIn("newgame", {item["id"] for item in service.get_snapshot()["installed"]})
+
+    def _set_dump_manifest(self, recomp_id: str, rom_path: Path) -> None:
+        data = rom_path.read_bytes()
+        crc = f"{zlib.crc32(data) & 0xFFFFFFFF:08x}"
+        for app in self.server.catalog["apps"]:
+            if app["id"] == recomp_id:
+                manifest = make_manifest()
+                manifest["inputs"][0]["dumps"] = [
+                    {"name": f"{rom_path.stem} dump", "crc32": crc, "size": len(data)}
+                ]
+                app["launcher"] = manifest
+                return
+        self.fail(f"missing catalog app {recomp_id}")
+
+    def test_install_rejects_wrong_rom_dump_before_job(self):
+        self._set_dump_manifest("newgame", self.rom_new)
+        wrong = self.roms_dir / "Wrong New Game.sfc"
+        wrong.write_bytes(b"wrong-rom-dump")
+        service = self.make_service()
+        snap = service.refresh()
+        candidate = next(c for c in snap["candidates"] if c["id"] == "newgame")
+        self.assertTrue(candidate["supported"])
+        with self.assertRaises(RecompDeckError) as ctx:
+            service.start_install("newgame", str(wrong))
+        self.assertIn("not a supported ROM dump", str(ctx.exception))
+        self.assertFalse((self.lib_dir / "newgame").exists())
+        self.assertFalse(any(j["target_id"] == "newgame" for j in service.jobs.list()))
+
+    def test_install_accepts_matching_headered_rom_dump(self):
+        self._set_dump_manifest("newgame", self.rom_new)
+        headered = self.roms_dir / "New Game Headered.sfc"
+        headered.write_bytes(b"\0" * 512 + self.rom_new.read_bytes())
+        service = self.make_service()
+        service.refresh()
+        job = service.start_install("newgame", str(headered))
+        done = self.wait_job(service, job["id"])
+        self.assertEqual(done["state"], "done", done)
+        lib = json.loads((self.data_dir / "library.json").read_text())
+        self.assertEqual(lib["installed"]["newgame"]["setup_inputs"]["game"], str(headered))
+
+    def test_installed_recomp_reports_wrong_rom_dump_warning(self):
+        self._set_dump_manifest("mygame", self.rom_new)
+        service = self.make_service()
+        snap = service.refresh()
+        installed = next(item for item in snap["installed"] if item["id"] == "mygame")
+        self.assertIn("not a supported ROM dump", installed.get("dump_warning") or "")
+
+    def test_validate_romm_dump_preflight_uses_cached_hashes(self):
+        service = self.make_service()
+        self._set_dump_manifest("newgame", self.rom_new)
+        service.refresh()
+        app = next(a for a in self.server.catalog["apps"] if a["id"] == "newgame")
+        profile = service._profile_from_entry(app)
+        self.assertIsNotNone(profile)
+        wrong_ref = "romm://999/Wrong.sfc"
+        service._romm_roms = [
+            {
+                "path": wrong_ref,
+                "name": "Wrong.sfc",
+                "size": 15,
+                "source": "romm",
+                "romm_hashes": {"crc32": "deadbeef"},
+            }
+        ]
+        with self.assertRaises(RecompDeckError) as ctx:
+            service._validate_dump_selection(profile, wrong_ref, {"game": wrong_ref})
+        self.assertIn("not a supported ROM dump", str(ctx.exception))
 
     def test_delete_refuses_path_outside_library_and_keeps_local_folder(self):
         outside = self.root / "outside" / "mygame"

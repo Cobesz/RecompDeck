@@ -22,8 +22,10 @@
 - **Steam** installed and signed in once, with a writable `userdata/<account>/config`
   folder. Adding or deleting a shortcut writes `shortcuts.vdf`, then RecompDeck
   asks whether to restart Steam now or later so it reloads the Non-Steam Games
-  list. If you choose **Later** or Steam cannot restart, the shortcut file
-  remains written for the next start.
+  list. Restart detection tracks the Steam processes that existed before
+  shutdown; a slow shutdown or Steam restarted by the session is handled
+  without a false error. If you choose **Later** or Steam cannot restart, the
+  shortcut file remains written for the next start.
 - A writable library folder and enough free disk space for downloads, staging and
   extracted releases.
 - **Python 3.11+** for development and tests. The plugin uses Decky's Python
@@ -131,6 +133,12 @@ shows **Emulator not installed** and the backend refuses that emulation request.
   saves, mods or playtime sync. RecompDeck writes or removes the Steam non-Steam
   shortcut and offers a Steam restart (now or later); RecompLauncher remains
   responsible for launching games.
+- Recomp ROM inputs with profile `dumps` metadata are validated by CRC32 and
+  size before installation and after RomM downloads. Headerless and headered
+  copies are accepted where a system header can be identified (SNES 512-byte
+  copier header, NES 16-byte iNES header). Profiles without `dumps` are not
+  checksum-validated. Existing installed recomps with a mismatching dump show a
+  warning in **Installed recomps**.
 - RomM ROM matching covers platforms RecompDeck can map to RecompLauncher
   systems (for example SNES, NES, N64, Game Boy, GBA, DS, GameCube, Wii, Switch,
   PlayStation, Genesis, Saturn, Dreamcast and arcade). Unrecognised RomM
@@ -198,10 +206,11 @@ shows **Emulator not installed** and the backend refuses that emulation request.
   never edits or removes Tender entries; a game with a same-named Tender
   shortcut is hidden from the Install list and RecompDeck refuses to add a
   duplicate.
-- RecompDeck owns its RetroDECK launcher scripts and shortcuts. Removing a
-  shortcut deletes the wrapper and Steam entry, not the ROM or saves. A Steam
-  restart is offered only when Steam has a signed-in account and the shortcut is
-  added or removed.
+- RecompDeck owns its RetroDECK launcher scripts and shortcuts. Emulated games
+  are managed separately from installed recomps in **Updates → Emulated games**
+  (and **Settings → RetroDECK**). Removing an emulated game deletes the wrapper
+  and Steam entry, not the ROM or saves. A Steam restart is offered only when
+  Steam has a signed-in account and the shortcut is added or removed.
 - RomM offline support is read-only cache fallback for the ROM list. Installing
   a RomM ROM requires a working connection to download the selected file.
 
