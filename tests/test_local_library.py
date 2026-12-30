@@ -173,7 +173,7 @@ class LocalLibraryTests(unittest.TestCase):
             groups = emulation.build_install_games([], [local_rom], info, candidates, {})
             self.assertEqual(len(groups), 1)
             group = groups[0]
-            self.assertEqual(group["name"], "Super Metroid (USA)")
+            self.assertEqual(group["name"], "Super Metroid")
             self.assertEqual(group["system"], "snes")
             self.assertEqual(group["sources"], ["local"])
             self.assertTrue(group["has_local"])

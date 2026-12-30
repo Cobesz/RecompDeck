@@ -357,7 +357,7 @@ class ServiceSaveFirmwareTests(unittest.TestCase):
         self.romm_server.add_save(101, rom_id=10, file_name="New.srm", data=b"abc")
         service2 = self.signed_in()
         game2 = next(
-            g for g in service2.list_emulation()["items"] if g["name"] == "New Game (USA)"
+            g for g in service2.list_emulation()["items"] if g["name"] == "New Game"
         )
         self.assertEqual(game2["romm_id"], 10)
         self.write_save("New Game (USA).srm", b"local")

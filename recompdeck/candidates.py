@@ -30,7 +30,7 @@ def _rom_public(rom: dict) -> dict:
     out = {
         "path": path,
         "name": str(rom.get("name") or fallback_name),
-        "title": str(rom.get("title") or Path(raw_path).stem),
+        "title": roms.display_title(str(rom.get("title") or Path(raw_path).stem)),
         "system": str(rom.get("system") or ""),
         "region": str(rom.get("region") or ""),
         "size": int(rom.get("size") or 0),

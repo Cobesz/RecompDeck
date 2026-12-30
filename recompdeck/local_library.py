@@ -457,7 +457,7 @@ def scan_local_dirs(
                     {
                         "path": str(path),
                         "name": path.name,
-                        "title": path.stem,
+                        "title": roms.display_title(path.stem),
                         "system": system,
                         "retrodeck_system": es_name,
                         "region": "",

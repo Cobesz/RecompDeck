@@ -476,8 +476,14 @@ def preflight_emulation_shortcut(
         raise SteamError("Steam's userdata folder was not found. Sign in to Steam once on this PC first.")
     if not steam_accounts(root):
         raise SteamError("Sign in to Steam once on this PC first.")
-    normalised = normalise_shortcut_name(name)
-    if normalised and normalised in tender_shortcut_names(root):
+    from .roms import display_title
+
+    normalised = normalise_shortcut_name(display_title(name))
+    tender_names = {
+        normalise_shortcut_name(display_title(value))
+        for value in tender_shortcut_names(root)
+    }
+    if normalised and normalised in tender_names:
         raise SteamError(
             f"Tender already has a Steam shortcut named '{name}'. RecompDeck will not add a duplicate."
         )

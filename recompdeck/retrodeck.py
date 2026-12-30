@@ -959,14 +959,15 @@ def scan_roms(info: RetroDeckInfo) -> list[dict[str, Any]]:
                     size = entry.stat(follow_symlinks=True).st_size
                 except OSError:
                     size = 0
-                title = path.stem
+                raw_title = path.stem
+                title = roms.display_title(raw_title)
                 out.append(
                     {
                         "path": key,
                         "name": name,
                         "title": title,
                         "system": system.recomp_system,
-                        "region": _region_from_name(title),
+                        "region": _region_from_name(raw_title),
                         "size": size,
                         "source": "local",
                         "retrodeck_system": system.name,

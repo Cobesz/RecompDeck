@@ -73,6 +73,22 @@ def outside_brackets(text: str) -> str:
     return "".join(out)
 
 
+def display_title(value: str) -> str:
+    """Return a user-facing title without common ROM filename tags."""
+    raw = str(value or "").strip()
+    if not raw:
+        return ""
+    cleaned = raw
+    while True:
+        updated = re.sub(r"\([^()]*\)|\[[^\[\]]*\]", " ", cleaned)
+        if updated == cleaned:
+            break
+        cleaned = updated
+    cleaned = re.sub(r"\s+", " ", cleaned).strip()
+    cleaned = re.sub(r"[\s._-]+$", "", cleaned).strip()
+    return cleaned or raw
+
+
 def words(text: str) -> list[str]:
     clean = outside_brackets(text)
     return [w for w in re.split(r"[^a-z0-9]+", clean) if w and w not in NOISE]
@@ -491,12 +507,13 @@ def scan_basic(dirs: Iterable[str], *, max_files: int = 200_000) -> list[dict]:
             if ext not in DISC_EXTENSIONS and ext not in ("md", "gen", "smd", "bin", "rom") and not any(ext in s for s in ROM_EXTENSIONS.values()):
                 continue
             system = _detect_system(path)
-            title = path.stem
+            title = display_title(path.stem)
             region = ""
             if ext in ("z64", "n64", "v64"):
                 info = read_n64_info(path)
                 if info:
                     title, region, _code = info
+                    title = display_title(title)
             if ext == "md":
                 try:
                     with open(path, "rb") as f:

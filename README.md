@@ -16,7 +16,7 @@ RecompDeck is a Decky Loader plugin for Steam Game Mode with a first-run setup w
 
 | First-run setup wizard | Settings overview |
 | --- | --- |
-| ![RecompDeck setup wizard step 1 of 5 with Welcome text and Get started button](docs/images/launcher-setup.png) | ![RecompDeck Settings overview with RomM connection, Save Sync, Firmware and BIOS, RetroDECK, RecompLauncher and Advanced and library](docs/images/settings.png) |
+| ![RecompDeck setup wizard step 1 of 5 with Welcome text and Get started button](docs/images/launcher-setup.png) | ![RecompDeck Settings overview with RomM connection, Save Sync, Firmware and BIOS, RetroDECK, RecompLauncher, Notifications and Advanced and library](docs/images/settings.png) |
 
 | Advanced and library with cleanup leftovers | Save Sync |
 | --- | --- |

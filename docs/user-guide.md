@@ -172,6 +172,9 @@ Local matches are preferred by default.
   RomM entries are grouped into one row and both sources are labelled.
 - Region/revision entries for the same game and platform are grouped into one
   row. Use **Change ROM** inside an expanded game to pick another match.
+- Local ROM filename tags such as `(U)`, `(USA)`, `(V1.1)`, `(Rev 1)` and `[!]`
+  are hidden from the displayed game title. The original filename stays visible
+  in the detail line and on disk.
 - Games already installed as a recomp, and games that already have a RecompDeck
   or Tender Steam shortcut, are hidden. The summary shows how many games remain,
   how many local/RomM games there are, and how many installed games are hidden.
@@ -327,6 +330,9 @@ Select a game to expand it. The expanded view has two sections:
   rebuild it. Successful updates do not show that warning, and a stale flag is
   ignored when `set_up` already matches the installed tag.
 - Failed entries are shown once and remain visible until cleared.
+- With **Notifications** enabled, Steam toasts report newly available recomp
+  updates (batched once per new set), finished or failed jobs while the menu is
+  closed, and Save Sync failures.
 
 ### Settings
 
@@ -343,6 +349,7 @@ The overview rows show live status:
   unfinished, or not installed.
 - **RecompLauncher** — required: ready with installed recomp count, installed
   but setup unfinished, or not installed.
+- **Notifications** — which notification categories are enabled.
 - **Advanced & library** — plugin version and ROM count.
 
 #### RomM connection
@@ -374,6 +381,19 @@ The overview rows show live status:
 - The footer shows matched platform/ROM counts and the last check time.
   **Sync RomM library** refreshes the catalog, RomM library, RetroDECK state
   and candidates.
+
+#### Notifications
+
+Three toggles control Steam toast notifications:
+
+- **Recomp updates** — one batched notification per new set of available
+  recomp updates; repeated background checks do not repeat the same notice.
+- **Finished jobs** — installs, updates, rebuilds and downloads notify when they
+  finish or fail while the Quick Access Menu is closed.
+- **Save Sync problems** — automatic recomp save upload/download failures are
+  reported once per problem and reset after a successful sync.
+
+All categories are on by default and stored locally.
 
 #### Save Sync
 

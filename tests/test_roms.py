@@ -21,6 +21,17 @@ class RomMatchTests(unittest.TestCase):
         self.assertTrue(roms.matches("Game", rom))
         self.assertEqual(roms.part_of("Game (Disc 2)"), {"kind": "game", "disc": 2})
 
+    def test_display_title_strips_rom_filename_tags(self):
+        self.assertEqual(roms.display_title("ActRaiser (U) [!]"), "ActRaiser")
+        self.assertEqual(
+            roms.display_title("Final Fantasy - Mystic Quest (U) (V1.1)"),
+            "Final Fantasy - Mystic Quest",
+        )
+        self.assertEqual(roms.display_title("Golden Sun (USA, Europe)"), "Golden Sun")
+        self.assertEqual(roms.display_title("Game [DLC] (USA)"), "Game")
+        self.assertEqual(roms.display_title("Game (Disc 1)"), "Game")
+        self.assertEqual(roms.display_title("(USA)"), "(USA)")
+
     def test_extra_package_detection(self):
         self.assertEqual(roms.part_of("Game [UPD].nsp")["kind"], "update")
         self.assertEqual(roms.part_of("Game (DLC).nsp")["kind"], "dlc")
@@ -73,6 +84,7 @@ class RomMatchTests(unittest.TestCase):
             found = roms.scan_basic([td])
             by_name = {Path(r["path"]).name: r for r in found}
             self.assertIn("My Game (USA).sfc", by_name)
+            self.assertEqual(by_name["My Game (USA).sfc"]["title"], "My Game")
             self.assertEqual(by_name["My Game (USA).sfc"]["system"], "snes")
             self.assertEqual(by_name["zelda.z64"]["system"], "n64")
             self.assertEqual(by_name["zelda.z64"]["title"], "ZELDA TEST")

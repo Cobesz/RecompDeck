@@ -166,7 +166,9 @@ def build_games(
         system = info.systems[es_name]
         if not _system_allows_rom(system, rom):
             continue
-        title = str(rom.get("title") or rom.get("name") or Path(str(rom.get("path") or "")).stem).strip()
+        title = roms.display_title(
+            str(rom.get("title") or rom.get("name") or Path(str(rom.get("path") or "")).stem)
+        )
         if not title:
             continue
         words = tuple(roms.words(title))
@@ -397,7 +399,9 @@ def build_install_games(
             system = roms._detect_system(Path(path))
         if not system:
             continue
-        title = str(rom.get("title") or rom.get("name") or Path(path).stem).strip()
+        title = roms.display_title(
+            str(rom.get("title") or rom.get("name") or Path(path).stem)
+        )
         if not title:
             continue
         words = tuple(roms.words(title)) or (title.casefold(),)
@@ -461,7 +465,9 @@ def build_install_games(
         local_public = [m for m in public_matches if m.get("source") != "romm"]
         romm_public = [m for m in public_matches if m.get("source") == "romm"]
         primary = public_matches[0]
-        title = str(primary.get("title") or bucket["title"] or primary.get("name")).strip()
+        title = roms.display_title(
+            str(primary.get("title") or bucket["title"] or primary.get("name"))
+        )
         romm_meta = next(
             (rom for rom in entries if _entry_is_romm(rom) and (rom.get("platform_name") or rom.get("platform_slug"))),
             None,

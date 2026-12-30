@@ -540,8 +540,8 @@ class EmulationBuildTests(unittest.TestCase):
         }
         games = emulation.build_games(roms_list, self.info, candidates, installed)
         by_id = {g["name"]: g for g in games}
-        self.assertEqual(set(by_id), {"New Game (USA)", "Other"})
-        new = by_id["New Game (USA)"]
+        self.assertEqual(set(by_id), {"New Game", "Other"})
+        new = by_id["New Game"]
         self.assertEqual(new["system"], "snes")
         self.assertEqual(new["retrodeck_system"], "snes")
         self.assertEqual(new["selected_path"], "romm://10/New Game (USA).sfc")
@@ -551,7 +551,7 @@ class EmulationBuildTests(unittest.TestCase):
         )
         self.assertTrue(new["has_recomp"])
         self.assertEqual([c["id"] for c in new["recomp_candidates"]], ["newgame"])
-        self.assertEqual(new["id"], retrodeck.shortcut_id("snes", "New Game (USA)"))
+        self.assertEqual(new["id"], retrodeck.shortcut_id("snes", "New Game"))
         other = by_id["Other"]
         self.assertTrue(other["has_recomp"])
         self.assertEqual([c["id"] for c in other["installed_recomps"]], ["other"])
@@ -655,8 +655,8 @@ class EmulationBuildTests(unittest.TestCase):
         ]
         groups = emulation.build_install_games(romm_roms, combined, info, candidates, {})
         by_name = {group["name"]: group for group in groups}
-        self.assertEqual(set(by_name), {"New Game (USA)", "Switch Game (USA)"})
-        new = by_name["New Game (USA)"]
+        self.assertEqual(set(by_name), {"New Game", "Switch Game"})
+        new = by_name["New Game"]
         self.assertEqual(new["platform_name"], "Super Nintendo")
         self.assertEqual(new["system"], "snes")
         self.assertEqual(new["retrodeck_system"], "snes")
@@ -667,16 +667,16 @@ class EmulationBuildTests(unittest.TestCase):
         self.assertEqual([r["id"] for r in new["recomps_all"]], ["easy", "manual", "unsupported"])
         self.assertTrue(new["has_easy_recomp"])
         self.assertEqual(new["hidden_non_easy_recomps"], 2)
-        switch_game = by_name["Switch Game (USA)"]
+        switch_game = by_name["Switch Game"]
         self.assertFalse(switch_game["emulator_available"])
         self.assertEqual(switch_game["emulator_reason"], "not_installed")
         self.assertEqual(switch_game["emulator_label"], "Emulator not installed")
         # Installed recomps are flagged and therefore excluded by the service list.
         installed = {"newgame": {"game": "New Game", "origin": "snes", "setup_inputs": {}}}
         groups2 = emulation.build_install_games(romm_roms, combined, info, candidates, installed)
-        new2 = next(g for g in groups2 if g["name"] == "New Game (USA)")
+        new2 = next(g for g in groups2 if g["name"] == "New Game")
         self.assertTrue(new2["installed_recomp"])
-        switch2 = next(g for g in groups2 if g["name"] == "Switch Game (USA)")
+        switch2 = next(g for g in groups2 if g["name"] == "Switch Game")
         self.assertFalse(switch2["installed_recomp"])
 
     def test_build_install_games_uses_recommended_recomp_order(self):
@@ -1338,7 +1338,7 @@ class ServiceEmulationTests(unittest.TestCase):
         listing = service.list_emulation()
         self.assertEqual(listing["total"], 1)
         game = listing["items"][0]
-        self.assertEqual(game["name"], "New Game (USA)")
+        self.assertEqual(game["name"], "New Game")
         self.assertEqual(len(game["matches"]), 2)
         eu = next(m for m in game["matches"] if m["path"].endswith("New Game (Europe).sfc"))
         with mock.patch("recompdeck.steam.restart_steam", return_value={"was_running": False}):

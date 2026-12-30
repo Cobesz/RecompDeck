@@ -1,5 +1,17 @@
 # Changelog
 
+## v0.8.0 — Cleaner ROM titles and Steam notifications
+
+- Hide common ROM filename tags such as `(U)`, `(USA)`, `(V1.1)`, `(Rev 1)` and
+  `[!]` from displayed game titles in Install and Emulated games while keeping
+  the original filename in the detail line and on disk.
+- Add Decky/Steam toast notifications with background polling and persisted
+  deduplication: one batched notice for new recomp updates, finished or failed
+  jobs while the menu is closed, and Save Sync failures that reset after a
+  successful sync.
+- Add **Settings → Notifications** toggles for recomp updates, finished jobs and
+  Save Sync problems, enabled by default.
+
 ## v0.7.11 — Move Delete into the installed recomp kebab menu
 
 - Move **Delete** into the installed recomp kebab menu as the separated red last

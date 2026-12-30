@@ -77,6 +77,10 @@ class Plugin:
             _log("warning", f"refresh failed: {exc}")
             raise
 
+    async def poll_notifications(self) -> list:
+        service = await self._call(self._ensure_service)
+        return await self._call(service.poll_notifications)
+
     async def check_setup(self) -> dict:
         service = await self._call(self._ensure_service)
         return await self._call(service.check_setup)

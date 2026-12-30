@@ -572,6 +572,38 @@ class IntegrationTests(unittest.TestCase):
         item = {x["id"]: x for x in service.get_snapshot()["installed"]}["mygame"]
         self.assertTrue(item["build_cut"])
 
+    def test_poll_notifications_update_job_save_and_toggles(self):
+        service = self.make_service()
+        snap = service.refresh()
+        self.assertTrue(snap["settings"]["notify_updates"])
+        self.assertTrue(snap["settings"]["notify_jobs"])
+        self.assertTrue(snap["settings"]["notify_save_errors"])
+        now = time.time()
+        updates = service.poll_notifications(now=now)
+        self.assertTrue(any(item.get("category") == "update" for item in updates), updates)
+        self.assertTrue(any("My Game" in item.get("body", "") for item in updates), updates)
+        self.assertEqual(service.poll_notifications(now=now + 1), [])
+
+        service.save_settings(
+            {"notify_updates": False, "notify_jobs": False, "notify_save_errors": False}
+        )
+        self.assertFalse(service.get_snapshot()["settings"]["notify_updates"])
+        job = service.jobs.start("cleanup", "cleanup-test", "Cleanup", lambda ctx: {"ok": True})
+        self.wait_job(service, job["id"])
+        service._update_recomp_save_state(
+            "mygame", status="error", error="Upload failed: timeout"
+        )
+        self.assertEqual(service.poll_notifications(now=now + 2), [])
+
+        service.save_settings(
+            {"notify_updates": False, "notify_jobs": True, "notify_save_errors": True}
+        )
+        events = service.poll_notifications(now=now + 3)
+        titles = [item["title"] for item in events]
+        self.assertIn("Cleanup complete", titles)
+        self.assertTrue(any("My Game" in title for title in titles), titles)
+        self.assertEqual(service.poll_notifications(now=now + 4), [])
+
     def test_snapshot_hides_stale_build_cut_when_tag_is_set_up(self):
         lib_path = self.data_dir / "library.json"
         lib = json.loads(lib_path.read_text())

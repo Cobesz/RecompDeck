@@ -39,7 +39,7 @@ from .errors import (
 from .http import HttpClient, JsonCache
 from . import checksums, cleanup, dumpcheck
 from . import romm as romm_api
-from . import local_library, recomp_saves, romm_downloads, romm_library
+from . import local_library, notifications as notifications_lib, recomp_saves, romm_downloads, romm_library
 from . import steam as steam_lib
 from .install_engine import InstallEngine
 from .jobs import JobManager
@@ -76,6 +76,9 @@ class SettingsStore:
         "romm_allow_insecure_ssl",
         "romm_saves_auto_download",
         "recomp_saves_auto_sync",
+        "notify_updates",
+        "notify_jobs",
+        "notify_save_errors",
         "setup_wizard_completed",
     )
     LIST_KEYS = ("local_rom_dirs", "cleanup_whitelist")
@@ -87,6 +90,9 @@ class SettingsStore:
         self.data["romm_allow_insecure_ssl"] = False
         self.data["romm_saves_auto_download"] = False
         self.data["recomp_saves_auto_sync"] = True
+        self.data["notify_updates"] = True
+        self.data["notify_jobs"] = True
+        self.data["notify_save_errors"] = True
         self.data["setup_wizard_completed"] = False
         self.data["local_rom_dirs"] = []
         self.data["cleanup_whitelist"] = []
@@ -128,6 +134,9 @@ class SettingsStore:
         defaults["romm_allow_insecure_ssl"] = False
         defaults["romm_saves_auto_download"] = False
         defaults["recomp_saves_auto_sync"] = True
+        defaults["notify_updates"] = True
+        defaults["notify_jobs"] = True
+        defaults["notify_save_errors"] = True
         defaults["setup_wizard_completed"] = False
         defaults["local_rom_dirs"] = []
         defaults["cleanup_whitelist"] = []
@@ -181,6 +190,9 @@ class SettingsStore:
             "romm_download_dir": self.data.get("romm_download_dir", ""),
             "romm_saves_auto_download": bool(self.data.get("romm_saves_auto_download", False)),
             "recomp_saves_auto_sync": bool(self.data.get("recomp_saves_auto_sync", True)),
+            "notify_updates": bool(self.data.get("notify_updates", True)),
+            "notify_jobs": bool(self.data.get("notify_jobs", True)),
+            "notify_save_errors": bool(self.data.get("notify_save_errors", True)),
             "local_rom_dirs": list(self.data.get("local_rom_dirs") or []),
             "cleanup_whitelist": list(self.data.get("cleanup_whitelist") or []),
             "setup_wizard_completed": bool(self.data.get("setup_wizard_completed", False)),
@@ -237,6 +249,15 @@ class RecompService:
         self.discovery_func = discovery_func or discovery.discover
         self.http = HttpClient(self.api_base)
         self.cache = JsonCache(self.settings_dir / "cache")
+        self._notification_lock = threading.RLock()
+        self._notifications = notifications_lib.NotificationStore(self.settings_dir)
+        try:
+            self._notify_check_interval = max(
+                1.0,
+                float(self.env.get("RECOMPDECK_NOTIFY_CHECK_INTERVAL") or "21600"),
+            )
+        except (TypeError, ValueError):
+            self._notify_check_interval = 21600.0
         self.jobs = JobManager()
         self._lock = threading.RLock()
         self._last_catalog: Optional[CatalogData] = None
@@ -1355,6 +1376,67 @@ class RecompService:
             results[recomp_id] = self._check_update_for(prev, entry, force=force)
         return results
 
+    def _background_update_notifications(self) -> list[dict[str, str]]:
+        lib = self._library
+        if lib is None or not lib.installed or not lib.settings.get("setup_done"):
+            return []
+        try:
+            catalog_data = self.catalog_service.get(force=False)
+        except Exception:
+            return []
+        catalog = catalog_data.data
+        updates: list[dict[str, str]] = []
+        for recomp_id, prev in lib.installed.items():
+            if not isinstance(prev, dict):
+                continue
+            entry = app_by_id(catalog, str(recomp_id))
+            result = self._check_update_for(prev, entry, force=False)
+            if result.get("available") and result.get("target_tag"):
+                updates.append(
+                    {
+                        "id": str(recomp_id),
+                        "name": str(prev.get("name") or recomp_id),
+                        "tag": str(result.get("target_tag") or ""),
+                    }
+                )
+        return updates
+
+    def _save_sync_notification_errors(self) -> tuple[dict[str, str], dict[str, str]]:
+        lib = self._library
+        if lib is None:
+            return {}, {}
+        names: dict[str, str] = {}
+        errors: dict[str, str] = {}
+        for recomp_id, entry in lib.installed.items():
+            if not isinstance(entry, dict):
+                continue
+            rid = str(recomp_id)
+            names[rid] = str(entry.get("name") or rid)
+            state = self._recomp_state_copy(rid)
+            message = state.get("error")
+            if isinstance(message, str) and message.strip():
+                errors[rid] = message.strip()
+        return errors, names
+
+    def poll_notifications(self, now: Optional[float] = None) -> list[dict]:
+        """Return new toast notifications for background changes and finished jobs."""
+        now_ts = float(time.time() if now is None else now)
+        out: list[dict] = []
+        with self._notification_lock:
+            if bool(self.settings.data.get("notify_updates", True)) and self._notifications.update_check_due(
+                now_ts, self._notify_check_interval
+            ):
+                self._notifications.mark_update_checked(now_ts)
+                updates = self._background_update_notifications()
+                if updates:
+                    out.extend(self._notifications.update_notifications(updates))
+            if bool(self.settings.data.get("notify_jobs", True)):
+                out.extend(self._notifications.job_notifications(self.jobs.list()))
+            if bool(self.settings.data.get("notify_save_errors", True)) and self._auto_sync_enabled():
+                errors, names = self._save_sync_notification_errors()
+                out.extend(self._notifications.save_error_notifications(errors, names))
+        return out
+
     # ---- public API ----
     def refresh(self, force: bool = False) -> dict:
         self._configure_launcher()
@@ -1706,7 +1788,10 @@ class RecompService:
         except Exception:
             markers = set()
         try:
-            tender_names = tender_shortcut_names(steam_root)
+            tender_names = {
+                normalise_shortcut_name(roms.display_title(value))
+                for value in tender_shortcut_names(steam_root)
+            }
         except Exception:
             tender_names = set()
         items: list[dict] = []
@@ -1715,7 +1800,7 @@ class RecompService:
             in_steam = str(item.get("id") or "") in markers
             if in_steam:
                 via: Optional[str] = "recompdeck"
-            elif normalise_shortcut_name(str(item.get("name") or "")) in tender_names:
+            elif normalise_shortcut_name(roms.display_title(str(item.get("name") or ""))) in tender_names:
                 via = "tender"
             else:
                 via = None
@@ -1751,14 +1836,18 @@ class RecompService:
             remote_filename = parsed[1]
             if not str(self.settings.data.get("romm_api_token") or ""):
                 raise RommAuthError("Sign in to RomM before using a RomM ROM with RetroDECK.")
-            default_title = Path(remote_filename).stem
+            default_title = roms.display_title(Path(remote_filename).stem)
         else:
             path = Path(raw_path)
             if not path.is_absolute() or not path.is_file():
                 raise RecompDeckError("The selected ROM file no longer exists.")
-            default_title = path.stem
+            default_title = roms.display_title(path.stem)
         canonical = str(known.get("system") or "").strip().lower() if known else ""
-        known_title = str(known.get("title") or known.get("name") or "").strip() if known else ""
+        known_title = (
+            roms.display_title(str(known.get("title") or known.get("name") or ""))
+            if known
+            else ""
+        )
         requested_system = str(system or "").strip().lower()
         requested_resolved = (
             retrodeck_lib.resolve_system(info, requested_system) if requested_system else None
@@ -3429,7 +3518,10 @@ class RecompService:
         except Exception:
             markers = set()
         try:
-            tender_names = tender_shortcut_names(steam_root)
+            tender_names = {
+                normalise_shortcut_name(roms.display_title(value))
+                for value in tender_shortcut_names(steam_root)
+            }
         except Exception:
             tender_names = set()
         mode_key = str(mode or "").strip().lower()
@@ -3469,7 +3561,7 @@ class RecompService:
                     [str(match.get("title") or ""), str(match.get("name") or "")]
                 )
             if any(
-                normalise_shortcut_name(value) in tender_names
+                normalise_shortcut_name(roms.display_title(value)) in tender_names
                 for value in candidate_names
                 if value
             ):
@@ -4499,6 +4591,9 @@ class RecompService:
             clean["romm_saves_auto_download"] = patch["romm_saves_auto_download"]
         if isinstance(patch.get("recomp_saves_auto_sync"), bool):
             clean["recomp_saves_auto_sync"] = patch["recomp_saves_auto_sync"]
+        for key in ("notify_updates", "notify_jobs", "notify_save_errors"):
+            if isinstance(patch.get(key), bool):
+                clean[key] = patch[key]
         old_local_dirs = self._local_rom_dirs()
         local_dirs_changed = False
         if isinstance(patch.get("local_rom_dirs"), list):
