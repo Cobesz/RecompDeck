@@ -604,6 +604,20 @@ class IntegrationTests(unittest.TestCase):
         self.assertTrue(any("My Game" in title for title in titles), titles)
         self.assertEqual(service.poll_notifications(now=now + 4), [])
 
+    def test_notifications_pause_while_a_recomp_is_running(self):
+        service = self.make_service()
+        service.refresh()
+        service.save_settings(
+            {"notify_updates": False, "notify_jobs": True, "notify_save_errors": False}
+        )
+        job = service.jobs.start("cleanup", "cleanup-paused", "Cleanup", lambda ctx: {"ok": True})
+        self.wait_job(service, job["id"])
+        now = time.time()
+        with mock.patch.object(service, "_recomp_playing_markers", return_value=({}, {"mygame"})):
+            self.assertEqual(service.poll_notifications(now=now), [])
+        events = service.poll_notifications(now=now + 1)
+        self.assertEqual([item["title"] for item in events], ["Cleanup complete"])
+
     def test_snapshot_hides_stale_build_cut_when_tag_is_set_up(self):
         lib_path = self.data_dir / "library.json"
         lib = json.loads(lib_path.read_text())

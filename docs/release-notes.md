@@ -1,8 +1,7 @@
-RecompDeck v0.8.1 fixes the v0.8.0 build so the Notifications settings and Steam toasts are included.
+RecompDeck now waits to show notifications while a recomp is running.
 
 ## What's changed
 
-- Add the missing frontend source for Settings → Notifications and the background polling that displays update, job and Save Sync toasts.
-- Keep the clean ROM titles and backend notification logic from v0.8.0.
+- Background update, finished-job and Save Sync notifications are paused while a RecompLauncher game is being played and delivered on the next poll after it closes.
 
 Install or update the plugin ZIP from **Assets** (not **Source code**), through Decky Loader. RecompLauncher remains required; existing library data is unchanged.

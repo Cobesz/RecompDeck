@@ -1,5 +1,9 @@
 # Changelog
 
+## v0.8.2 — Pause notifications while a recomp is running
+
+- Hold background update, job and Save Sync notifications while a RecompLauncher game is running, then deliver them on the next poll after it exits.
+
 ## v0.8.1 — Include Notifications UI and toast polling in the build
 
 - Include the Notifications settings section and frontend toast polling that

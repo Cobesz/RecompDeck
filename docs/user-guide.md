@@ -332,7 +332,8 @@ Select a game to expand it. The expanded view has two sections:
 - Failed entries are shown once and remain visible until cleared.
 - With **Notifications** enabled, Steam toasts report newly available recomp
   updates (batched once per new set), finished or failed jobs while the menu is
-  closed, and Save Sync failures.
+  closed, and Save Sync failures. Notifications are held while a RecompLauncher
+  game is running and delivered after it closes.
 
 ### Settings
 

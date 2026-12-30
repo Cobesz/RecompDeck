@@ -1418,11 +1418,20 @@ class RecompService:
                 errors[rid] = message.strip()
         return errors, names
 
+    def _notification_game_running(self) -> bool:
+        try:
+            _, live = self._recomp_playing_markers()
+            return bool(live)
+        except Exception:
+            return False
+
     def poll_notifications(self, now: Optional[float] = None) -> list[dict]:
         """Return new toast notifications for background changes and finished jobs."""
         now_ts = float(time.time() if now is None else now)
         out: list[dict] = []
         with self._notification_lock:
+            if self._notification_game_running():
+                return []
             if bool(self.settings.data.get("notify_updates", True)) and self._notifications.update_check_due(
                 now_ts, self._notify_check_interval
             ):
