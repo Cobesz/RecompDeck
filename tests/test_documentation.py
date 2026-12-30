@@ -50,12 +50,28 @@ class DocumentationTests(unittest.TestCase):
 
     def test_readme_has_feature_screenshots(self):
         readme = (ROOT / 'README.md').read_text(encoding='utf-8')
-        for name in ('updates.png', 'actions-menu.png', 'install-list.png', 'install.png', 'launcher-setup.png'):
+        for name in (
+            'updates.png',
+            'actions-menu.png',
+            'install-list.png',
+            'install.png',
+            'launcher-setup.png',
+            'settings.png',
+            'settings-advanced.png',
+            'save-sync.png',
+        ):
             path = ROOT / 'docs' / 'images' / name
             with self.subTest(image=name):
                 self.assertIn(f'docs/images/{name}', readme)
                 self.assertTrue(path.is_file(), name)
                 self.assertGreater(path.stat().st_size, 10_000, name)
+
+    def test_readme_stays_concise(self):
+        readme = (ROOT / 'README.md').read_text(encoding='utf-8')
+        self.assertLessEqual(len(readme.split()), 800)
+        highlights = readme.split('## Highlights', 1)[1].split('\n## ', 1)[0]
+        bullets = re.findall(r'^- ', highlights, re.M)
+        self.assertLessEqual(len(bullets), 6)
 
     def test_readme_structure_and_release_contracts(self):
         readme = (ROOT / 'README.md').read_text(encoding='utf-8')
@@ -75,17 +91,20 @@ class DocumentationTests(unittest.TestCase):
         self.assertIn('Source code', readme)
         self.assertIn('Developer mode', readme)
         self.assertRegex(readme, r'(?i)not.*Decky Store')
-        plain_readme = re.sub(r'\s+', ' ', readme)
-        self.assertIn('Non-Steam Games', plain_readme)
-        self.assertIn('Restart Steam now', plain_readme)
-        self.assertIn('Add to Steam', plain_readme)
-        self.assertIn('Steam Input', plain_readme)
-        self.assertIn('LB/RB', plain_readme)
-        self.assertIn('L1/R1', plain_readme)
+        for phrase in ('RecompLauncher', 'RomM', 'RetroDECK'):
+            self.assertIn(phrase, readme)
         guide = (ROOT / 'docs' / 'user-guide.md').read_text(encoding='utf-8')
-        self.assertIn('Steam Input', guide)
-        self.assertIn('LB/RB', guide)
-        self.assertIn('L1/R1', guide)
+        for phrase in (
+            'Steam Input',
+            'LB/RB',
+            'L1/R1',
+            'Non-Steam Games',
+            'Restart Steam now',
+            'Add to Steam',
+            'In Steam',
+            'Delete',
+        ):
+            self.assertIn(phrase, guide)
         self.assertIn('package_plugin.py', (ROOT / 'docs' / 'development.md').read_text(encoding='utf-8'))
         for name in ('README.md', 'docs/user-guide.md'):
             text = (ROOT / name).read_text(encoding='utf-8')
@@ -179,10 +198,12 @@ class DocumentationTests(unittest.TestCase):
         plain = lambda name: re.sub(r'\s+', ' ', (ROOT / name).read_text(encoding='utf-8'))
         readme = plain('README.md')
         guide = plain('docs/user-guide.md')
-        for text, name in ((readme, 'README.md'), (guide, 'user-guide.md')):
-            for phrase in ('Easy Install', 'Recomps', 'Emulated games', 'In Steam', 'Delete', 'RecompLauncher'):
-                with self.subTest(document=name, phrase=phrase):
-                    self.assertIn(phrase, text)
+        for phrase in ('Easy Install', 'Recomps', 'Emulated games', 'RecompLauncher'):
+            with self.subTest(document='README.md', phrase=phrase):
+                self.assertIn(phrase, readme)
+        for phrase in ('Easy Install', 'Recomps', 'Emulated games', 'In Steam', 'Delete', 'RecompLauncher'):
+            with self.subTest(document='docs/user-guide.md', phrase=phrase):
+                self.assertIn(phrase, guide)
         self.assertIn('/launcher/version.json', (ROOT / 'docs' / 'development.md').read_text(encoding='utf-8'))
         self.assertIn('onboarding', guide.lower())
 

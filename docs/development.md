@@ -442,6 +442,22 @@ profile support:
 Do not silently install unsupported profiles. Report a clear reason in snapshots
 so the QAM can show it.
 
+## Documentation style
+
+The README is a short landing page, not a changelog or implementation guide:
+
+- keep it focused on what the plugin is, a few user-facing highlights,
+  requirements, install steps and basic usage;
+- keep the Highlights list to at most about six short points;
+- put detailed behavior and troubleshooting in `docs/user-guide.md`,
+  compatibility details in `docs/compatibility.md`, internals in this file, and
+  changes in `CHANGELOG.md` / `docs/release-notes.md`;
+- do not repeat release notes, UI microcopy, sorting rules or implementation
+  details in the README.
+
+`tests/test_documentation.py` checks the README structure, links, screenshots,
+word count and highlight count.
+
 ## Testing
 
 The default suite uses synthetic data only:

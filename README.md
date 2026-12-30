@@ -1,6 +1,6 @@
 # RecompDeck
 
-**Install and update RecompLauncher recomps and play RomM games with native recomps or optional RetroDECK emulation from Decky Loader's Quick Access Menu.**
+**Install and update RecompLauncher recomps and play the games in your RomM library with native recomps or optional RetroDECK emulation from Decky Loader's Quick Access Menu.**
 
 RecompDeck is a Decky Loader plugin for Steam Game Mode with a first-run setup wizard and three tabs: **Updates**, **Install** and **Settings**. RecompLauncher is required; RomM and RetroDECK are optional.
 
@@ -25,11 +25,10 @@ RecompDeck is a Decky Loader plugin for Steam Game Mode with a first-run setup w
 ## Highlights
 
 - **Guided setup wizard**: installs or opens RecompLauncher (required), with optional RetroDECK and RomM steps you can skip and change later.
-- **Local and RomM games**: scans local ROM folders and/or your RomM library, and downloads selected RomM ROMs to your local ES-DE library with checksum verification.
-- **Recomps and emulation fallback**: filter Easy Install recomps, Non-Easy recomps and Emulated games; validate known ROM dumps; handle multi-disc and multi-game releases (including GSRecomp); optionally use RetroDECK when the matching emulator is installed.
-- **Updates and Steam shortcuts**: check for new releases, update while keeping saves and user files, manage installed recomps showing **In Steam** status through their actions menu, and create or refresh shortcuts in Steam's **Non-Steam Games** tab with artwork.
-- **Save Sync and firmware**: sync RetroDECK and recomp saves with RomM, and download firmware/BIOS files into RetroDECK with checksum verification.
-- **Controller-friendly QAM**: switch tabs with **LB/RB** (**L1/R1** on PlayStation) using Steam Input glyphs, with clear focus rings and an **Activity** panel for running and finished jobs.
+- **Local and RomM games**: scans local ROM folders and/or your RomM library, and downloads selected RomM ROMs to your local ES-DE library.
+- **Recomps and emulation fallback**: filter Easy Install recomps, Non-Easy recomps and Emulated games.
+- **Update your recomps with one click**: check for new releases and update while keeping your saves safe.
+- **Save Sync and firmware**: sync RetroDECK and recomp saves with RomM, and download firmware/BIOS files.
 
 See [compatibility and limitations](docs/compatibility.md) and the [user guide](docs/user-guide.md) for details.
 
@@ -38,7 +37,6 @@ See [compatibility and limitations](docs/compatibility.md) and the [user guide](
 - Linux x86_64 (SteamOS, Steam Deck or compatible desktop) with [Decky Loader](https://github.com/SteamDeckHomebrew/decky-loader) and Steam signed in once.
 - **RecompLauncher** installed and set up once (required). RecompDeck can download the official Linux AppImage if it is missing; if its first-run window does not appear in Game Mode, finish setup once in Desktop Mode.
 - A local ROM folder and/or an optional **RomM** server (RomM 5.4.1 or newer). **RetroDECK** is optional for emulation.
-- `7z`, `unsquashfs` or `zstd` only when a release or profile needs them. Python 3.11+ is only needed for development and tests.
 
 ## Install
 
@@ -52,8 +50,8 @@ RecompDeck is not currently listed in the Decky Store. Install it from a release
 ## Use
 
 1. **Setup**: complete the wizard (RecompLauncher required; RetroDECK and RomM optional).
-2. **Install**: expand a game, choose a recomp or **RetroDECK emulation**, confirm, and wait for the job. Afterwards choose **Restart Steam now** or later to load the shortcut.
-3. **Updates**: check for updates, read **Release notes**, update, and manage installed recomps via **Add to Steam** or the actions menu. **Emulated games** are listed separately.
+2. **Install**: expand a game, choose a recomp or **RetroDECK emulation**, confirm, and wait for the job to finish.
+3. **Updates**: check for updates, read **Release notes**, update, and manage installed recomps via the actions menu. **Emulated games** are listed separately.
 4. **Settings**: manage RomM, Save Sync, Firmware & BIOS, RetroDECK, RecompLauncher, local ROM folders and cleanup.
 5. **Activity**: running jobs appear under **Active job** with **Cancel**; recent results stay under **Activity**.
 
