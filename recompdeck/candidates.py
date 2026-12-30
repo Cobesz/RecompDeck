@@ -285,12 +285,16 @@ def _configured_game_ids(entry: Optional[dict]) -> set[str]:
 
 
 def _rom_word_sets(rom: dict) -> list[set[str]]:
-    out: list[set[str]] = []
-    for raw in (str(rom.get("title") or ""), Path(str(rom.get("path") or "")).stem):
-        have = set(roms.words(raw))
-        if have and have not in out:
-            out.append(have)
-    return out
+    return roms.identity_word_sets(rom)
+
+
+# Metadata suffixes that do not turn a ROM into another game. Subtitle words
+# or sequel numbers are deliberately not in this set: "Golden Sun" must not
+# claim "Golden Sun: The Lost Age".
+_PACK_ROM_METADATA = {
+    "cd", "disc", "disk", "part", "side", "track", "vol", "volume",
+    "rev", "revision", "ver", "version", "edition",
+}
 
 
 def _game_rom_score(game_name: str, rom: dict) -> float:
@@ -301,9 +305,8 @@ def _game_rom_score(game_name: str, rom: dict) -> float:
     for have in _rom_word_sets(rom):
         if have == target:
             return 2.0
-        shared = len(target & have)
-        if shared:
-            score = shared / len(target | have)
+        if target <= have and (have - target) <= _PACK_ROM_METADATA:
+            score = 1.0 + len(target) / len(have)
             if score > best:
                 best = score
     return best
@@ -363,7 +366,6 @@ def _pack_candidates(
     # matches win; the older fuzzy matcher is only a fallback for ROM names
     # carrying extra edition words.
     assigned: dict[str, list[dict]] = {g[0].id: [] for g in groups}
-    scored_any = False
     exact_assigned: set[str] = set()
     # Exact title matches claim a ROM first (e.g. The Lost Age's ROM cannot belong
     # to the first game merely because both begin with "Golden Sun").
@@ -371,7 +373,6 @@ def _pack_candidates(
         path_key = str(rom.get("path") or "")
         exact = [g[0].id for g in groups if _game_title_matches(g[0].name, rom)]
         if exact:
-            scored_any = True
             exact_assigned.add(path_key)
             for game_id in exact:
                 assigned[game_id].append(rom)
@@ -381,14 +382,8 @@ def _pack_candidates(
         scores = [(_game_rom_score(g[0].name, rom), g[0].id) for g in groups]
         best = max((score for score, _gid in scores), default=0.0)
         if best >= 0.5:
-            scored_any = True
             chosen_id = next(gid for score, gid in scores if abs(score - best) < 1e-9)
             assigned[chosen_id].append(rom)
-    if not scored_any:
-        for group in groups:
-            lead = group[0]
-            assigned[lead.id] = [r for r in origin_roms if roms.matches(lead.name, r)]
-    # A game with no title match but no unique inputs can share the release's main input.
     app_found = roms.files_of(app, roms_list)
     outputs: list[dict] = []
     for group in groups:
@@ -396,12 +391,13 @@ def _pack_candidates(
         for entry_spec in group:
             matched = assigned.get(group[0].id, [])
             unique_ids = {i for i in entry_spec.inputs if profile.input(i) is not None}
-            if unique_ids:
-                if matched:
-                    candidates_for_group.append((entry_spec, matched))
-            else:
-                pool = app_found or origin_roms
-                candidates_for_group.append((entry_spec, pool))
+            if matched:
+                candidates_for_group.append((entry_spec, matched))
+            elif not unique_ids and app_found:
+                # A shared-input pack game without its own title match may only
+                # use ROMs that match the release's own title, never every ROM
+                # of the same console/origin.
+                candidates_for_group.append((entry_spec, app_found))
         if not candidates_for_group:
             continue
         chosen_game, game_found = candidates_for_group[0]
@@ -420,7 +416,7 @@ def _pack_candidates(
         if main_spec is None:
             continue
         unique_game_inputs = {i for i in chosen_game.inputs if profile.input(i) is not None}
-        source_for_main = game_found if main_spec.id in unique_game_inputs else origin_roms
+        source_for_main = game_found
         available_found, rejected_found = _filter_dump_items(main_spec, source_for_main)
         used: set[str] = set()
         main_matches = _matches_for_input(main_spec, available_found, aux_files, used, main=True)

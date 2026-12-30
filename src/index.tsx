@@ -51,6 +51,11 @@ type Job = {
   cancel_requested: boolean;
   log_tail: string[];
   result: Record<string, unknown>;
+  transfer?: {
+    done: number;
+    total: number;
+    bytes_per_second: number;
+  } | null;
 };
 
 type Installed = {
@@ -651,6 +656,56 @@ function humanSize(bytes: number | null | undefined): string {
     i += 1;
   }
   return i === 0 ? `${Math.round(value)} ${units[i]}` : `${value.toFixed(1)} ${units[i]}`;
+}
+
+function transferText(transfer: Job["transfer"]): string {
+  if (!transfer) return "";
+  const done = transfer.done > 0 ? humanSize(transfer.done) || "0 B" : "0 B";
+  const total = transfer.total > 0 ? humanSize(transfer.total) : "";
+  const size = total ? `${done} / ${total}` : done;
+  const speed =
+    transfer.bytes_per_second > 0 ? `${humanSize(transfer.bytes_per_second)}/s` : "";
+  return speed ? `${size} · ${speed}` : size;
+}
+
+const PHASE_LABELS: Record<string, string> = {
+  apply: "Installing",
+  delete: "Removing files",
+  download: "Downloading",
+  extract: "Extracting",
+  install: "Installing",
+  metadata: "Checking",
+  prepare: "Preparing",
+  release: "Checking release",
+  restore: "Restoring saves",
+  save: "Downloading save",
+  scan: "Scanning",
+  setup: "Setting up",
+  shortcut: "Creating launcher",
+  snapshot: "Preparing snapshot",
+  steam: "Updating Steam",
+  unpack: "Extracting",
+  upload: "Uploading",
+};
+
+function phaseLabel(phase: string): string {
+  if (!phase) return "Working";
+  return PHASE_LABELS[phase] || phase;
+}
+
+function jobDetailText(job: Job): string {
+  const message = job.message && job.message !== job.error ? job.message : "";
+  if (job.state === "running") {
+    const transfer = transferText(job.transfer);
+    if (transfer) return transfer;
+  }
+  if (!message) return "";
+  if (job.state === "running") {
+    const label = phaseLabel(job.phase).toLowerCase();
+    const plain = message.replace(/[.…]+$/g, "").trim().toLowerCase();
+    if (plain === label) return "";
+  }
+  return message;
 }
 
 function compactNumber(value: number | null | undefined): string {
@@ -2297,7 +2352,12 @@ function SetupWizard({
                 : job.kind}
           </b>
           <div style={muted}>
-            {job.phase || job.message || "Working..."} · {Math.round(job.progress * 100)}%
+            {job.state === "running"
+              ? `${phaseLabel(job.phase)} · ${Math.round(job.progress * 100)}%`
+              : job.state === "queued"
+                ? "Queued"
+                : phaseLabel(job.phase)}{" "}
+            {jobDetailText(job) ? ` — ${jobDetailText(job)}` : ""}
           </div>
           <div style={{ margin: "5px 0" }}>
             <ProgressBar nProgress={job.progress * 100} focusable={false} />
@@ -3101,13 +3161,13 @@ function JobView({
         {job.state === "queued"
           ? "Queued"
           : job.state === "running"
-            ? `${job.phase || "running"} · ${Math.round(job.progress * 100)}%`
+            ? `${phaseLabel(job.phase)} · ${Math.round(job.progress * 100)}%`
             : job.state === "done"
               ? "Done"
               : job.state === "cancelled"
                 ? "Cancelled"
                 : "Error"}
-        {job.message && job.message !== job.error ? ` — ${job.message}` : ""}
+        {jobDetailText(job) ? ` — ${jobDetailText(job)}` : ""}
       </div>
       {active && (
         <div style={{ margin: "6px 0" }}>

@@ -34,6 +34,17 @@ class RomMatchTests(unittest.TestCase):
         self.assertTrue(roms.fits({"path": "x.nup", "system": "switch2"}, "switch2"))
         self.assertFalse(roms.fits({"path": "x.iso", "system": ""}, "n64"))
 
+    def test_conflicting_romm_title_and_filename_do_not_match_track_as_another_game(self):
+        rom = {
+            "path": "romm://44/Breath of Fire III (USA) (Track 2).bin",
+            "name": "Breath of Fire III (USA) (Track 2).bin",
+            "title": "Resident Evil 2",
+            "system": "ps1",
+        }
+        self.assertTrue(roms.matches("Resident Evil 2", rom))
+        self.assertFalse(roms.matches("Breath of Fire III", rom))
+        self.assertEqual(roms.identity_word_sets(rom), [{"resident", "evil", "2"}])
+
     def test_best_match_prefers_game_over_update_and_us_region(self):
         app = {"id": "game", "game": "Game", "origin": "snes"}
         found = roms.files_of(

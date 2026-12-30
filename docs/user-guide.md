@@ -304,6 +304,10 @@ Select a game to expand it. The expanded view has two sections:
   RecompLauncher downloads, RetroDECK Flatpak installation, recomp
   installs/updates, Steam actions, emulated game additions/removals, save
   transfers, firmware downloads and deletes.
+- During a download the status line shows transferred size and a calm recent
+  transfer speed (for example `123.4 / 250.0 MB · 18.6 MB/s`). Once the
+  download finishes, the speed disappears and the same line shows only the
+  current stage and progress, such as Extracting, Installing or Setting up.
 - Finished failures stay in **Activity** at the bottom of the page, with
   **Clear finished** to remove completed, failed and cancelled entries. Active
   jobs remain at the top and continue running.

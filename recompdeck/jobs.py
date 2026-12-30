@@ -30,6 +30,7 @@ class Job:
     cancel_requested: bool = False
     log: list[str] = field(default_factory=list)
     result: dict = field(default_factory=dict)
+    transfer: Optional[dict] = None
     cancel_event: threading.Event = field(default_factory=threading.Event)
 
     def to_dict(self, *, include_log: bool = False) -> dict:
@@ -48,6 +49,7 @@ class Job:
             "cancel_requested": self.cancel_requested,
             "log_tail": self.log[-10:],
             "result": self.result,
+            "transfer": self.transfer,
         }
         if include_log:
             out["log"] = self.log
@@ -59,16 +61,62 @@ class JobContext:
         self.job = job
         self.manager = manager
         self.cancel_event = job.cancel_event
+        self._transfer_samples: list[tuple[float, int]] = []
 
     def check_cancel(self) -> None:
         if self.cancel_event.is_set():
             raise Cancelled("Job cancelled.")
 
     def phase(self, phase: str, message: str = "") -> None:
-        self.manager._update(self.job, phase=phase, message=message or self.job.message, progress=self.job.progress)
+        self._transfer_samples.clear()
+        self.manager._update(
+            self.job,
+            phase=phase,
+            message=message or self.job.message,
+            progress=self.job.progress,
+            transfer=None,
+        )
 
     def progress(self, fraction: float, message: Optional[str] = None) -> None:
         patch: dict[str, Any] = {"progress": max(0.0, min(1.0, float(fraction)))}
+        if message is not None:
+            patch["message"] = message
+        self.manager._update(self.job, **patch)
+
+    def download_progress(
+        self,
+        done: int,
+        total: int,
+        *,
+        fraction: Optional[float] = None,
+        message: Optional[str] = None,
+    ) -> None:
+        """Report a download's byte counters and a steady recent transfer speed."""
+        done_value = max(0, int(done))
+        total_value = max(0, int(total))
+        if fraction is None:
+            fraction = (done_value / total_value) if total_value else 0.0
+        now = time.monotonic()
+        samples = self._transfer_samples
+        samples.append((now, done_value))
+        # Keep a short sliding window so the speed stays calm but still reacts
+        # when the connection gets faster or slower.
+        while len(samples) > 1 and now - samples[0][0] > 2.0:
+            samples.pop(0)
+        speed = 0.0
+        if len(samples) >= 2:
+            elapsed = samples[-1][0] - samples[0][0]
+            moved = samples[-1][1] - samples[0][1]
+            if elapsed >= 0.2 and moved > 0:
+                speed = moved / elapsed
+        patch: dict[str, Any] = {
+            "progress": max(0.0, min(1.0, float(fraction))),
+            "transfer": {
+                "done": done_value,
+                "total": total_value,
+                "bytes_per_second": round(speed),
+            },
+        }
         if message is not None:
             patch["message"] = message
         self.manager._update(self.job, **patch)

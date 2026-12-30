@@ -1,10 +1,10 @@
-Recomps that RecompLauncher marks Easy Install no longer show as Unsupported in RecompDeck.
+RecompDeck now shows only relevant recomp options, includes Longshot for the Ocarina of Time Switch 2 remake, and shows calm download speed while downloading.
 
 ## What's changed
 
-- Required `prepare.options` now work with their defaults, license toggles and OS/GPU filters; the QAM requires them before installing.
-- `into`/`name` input placement, legacy `game.update`, old per-game Switch key fields and the shared Wii U common key are supported.
-- RomM zip downloads verify composite archive hashes using RomM's member metadata, fixing the GSRecomp SHA-1 checksum error for zipped ROMs.
-- Easy Install detection now matches RecompLauncher more closely while preserving each game's files and library.
+- Merge versioned `apps_min` catalog entries so Forgejo recomps such as Longshot and Hookshot are visible again.
+- Shared-input multi-game packs only match their own game titles, so unrelated Polygonizer, reModel, ZX Recomp and Donkey Kong Country options no longer appear under Golden Sun, CIMA, Dragon Ball Z: Attack of the Saiyans or Baten Kaitos.
+- Pack and title matching no longer confuses a game with its sequel or attaches a recomp to another game through a conflicting RomM title.
+- Active downloads show transferred size and recent speed; afterwards only the current stage and progress remain.
 
-Install or update the plugin ZIP from **Assets** (not **Source code**), through Decky Loader. See the [user guide](user-guide.md) for setup and usage. RecompLauncher remains required and existing library data is unchanged.
+Install or update the plugin ZIP from **Assets** (not **Source code**), through Decky Loader. See the [user guide](user-guide.md). RecompLauncher remains required; existing library data is unchanged.

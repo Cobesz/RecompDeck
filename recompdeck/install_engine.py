@@ -833,7 +833,7 @@ class InstallEngine:
 
         def on_progress(done: int, total: int) -> None:
             frac = (done / total) if total else 0.0
-            ctx.progress(frac, f"Downloading: {done / (1024 * 1024):.1f} MB")
+            ctx.download_progress(done, total, fraction=frac)
 
         ctx.progress(0.0, "Downloading...")
         got_sha, got_size = self.http.download(

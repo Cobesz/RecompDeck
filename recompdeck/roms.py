@@ -98,6 +98,26 @@ def names_a_sequel(name: str, want: list[str]) -> bool:
     return False
 
 
+def identity_word_sets(rom: dict) -> list[set[str]]:
+    """Word sets that identify a ROM, dropping a filename that contradicts its title."""
+    title = str(rom.get("title") or "")
+    stem = Path(str(rom.get("path") or "")).stem
+    title_words = words(title)
+    path_words = words(stem)
+    out: list[set[str]] = []
+    if title_words:
+        out.append(set(title_words))
+    # A RomM entry can carry a title that differs from its file name. Both are
+    # useful when they describe the same game, but when they share no words at
+    # all the metadata title wins and the stray file name must not match a
+    # different game (for example a mislabelled multi-track disc).
+    if path_words and (not title_words or set(path_words) & set(title_words)):
+        path_set = set(path_words)
+        if path_set not in out:
+            out.append(path_set)
+    return out
+
+
 def matches(game: str, rom: dict) -> bool:
     want = words(game)
     if not want:
@@ -112,10 +132,16 @@ def matches(game: str, rom: dict) -> bool:
             rest = want[len(prefix_words) :]
             if rest and rest not in variants:
                 variants.append(rest)
-    have = words(str(rom.get("title") or ""))
-    path = Path(str(rom.get("path") or ""))
-    stem = path.stem
-    file_words = words(stem)
+    title = str(rom.get("title") or "")
+    stem = Path(str(rom.get("path") or "")).stem
+    title_words = words(title)
+    path_words = words(stem)
+    pools: list[tuple[list[str], str]] = []
+    if title_words:
+        pools.append((title_words, title))
+    if path_words and (not title_words or set(path_words) & set(title_words)):
+        if not pools or path_words != title_words:
+            pools.append((path_words, stem))
     hit = lambda w, h: h == w or (len(w) > 4 and h.startswith(w) and len(h) - len(w) <= 2)
 
     def all_match(pool: list[str], target: list[str]) -> bool:
@@ -123,11 +149,10 @@ def matches(game: str, rom: dict) -> bool:
             sum(1 for h in pool if any(hit(w, h) for w in target)) * 2 >= len(pool)
         )
 
-    for target in variants:
-        if all_match(have, target) and not names_a_sequel(str(rom.get("title") or ""), target):
-            return True
-        if all_match(file_words, target) and not names_a_sequel(stem, target):
-            return True
+    for pool, text in pools:
+        for target in variants:
+            if all_match(pool, target) and not names_a_sequel(text, target):
+                return True
     return False
 
 

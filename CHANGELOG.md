@@ -1,5 +1,22 @@
 # Changelog
 
+## v0.7.5 — Fix unrelated recomp options, show Longshot and download speed
+
+- Merge RecompLauncher's versioned `apps_min` catalog entries (while skipping
+  removed and Android-only chunks), so newer Forgejo-based recomps such as
+  Longshot for the Ocarina of Time Switch 2 remake appear and resolve releases.
+- Fix multi-game pack matching so shared-input packs only attach games whose
+  title actually matches a ROM. Unrelated Polygonizer, reModel, ZX Recomp and
+  Country-Box options no longer appear under Golden Sun, CIMA: The Enemy,
+  Dragon Ball Z: Attack of the Saiyans, Baten Kaitos and similar games.
+- Tighten pack title matching so `Golden Sun` cannot claim `The Lost Age`, and
+  ignore a RomM filename that contradicts its title so a mislabelled track does
+  not attach one game's recomp to another game.
+- Show download speed and transferred/total size in the Active job status line
+  using a calm 2-second average. When the download completes the speed is
+  removed, leaving only readable stage names and progress; setup messages such
+  as the current build label remain visible without duplicating the stage.
+
 ## v0.7.4 — Support RecompLauncher Easy Install profiles and RomM archives
 
 - Support required `prepare.options` (including defaults, license acceptance,

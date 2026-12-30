@@ -137,6 +137,42 @@ class HttpCacheTests(unittest.TestCase):
         )
         self.assertEqual(cat["apps"][0]["repo"], "forgejo:git.example.org/Owner/Game")
 
+    def test_normalize_catalog_merges_versioned_apps_min(self):
+        cat = normalize_catalog(
+            {
+                "apps": [{"id": "base", "repo": "Owner/Base", "host": "github"}],
+                "apps_min": [
+                    {
+                        "min": "99.0.0",
+                        "apps": [{"id": "android-only", "repo": "Owner/Android", "host": "github"}],
+                    },
+                    {
+                        "min": "0.90.0-beta.44",
+                        "apps": [
+                            {
+                                "id": "longshot",
+                                "repo": "git.magicbean.dev/MagicBeanDev/Longshot",
+                                "host": "forgejo",
+                                "game": "The Legend of Zelda: Ocarina of Time",
+                            },
+                            {"id": "base", "repo": "Owner/Duplicate", "host": "github"},
+                        ],
+                    },
+                    {
+                        "min": "0.90.0-beta.27",
+                        "gone": True,
+                        "apps": [{"id": "removed", "repo": "Owner/Removed", "host": "github"}],
+                    },
+                ],
+            }
+        )
+        ids = [app["id"] for app in cat["apps"]]
+        self.assertEqual(ids, ["base", "longshot"])
+        self.assertEqual(
+            cat["apps"][1]["repo"],
+            "forgejo:git.magicbean.dev/MagicBeanDev/Longshot",
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

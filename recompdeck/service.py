@@ -1846,7 +1846,12 @@ class RecompService:
 
                 def on_progress(done: int, total: int) -> None:
                     fraction = (done / total) if total else 0.0
-                    ctx.progress(0.05 + 0.4 * fraction, f"Downloading {request['filename']} from RomM...")
+                    ctx.download_progress(
+                        done,
+                        total,
+                        fraction=0.05 + 0.4 * fraction,
+                        message=f"Downloading {request['filename']} from RomM...",
+                    )
 
                 local_path = romm_downloads.download_rom_path(
                     client,
@@ -1905,9 +1910,11 @@ class RecompService:
 
                                 def on_save_progress(done: int, total: int) -> None:
                                     fraction = (done / total) if total else 0.0
-                                    ctx.progress(
-                                        0.35 + 0.1 * fraction,
-                                        "Downloading newest RomM save...",
+                                    ctx.download_progress(
+                                        done,
+                                        total,
+                                        fraction=0.35 + 0.1 * fraction,
+                                        message="Downloading newest RomM save...",
                                     )
 
                                 auto_save = saves_lib.download_save(
@@ -2315,7 +2322,12 @@ class RecompService:
 
             def on_progress(done: int, total: int) -> None:
                 fraction = (done / total) if total else 0.0
-                ctx_job.progress(0.05 + 0.85 * fraction, "Downloading save from RomM...")
+                ctx_job.download_progress(
+                    done,
+                    total,
+                    fraction=0.05 + 0.85 * fraction,
+                    message="Downloading save from RomM...",
+                )
 
             result = saves_lib.download_save(
                 client,
@@ -2796,7 +2808,12 @@ class RecompService:
 
                 def on_progress(done: int, total: int) -> None:
                     fraction = (done / total) if total else 0.0
-                    ctx.progress(0.05 + 0.55 * fraction, "Downloading save snapshot from RomM...")
+                    ctx.download_progress(
+                        done,
+                        total,
+                        fraction=0.05 + 0.55 * fraction,
+                        message="Downloading save snapshot from RomM...",
+                    )
 
                 recomp_saves.download_snapshot(
                     client,
@@ -3344,9 +3361,11 @@ class RecompService:
 
             def on_progress(done: int, total: int) -> None:
                 fraction = (done / total) if total else 0.0
-                ctx_job.progress(
-                    0.05 + 0.9 * fraction,
-                    f"Downloading {row.get('file_name') or 'firmware'}...",
+                ctx_job.download_progress(
+                    done,
+                    total,
+                    fraction=0.05 + 0.9 * fraction,
+                    message=f"Downloading {row.get('file_name') or 'firmware'}...",
                 )
 
             try:
@@ -3981,7 +4000,12 @@ class RecompService:
 
                     def on_progress(done: int, total: int, index: int = index, label: str = label) -> None:
                         fraction = (index + ((done / total) if total else 0.0)) / total_refs
-                        ctx.progress(min(0.49, fraction * 0.5), f"Downloading {label} from RomM...")
+                        ctx.download_progress(
+                            done,
+                            total,
+                            fraction=min(0.49, fraction * 0.5),
+                            message=f"Downloading {label} from RomM...",
+                        )
 
                     ctx.phase("download", f"Downloading {label} from RomM...")
                     ctx.progress(min(0.49, (index / total_refs) * 0.5), f"Downloading {label} from RomM...")
@@ -4252,7 +4276,12 @@ class RecompService:
 
             def on_progress(done: int, total: int) -> None:
                 fraction = (done / total) if total else 0.0
-                ctx.progress(min(0.99, fraction), f"Downloading RecompLauncher {info['version']}...")
+                ctx.download_progress(
+                    done,
+                    total,
+                    fraction=min(0.99, fraction),
+                    message=f"Downloading RecompLauncher {info['version']}...",
+                )
 
             result = launcher.install_launcher(
                 self.http,
