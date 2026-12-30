@@ -1,5 +1,15 @@
 # Changelog
 
+## v0.7.7 — Cleaner install rows and earlier update-age warning
+
+- Remove RetroDECK emulator availability pills from collapsed Install rows.
+  Missing emulator or RetroDECK setup details appear only inside the expanded
+  RetroDECK emulation section when emulation options are enabled, while ready
+  emulation still shows its green status there.
+- Warn about older recomp releases from one month instead of twelve months:
+  under 30 days stays `Updated X days ago`; 30 days or more turns into the
+  amber `Last update X month(s) ago` / `Last update X year(s) ago` label.
+
 ## v0.7.6 — Show last update and use recommended recomp sorting
 
 - Show the latest release age on downloadable recomp options in the existing

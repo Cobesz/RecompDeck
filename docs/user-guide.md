@@ -184,10 +184,13 @@ Local matches are preferred by default.
   **Show more** continues for very large libraries.
 - Recomp options and their details show community stats when available: the
   download count, the RecompLauncher playability score with its number of
-  ratings, and when the latest release was published (with a soft warning after
-  12 months without an update). Within a game, options are sorted Easy
+  ratings, and when the latest release was published (with a soft warning from
+  one month without an update). Within a game, options are sorted Easy
   Install/supported first, then playability, downloads, most recent update and
   name.
+- RetroDECK emulator availability is shown inside the expanded RetroDECK
+  emulation section when **Emulated games** or **Show all** is enabled, keeping
+  the collapsed game list focused on recomp information.
 
 Select a game to expand it. The expanded view has two sections:
 
@@ -269,9 +272,10 @@ Select a game to expand it. The expanded view has two sections:
   installed in RetroDECK. RecompDeck reads ES-DE's `es_systems.xml`
   commands, `es_find_rules.xml`, bundled RetroDECK components and installed
   cores/emulators. If no emulator is installed for that system, or ES-DE does not
-  declare it, the game shows **Emulator not installed** and there is no
-  **Add to Steam with RetroDECK** button. A file type the ES-DE system does not
-  accept shows the file-type limitation instead.
+  declare it, the expanded RetroDECK emulation section explains that no emulator
+  is installed in RetroDECK and there is no **Add to Steam with RetroDECK**
+  button; the collapsed game list stays clean. A file type the ES-DE system does
+  not accept shows the file-type limitation instead.
 - When available, the section shows the selected ROM, RetroDECK system and size.
   If several matches exist, use **Change ROM**.
 - **Add to Steam with RetroDECK** asks for confirmation first. RecompDeck then

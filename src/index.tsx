@@ -759,8 +759,8 @@ function updatedLabel(releasedAt: string | null | undefined): {
     };
   }
   return {
-    text: `Updated ${months} month${months === 1 ? "" : "s"} ago`,
-    stale: false,
+    text: `Last update ${months} month${months === 1 ? "" : "s"} ago`,
+    stale: true,
   };
 }
 
@@ -877,11 +877,6 @@ const unsupportedPillStyle = {
   ...pillStyle,
   background: "rgba(255,107,107,0.16)",
   color: "#ffb4ab",
-};
-const warningPillStyle = {
-  ...pillStyle,
-  background: "rgba(255,178,83,0.16)",
-  color: "#ffd08a",
 };
 const choiceBoxStyle = {
   marginTop: 8,
@@ -4400,11 +4395,6 @@ function Content() {
                           game.has_non_easy_recomp && (
                             <span style={manualPillStyle}>Non-Easy recomp</span>
                           )}
-                        {!game.emulator_available && (
-                          <span style={warningPillStyle}>
-                            {game.emulator_label || "Emulator not installed"}
-                          </span>
-                        )}
                       </div>
                       <div
                         style={{
@@ -4867,19 +4857,9 @@ function Content() {
                           <b style={{ fontSize: 12, color: "#eaf2f8" }}>
                             RetroDECK emulation · fallback
                           </b>
-                          <span
-                            style={
-                              retrodeckReady && game.emulator_available
-                                ? easyPillStyle
-                                : warningPillStyle
-                            }
-                          >
-                            {!retrodeckInstalled
-                              ? "RetroDECK not installed"
-                              : !retrodeckReady
-                                ? "RetroDECK setup needed"
-                                : game.emulator_label}
-                          </span>
+                          {retrodeckReady && game.emulator_available && (
+                            <span style={easyPillStyle}>{game.emulator_label}</span>
+                          )}
                         </div>
                         <div style={{ ...muted, marginBottom: 6 }}>
                           Optional fallback when no recomp is available.

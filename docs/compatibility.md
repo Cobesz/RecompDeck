@@ -121,8 +121,9 @@ Recomp cards show download
 counts and RecompLauncher playability scores/rating counts when available. RetroDECK emulation
 is only offered when ES-DE declares the game's system and the emulator referenced
 by its `<command>` is actually installed (from ES-DE `es_find_rules.xml`,
-RetroDECK components, external components or RetroArch cores); otherwise the game
-shows **Emulator not installed** and the backend refuses that emulation request.
+RetroDECK components, external components or RetroArch cores); otherwise the
+expanded RetroDECK emulation section explains that the emulator is not installed
+and the backend refuses that emulation request.
 
 ### Multi-ROM games, multi-game packs and GSRecomp
 

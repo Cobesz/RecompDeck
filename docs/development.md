@@ -371,8 +371,8 @@ grouped games with source labels (`Local`, `RomM`, or both), platform metadata,
 matching recomps filtered by Easy Install vs non-Easy, hidden installed
 games/shortcuts and per-system emulator status. The QAM shows compact game rows
 that expand into a Recomp choice list (each option labelled **Easy Install**,
-**Manual** or **Unsupported**) and a RetroDECK emulation choice that is disabled
-with **Emulator not installed** when `emulator_available` is false. It keeps
+**Manual** or **Unsupported**) and a RetroDECK emulation choice that explains inside the expanded
+section why emulation is unavailable when `emulator_available` is false. It keeps
 progressive **Show more** batches, ROM switching, `prepare.options` toggles and a
 confirmation dialog before `Install & add to Steam` or `Add to Steam with
 RetroDECK`. After the job completes with `steam_restart_required`, the frontend
