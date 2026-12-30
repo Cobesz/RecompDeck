@@ -1067,6 +1067,24 @@ class ServiceRetroDeckInstallTests(unittest.TestCase):
         self.assertEqual(emulated["mode"], "emulation")
         self.assertEqual([item["name"] for item in emulated["items"]], ["Alpha Quest"])
         self.assertEqual(emulated["items"][0]["recomps"], [])
+        checkbox = service.list_install_games(
+            show_easy=True, show_non_easy=False, show_emulation=False
+        )
+        self.assertEqual(checkbox["category_counts"], {"easy": 1, "non_easy": 1, "emulation": 1})
+        self.assertEqual(checkbox["available_total"], 2)
+        self.assertEqual(checkbox["hidden_count"], 1)
+        self.assertEqual([item["name"] for item in checkbox["items"]], ["Alpha Quest"])
+        self.assertEqual([r["id"] for r in checkbox["items"][0]["recomps"]], ["easy"])
+        non_easy_only = service.list_install_games(
+            show_easy=False, show_non_easy=True, show_emulation=False
+        )
+        self.assertEqual([r["id"] for r in non_easy_only["items"][0]["recomps"]], ["manual", "broken"])
+        self.assertEqual(non_easy_only["items"][0]["hidden_easy_recomps"], 1)
+        show_all = service.list_install_games(
+            show_easy=True, show_non_easy=True, show_emulation=True
+        )
+        self.assertEqual(show_all["total"], 2)
+        self.assertEqual(show_all["hidden_count"], 0)
 
 
 class ServiceEmulationTests(unittest.TestCase):

@@ -3,7 +3,7 @@ import unittest
 import zlib
 from pathlib import Path
 
-from recompdeck import candidates, dumpcheck
+from recompdeck import candidates, dumpcheck, manifest, roms
 
 
 class DumpCheckTests(unittest.TestCase):
@@ -68,6 +68,75 @@ class DumpCheckTests(unittest.TestCase):
         self.assertEqual(dumpcheck.check_romm_entry(bad_entry, self.dumps).status, "mismatch")
         unknown_entry = {"size": len(self.data), "romm_hashes": {}}
         self.assertEqual(dumpcheck.check_romm_entry(unknown_entry, self.dumps).status, "unknown")
+
+    def test_leading_possessive_title_matches_short_rom_name(self):
+        self.assertTrue(
+            roms.matches(
+                "Disney's Aladdin",
+                {"title": "Aladdin (U) [!]", "path": "/roms/Aladdin (U) [!].smc", "system": "snes"},
+            )
+        )
+        self.assertFalse(
+            roms.matches(
+                "Disney's Aladdin",
+                {"title": "Aladdin 2", "path": "/roms/Aladdin 2.smc", "system": "snes"},
+            )
+        )
+
+    def test_catalog_ours_profile_is_used_for_easy_setup(self):
+        entry = {
+            "id": "dusklight",
+            "tag": "v2.0.3",
+            "ours": {
+                "tag": "v2.0.3",
+                "profile": {
+                    "format": 1,
+                    "game": {"kind": "iso", "label": "Your disc image"},
+                    "start": {"program": ["game"], "args": ["--dvd", "{game}"]},
+                },
+            },
+        }
+        raw = manifest.manifest_from_catalog(entry, "v2.0.3")
+        self.assertIsInstance(raw, dict)
+        profile = manifest.parse_profile(raw)
+        self.assertTrue(profile.easy_setup())
+        self.assertIsNone(profile.install_blocker())
+
+    def test_candidate_includes_downloads_and_playability_stats(self):
+        app = {
+            "id": "statsgame",
+            "name": "Stats Game",
+            "game": "Aladdin",
+            "origin": "snes",
+            "repo": "acme/statsgame",
+            "systems": ["linux"],
+            "assets": {"linux": "Stats-*-linux.zip"},
+            "downloads": 1699088,
+            "launcher": {
+                "format": 1,
+                "game": {"kind": "iso", "label": "ROM"},
+                "start": {"program": ["game"]},
+            },
+        }
+        rom = {
+            "path": "romm://1/Aladdin (U) [!].smc",
+            "name": "Aladdin (U) [!].smc",
+            "title": "Disney's Aladdin",
+            "system": "snes",
+            "size": 12,
+            "source": "romm",
+            "romm_id": 1,
+        }
+        found = candidates.find_candidates(
+            {"apps": [app]},
+            [rom],
+            set(),
+            play_scores={"statsgame": {"score": 99, "score_n": 1334, "all": 97}},
+        )
+        self.assertEqual(len(found), 1)
+        self.assertEqual(found[0]["downloads"], 1699088)
+        self.assertEqual(found[0]["play_score"], 99)
+        self.assertEqual(found[0]["play_score_count"], 1334)
 
     def test_candidates_select_matching_dump_and_explain_mismatch(self):
         expected = f"{zlib.crc32(self.data) & 0xFFFFFFFF:08x}"

@@ -60,6 +60,21 @@ def normalize_catalog(raw: Any) -> dict:
     return cat
 
 
+def load_launcher_play_scores(launcher_data_dir: Optional[Path]) -> dict:
+    """Read RecompLauncher's cached PC playability scores (score, ratings, verdicts)."""
+    if not launcher_data_dir:
+        return {}
+    path = Path(launcher_data_dir) / "cache" / "play-scores.json"
+    try:
+        raw = read_json(path)
+    except (OSError, ValueError):
+        return {}
+    if not isinstance(raw, dict):
+        return {}
+    pc = raw.get("pc")
+    return pc if isinstance(pc, dict) else {}
+
+
 def app_by_id(catalog: dict, app_id: str) -> Optional[dict]:
     for app in catalog.get("apps", []):
         if isinstance(app, dict) and app.get("id") == app_id:

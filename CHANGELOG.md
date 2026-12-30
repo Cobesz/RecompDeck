@@ -1,5 +1,24 @@
 # Changelog
 
+## v0.6.5 — Show all recomp options, checkbox filters and community stats
+
+- Fix hidden recomp options: read RecompLauncher profiles from `ours.profile`
+  when `launcher` is absent, so Dusklight and similar recomps are recognised as
+  Easy Install; match ROM titles that omit a leading possessive/brand (for
+  example `Disney's Aladdin` with `Aladdin (U) [!].smc`), recovering Aladdin
+  (AgrabahPort) from local scans.
+- Load 100 games per Install page (backend cap 200) so options like Vagrant
+  Story are visible without searching; `Show more` continues for huge lists.
+- Replace the Install filter modes with checkboxes: **Easy Install recomps**
+  (on by default), **Non-Easy recomps**, **Emulated games** and **Show all**.
+  Each option shows how many games it hides and a total hidden count is shown.
+- Show community stats on recomp options and details: download count and the
+  RecompLauncher playability score with its number of ratings.
+- Fix RomM `.zip` downloads when RomM reports the checksum of the ROM inside
+  the archive (for example CIMA: The Enemy). RecompDeck verifies the inner ROM
+  entry safely and reuses an existing matching zip; mismatches are still
+  rejected.
+
 ## v0.6.4 — Free downloaded ROMs on removal and add cleanup leftovers
 
 - Removing an emulated game now deletes its RomM-downloaded ROM file when no

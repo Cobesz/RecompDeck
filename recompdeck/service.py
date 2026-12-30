@@ -21,7 +21,7 @@ from . import (
     saves as saves_lib,
 )
 from .candidates import find_candidates
-from .catalog import CatalogData, CatalogService, app_by_id, normalize_catalog
+from .catalog import CatalogData, CatalogService, app_by_id, load_launcher_play_scores, normalize_catalog
 from .errors import (
     BusyError,
     Cancelled,
@@ -240,6 +240,7 @@ class RecompService:
         self.jobs = JobManager()
         self._lock = threading.RLock()
         self._last_catalog: Optional[CatalogData] = None
+        self._play_scores: dict[str, dict] = {}
         self._update_results: dict[str, dict] = {}
         self._candidates: list[dict] = []
         self._last_refresh: Optional[int] = None
@@ -337,6 +338,13 @@ class RecompService:
             self._launched_launcher_pid = None
             launcher.close_launcher(pid)
 
+    def _refresh_play_scores(self) -> None:
+        data_dir = self._discovery.data_dir if self._discovery and self._discovery.found else None
+        try:
+            self._play_scores = load_launcher_play_scores(data_dir)
+        except Exception:
+            self._play_scores = {}
+
     # ---- RetroDECK state ----
     def _refresh_retrodeck(self) -> None:
         try:
@@ -376,12 +384,20 @@ class RecompService:
             }
 
     def _rebuild_match_state(self) -> None:
+        if not self._play_scores:
+            self._refresh_play_scores()
         lib = self._library
         catalog = self._last_catalog.data if self._last_catalog else None
         roms_list, source = self._roms_for_matching(lib)
         aux_files = self._aux_files_for_matching(lib) if lib is not None else []
         candidates = (
-            find_candidates(catalog, roms_list, set(lib.installed), aux_files=aux_files)
+            find_candidates(
+                catalog,
+                roms_list,
+                set(lib.installed),
+                aux_files=aux_files,
+                play_scores=self._play_scores,
+            )
             if catalog and lib is not None
             else []
         )
@@ -1335,6 +1351,7 @@ class RecompService:
     # ---- public API ----
     def refresh(self, force: bool = False) -> dict:
         self._configure_launcher()
+        self._refresh_play_scores()
         self._refresh_romm(force)
         self._refresh_retrodeck()
         self._refresh_local_library()
@@ -1367,7 +1384,13 @@ class RecompService:
         roms_list, source = self._roms_for_matching(lib)
         aux_files = self._aux_files_for_matching(lib)
         candidates = (
-            find_candidates(catalog, roms_list, set(lib.installed), aux_files=aux_files)
+            find_candidates(
+                catalog,
+                roms_list,
+                set(lib.installed),
+                aux_files=aux_files,
+                play_scores=self._play_scores,
+            )
             if catalog
             else []
         )
@@ -1389,6 +1412,7 @@ class RecompService:
 
     def rescan_roms(self) -> dict:
         self._configure_launcher()
+        self._refresh_play_scores()
         self._refresh_retrodeck()
         self._refresh_local_library()
         lib = self._library
@@ -1406,7 +1430,13 @@ class RecompService:
         roms_list, source = self._roms_for_matching(lib)
         aux_files = self._aux_files_for_matching(lib) if lib is not None else []
         candidates = (
-            find_candidates(catalog, roms_list, set(lib.installed), aux_files=aux_files)
+            find_candidates(
+                catalog,
+                roms_list,
+                set(lib.installed),
+                aux_files=aux_files,
+                play_scores=self._play_scores,
+            )
             if catalog and lib is not None
             else []
         )
@@ -3332,6 +3362,9 @@ class RecompService:
         limit: int = 12,
         include_non_easy: bool = False,
         mode: str = "",
+        show_easy: Optional[bool] = None,
+        show_non_easy: Optional[bool] = None,
+        show_emulation: Optional[bool] = None,
     ) -> dict:
         tokens = [token for token in str(query or "").casefold().split() if token]
         steam_root = steam_dir(self.env)
@@ -3346,7 +3379,27 @@ class RecompService:
         mode_key = str(mode or "").strip().lower()
         if mode_key not in ("easy", "recomps", "emulation"):
             mode_key = ""
-        available: list[tuple[dict, list[dict]]] = []
+        flag_mode = bool(
+            mode_key
+            or show_easy is not None
+            or show_non_easy is not None
+            or show_emulation is not None
+        )
+        if mode_key == "easy":
+            filter_easy, filter_non_easy, filter_emulation = True, False, False
+        elif mode_key == "recomps":
+            filter_easy, filter_non_easy, filter_emulation = True, True, False
+        elif mode_key == "emulation":
+            filter_easy, filter_non_easy, filter_emulation = False, False, True
+        else:
+            filter_easy = bool(show_easy) if show_easy is not None else False
+            filter_non_easy = bool(show_non_easy) if show_non_easy is not None else False
+            filter_emulation = bool(show_emulation) if show_emulation is not None else False
+
+        def is_easy_recomp(item: dict) -> bool:
+            return bool(item.get("supported", True) and item.get("easy_install"))
+
+        available: list[tuple[dict, list[dict], list[dict], list[dict]]] = []
         non_easy_total = 0
         for group in self._install_groups:
             if group.get("installed_recomp"):
@@ -3387,76 +3440,70 @@ class RecompService:
                 haystack = " ".join(parts).casefold()
                 if not all(token in haystack for token in tokens):
                     continue
-            non_easy_total += sum(
-                1
-                for item in recomps_all
-                if not (item.get("supported", True) and item.get("easy_install"))
-            )
-            available.append((group, recomps_all))
-
-        def has_easy(recomps_all: list[dict]) -> bool:
-            return any(
-                item.get("supported", True) and item.get("easy_install")
-                for item in recomps_all
-            )
+            easy_recomps = [item for item in recomps_all if is_easy_recomp(item)]
+            non_easy_recomps = [item for item in recomps_all if not is_easy_recomp(item)]
+            non_easy_total += len(non_easy_recomps)
+            available.append((group, recomps_all, easy_recomps, non_easy_recomps))
 
         total_available = len(available)
-        easy_count = sum(1 for _group, recomps_all in available if has_easy(recomps_all))
-        recomps_count = sum(1 for _group, recomps_all in available if recomps_all)
+        easy_count = sum(1 for _g, _all, easy, _non in available if easy)
+        non_easy_count = sum(1 for _g, _all, _easy, non in available if non)
         emulation_count = sum(
-            1 for group, _recomps_all in available if group.get("emulator_available")
+            1 for group, _all, _easy, _non in available if group.get("emulator_available")
         )
         filter_counts = {
             "easy": {"shown": easy_count, "hidden": total_available - easy_count},
-            "recomps": {"shown": recomps_count, "hidden": total_available - recomps_count},
+            "recomps": {
+                "shown": sum(1 for _g, all_r, _e, _n in available if all_r),
+                "hidden": total_available - sum(1 for _g, all_r, _e, _n in available if all_r),
+            },
             "emulation": {
                 "shown": emulation_count,
                 "hidden": total_available - emulation_count,
             },
         }
-
-        selected: list[tuple[dict, list[dict]]] = []
-        for group, recomps_all in available:
-            if mode_key == "easy":
-                if not has_easy(recomps_all):
-                    continue
-            elif mode_key == "recomps":
-                if not recomps_all:
-                    continue
-            elif mode_key == "emulation":
-                if not group.get("emulator_available"):
-                    continue
-            selected.append((group, recomps_all))
+        selected: list[tuple[dict, list[dict], list[dict], list[dict]]] = []
+        for entry in available:
+            group, recomps_all, easy_recomps, non_easy_recomps = entry
+            if not flag_mode:
+                selected.append(entry)
+                continue
+            has_easy = bool(easy_recomps)
+            has_non_easy = bool(non_easy_recomps)
+            has_emulation = bool(group.get("emulator_available"))
+            all_enabled = filter_easy and filter_non_easy and filter_emulation
+            if (
+                all_enabled
+                or (filter_easy and has_easy)
+                or (filter_non_easy and has_non_easy)
+                or (filter_emulation and has_emulation)
+            ):
+                selected.append(entry)
 
         filtered: list[dict] = []
-        for group, recomps_all in selected:
-            if mode_key == "easy":
-                recomps = [
-                    item
-                    for item in recomps_all
-                    if item.get("supported", True) and item.get("easy_install")
-                ]
-            elif mode_key == "recomps":
-                recomps = list(recomps_all)
-            elif mode_key == "emulation":
-                recomps = []
-            elif include_non_easy:
-                recomps = list(recomps_all)
+        for group, recomps_all, easy_recomps, non_easy_recomps in selected:
+            has_easy = bool(easy_recomps)
+            has_non_easy = bool(non_easy_recomps)
+            if not flag_mode:
+                recomps = list(recomps_all) if include_non_easy else list(easy_recomps)
+                hidden_non_easy = len(non_easy_recomps) if not include_non_easy else 0
+                hidden_easy = 0
             else:
-                recomps = [
-                    item
-                    for item in recomps_all
-                    if item.get("supported", True) and item.get("easy_install")
-                ]
-            hidden_non_easy = max(0, len(recomps_all) - len(recomps))
+                recomps = []
+                if filter_easy:
+                    recomps.extend(easy_recomps)
+                if filter_non_easy:
+                    recomps.extend(non_easy_recomps)
+                hidden_non_easy = 0 if filter_non_easy else len(non_easy_recomps)
+                hidden_easy = 0 if filter_easy else len(easy_recomps)
             item = copy.deepcopy(group)
             item.pop("recomps_all", None)
             item["recomps"] = copy.deepcopy(recomps)
             item["hidden_non_easy_recomps"] = hidden_non_easy
-            item["include_non_easy"] = bool(
-                mode_key == "recomps" or (not mode_key and include_non_easy)
-            )
-            item["has_easy_recomp"] = bool(group.get("has_easy_recomp"))
+            item["hidden_easy_recomps"] = hidden_easy
+            item["has_easy_recomp"] = bool(has_easy)
+            item["has_non_easy_recomp"] = bool(has_non_easy)
+            item["include_non_easy"] = bool(filter_non_easy if flag_mode else include_non_easy)
             filtered.append(item)
         total = len(filtered)
         try:
@@ -3464,7 +3511,7 @@ class RecompService:
         except (TypeError, ValueError):
             off = 0
         try:
-            lim = max(1, min(50, int(limit)))
+            lim = max(1, min(200, int(limit)))
         except (TypeError, ValueError):
             lim = 12
         signed_in = bool(self._romm_public().get("signed_in"))
@@ -3480,6 +3527,18 @@ class RecompService:
             "include_non_easy": bool(include_non_easy),
             "mode": mode_key,
             "filter_counts": filter_counts,
+            "category_counts": {
+                "easy": easy_count,
+                "non_easy": non_easy_count,
+                "emulation": emulation_count,
+            },
+            "available_total": total_available,
+            "hidden_count": max(0, total_available - total),
+            "filters": {
+                "easy": filter_easy if flag_mode else True,
+                "non_easy": filter_non_easy if flag_mode else bool(include_non_easy),
+                "emulation": filter_emulation if flag_mode else False,
+            },
             "romm_signed_in": signed_in,
             "romm_configured": bool(str(self.settings.data.get("romm_url") or "").strip()),
             "romm_error": self._romm_error,

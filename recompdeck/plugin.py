@@ -285,6 +285,9 @@ class Plugin:
         limit: int = 12,
         include_non_easy: bool = False,
         mode: str = "",
+        show_easy: Optional[bool] = None,
+        show_non_easy: Optional[bool] = None,
+        show_emulation: Optional[bool] = None,
     ) -> dict:
         service = await self._call(self._ensure_service)
         return await self._call(
@@ -294,6 +297,9 @@ class Plugin:
             int(limit),
             bool(include_non_easy),
             str(mode or ""),
+            show_easy,
+            show_non_easy,
+            show_emulation,
         )
 
     async def install_retrodeck(self) -> dict:

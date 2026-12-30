@@ -249,6 +249,9 @@ type Candidate = {
   matches: RomMatch[];
   inputs?: CandidateInput[];
   prepare_options?: PrepareOption[];
+  downloads?: number;
+  play_score?: number | null;
+  play_score_count?: number;
 };
 
 type LauncherInfo = {
@@ -334,7 +337,9 @@ type InstallGame = {
   matches: RomMatch[];
   recomps: Candidate[];
   has_easy_recomp: boolean;
+  has_non_easy_recomp?: boolean;
   hidden_non_easy_recomps: number;
+  hidden_easy_recomps?: number;
   include_non_easy: boolean;
   installed_recomp: boolean;
   emulator_available: boolean;
@@ -348,6 +353,8 @@ type InstallGame = {
 type InstallFilter = "easy" | "recomps" | "emulation";
 
 type InstallFilterCount = { shown: number; hidden: number };
+type InstallCategoryCounts = { easy: number; non_easy: number; emulation: number };
+type InstallFilterState = { easy: boolean; nonEasy: boolean; emulation: boolean };
 
 type InstallList = {
   items: InstallGame[];
@@ -357,6 +364,9 @@ type InstallList = {
   include_non_easy: boolean;
   mode?: string;
   filter_counts?: Record<InstallFilter, InstallFilterCount>;
+  category_counts?: InstallCategoryCounts;
+  available_total?: number;
+  hidden_count?: number;
   romm_signed_in: boolean;
   romm_configured: boolean;
   romm_error: string | null;
@@ -522,7 +532,7 @@ const rommSignInToken = callable<[string, string, boolean], Snapshot>("romm_sign
 const rommSignInPairing = callable<[string, string, boolean], Snapshot>("romm_sign_in_pairing");
 const rommSignOut = callable<[], Snapshot>("romm_sign_out");
 const listInstallGames = callable<
-  [string, number, number, boolean, string],
+  [string, number, number, boolean, string, boolean, boolean, boolean],
   InstallList
 >("list_install_games");
 const installRetrodeck = callable<[], Job>("install_retrodeck");
@@ -563,7 +573,7 @@ type SettingsSectionId =
   | "retrodeck"
   | "launcher"
   | "advanced";
-const INSTALL_PAGE_SIZE = 8;
+const INSTALL_PAGE_SIZE = 100;
 const PLATFORM_LABELS: Record<string, string> = {
   snes: "SNES",
   nes: "NES",
@@ -628,6 +638,35 @@ function humanSize(bytes: number | null | undefined): string {
     i += 1;
   }
   return i === 0 ? `${Math.round(value)} ${units[i]}` : `${value.toFixed(1)} ${units[i]}`;
+}
+
+function compactNumber(value: number | null | undefined): string {
+  const n = Number(value || 0);
+  if (!Number.isFinite(n) || n <= 0) return "0";
+  if (n >= 1_000_000_000) return `${(n / 1_000_000_000).toFixed(1).replace(/\.0$/, "")}B`;
+  if (n >= 1_000_000) return `${(n / 1_000_000).toFixed(1).replace(/\.0$/, "")}M`;
+  if (n >= 1_000) return `${(n / 1_000).toFixed(1).replace(/\.0$/, "")}k`;
+  return String(Math.round(n));
+}
+
+function recompStatsLine(recomp: {
+  downloads?: number;
+  play_score?: number | null;
+  play_score_count?: number;
+}): string {
+  const parts: string[] = [];
+  if (Number(recomp.downloads || 0) > 0) {
+    parts.push(`${compactNumber(recomp.downloads)} downloads`);
+  }
+  if (typeof recomp.play_score === "number") {
+    const count = Number(recomp.play_score_count || 0);
+    parts.push(
+      `Playability ${Math.round(recomp.play_score)}%${
+        count > 0 ? ` (${compactNumber(count)} ratings)` : " (no ratings yet)"
+      }`,
+    );
+  }
+  return parts.join(" · ");
 }
 
 function timeText(ts: number | null): string {
@@ -3098,13 +3137,19 @@ function Content() {
     platforms: number;
     non_easy_total: number;
     filter_counts: Record<InstallFilter, InstallFilterCount> | null;
+    category_counts: InstallCategoryCounts | null;
+    hidden_count: number;
     romm_error: string | null;
   } | null>(null);
   const [installLoading, setInstallLoading] = useState(false);
   const [installError, setInstallError] = useState<string | null>(null);
   const [expandedId, setExpandedId] = useState<string | null>(null);
   const [expandedNotesId, setExpandedNotesId] = useState<string | null>(null);
-  const [installFilter, setInstallFilter] = useState<InstallFilter>("easy");
+  const [installFilters, setInstallFilters] = useState<InstallFilterState>({
+    easy: true,
+    nonEasy: false,
+    emulation: false,
+  });
   const [selectedMatches, setSelectedMatches] = useState<Record<string, string>>({});
   const [selectedRecomps, setSelectedRecomps] = useState<Record<string, string>>({});
   const [prepareChoices, setPrepareChoices] = useState<Record<string, boolean>>({});
@@ -3211,7 +3256,10 @@ function Content() {
       0,
       onInstallTab ? installLimit : 1,
       false,
-      onInstallTab ? installFilter : "easy",
+      "",
+      onInstallTab ? installFilters.easy : true,
+      onInstallTab ? installFilters.nonEasy : false,
+      onInstallTab ? installFilters.emulation : false,
     )
       .then((result) => {
         if (cancelled) return;
@@ -3224,6 +3272,8 @@ function Content() {
           platforms: result.platforms,
           non_easy_total: result.non_easy_total,
           filter_counts: result.filter_counts ?? null,
+          category_counts: result.category_counts ?? null,
+          hidden_count: result.hidden_count ?? 0,
           romm_error: result.romm_error,
         });
         if (onInstallTab) setInstallGames(result.items);
@@ -3246,7 +3296,9 @@ function Content() {
     localDirsKey,
     installQuery,
     installLimit,
-    installFilter,
+    installFilters.easy,
+    installFilters.nonEasy,
+    installFilters.emulation,
     snapshot?.launcher?.last_refresh,
     snapshot?.launcher?.ready,
     snapshot?.retrodeck?.installed,
@@ -3854,61 +3906,74 @@ function Content() {
         ) : (
           <>
             <PanelSectionRow>
-              <div style={{ ...muted, marginBottom: 4 }}>
-                Filter games · hidden counts update with your search
+              <div style={{ ...muted, marginBottom: 2 }}>
+                Show options · {installMeta?.hidden_count ?? 0} game
+                {(installMeta?.hidden_count ?? 0) === 1 ? "" : "s"} hidden by current filters
               </div>
-              <Focusable
-                flow-children="right"
-                style={{ display: "flex", gap: 6, flexWrap: "wrap" }}
-              >
-                {(
-                  [
-                    ["easy", "Easy Install"],
-                    ["recomps", "Recomps"],
-                    ["emulation", "Emulated games"],
-                  ] as [InstallFilter, string][]
-                ).map(([key, label]) => {
-                  const active = installFilter === key;
-                  const counts = installMeta?.filter_counts?.[key];
-                  return (
-                    <Focusable
-                      key={key}
-                      role="button"
-                      aria-pressed={active}
-                      aria-label={`${label} filter${counts ? `, ${counts.shown} shown, ${counts.hidden} hidden` : ""}`}
-                      className="recompdeck-focus-ring"
-                      onClick={() => {
-                        setInstallFilter(key);
-                        setInstallLimit(INSTALL_PAGE_SIZE);
-                      }}
-                      onActivate={() => {
-                        setInstallFilter(key);
-                        setInstallLimit(INSTALL_PAGE_SIZE);
-                      }}
-                      style={{
-                        ...smallButtonStyle,
-                        marginTop: 0,
-                        padding: "5px 8px",
-                        textAlign: "center",
-                        border: active
-                          ? "1px solid rgba(102,192,244,0.78)"
-                          : "1px solid rgba(255,255,255,0.12)",
-                        background: active
-                          ? "rgba(38,111,158,0.42)"
-                          : "rgba(255,255,255,0.05)",
-                        color: active ? "#ffffff" : "#c7d5e2",
-                      }}
-                    >
-                      <div style={{ fontSize: 11, fontWeight: 600 }}>{label}</div>
-                      <div style={{ fontSize: 9, color: active ? "#d9edfa" : "#9fb0be" }}>
-                        {counts
-                          ? `${counts.shown} shown · ${counts.hidden} hidden`
-                          : "…"}
-                      </div>
-                    </Focusable>
+            </PanelSectionRow>
+            <PanelSectionRow>
+              <ToggleField
+                label={`Easy Install recomps (${installMeta?.category_counts?.easy ?? 0})`}
+                description={
+                  installFilters.easy
+                    ? "Included · profiles with Easy Install options"
+                    : `${installMeta?.category_counts?.easy ?? 0} hidden by this option`
+                }
+                checked={installFilters.easy}
+                onChange={(value) => {
+                  setInstallFilters((prev) => ({ ...prev, easy: value }));
+                  setInstallLimit(INSTALL_PAGE_SIZE);
+                }}
+              />
+            </PanelSectionRow>
+            <PanelSectionRow>
+              <ToggleField
+                label={`Non-Easy recomps (${installMeta?.category_counts?.non_easy ?? 0})`}
+                description={
+                  installFilters.nonEasy
+                    ? "Included · Manual and Unsupported recomps"
+                    : `${installMeta?.category_counts?.non_easy ?? 0} hidden by this option`
+                }
+                checked={installFilters.nonEasy}
+                onChange={(value) => {
+                  setInstallFilters((prev) => ({ ...prev, nonEasy: value }));
+                  setInstallLimit(INSTALL_PAGE_SIZE);
+                }}
+              />
+            </PanelSectionRow>
+            <PanelSectionRow>
+              <ToggleField
+                label={`Emulated games (${installMeta?.category_counts?.emulation ?? 0})`}
+                description={
+                  installFilters.emulation
+                    ? "Included · RetroDECK emulation games and options"
+                    : `${installMeta?.category_counts?.emulation ?? 0} hidden by this option`
+                }
+                checked={installFilters.emulation}
+                onChange={(value) => {
+                  setInstallFilters((prev) => ({ ...prev, emulation: value }));
+                  setInstallLimit(INSTALL_PAGE_SIZE);
+                }}
+              />
+            </PanelSectionRow>
+            <PanelSectionRow>
+              <ToggleField
+                label="Show all"
+                description="Enable Easy Install, Non-Easy recomps and Emulated games"
+                checked={
+                  installFilters.easy &&
+                  installFilters.nonEasy &&
+                  installFilters.emulation
+                }
+                onChange={(value) => {
+                  setInstallFilters(
+                    value
+                      ? { easy: true, nonEasy: true, emulation: true }
+                      : { easy: true, nonEasy: false, emulation: false },
                   );
-                })}
-              </Focusable>
+                  setInstallLimit(INSTALL_PAGE_SIZE);
+                }}
+              />
             </PanelSectionRow>
             <PanelSectionRow>
               <Focusable flow-children="right" style={{ display: "flex", alignItems: "center", gap: 6 }}>
@@ -4001,10 +4066,10 @@ function Content() {
                 <div style={muted}>
                   {installQuery.trim()
                     ? `No games match “${installQuery.trim()}”.`
-                    : installTotal === 0 && (installMeta?.filter_counts?.[installFilter]?.hidden ?? 0) > 0
-                      ? `No games match this filter (${
-                          installMeta?.filter_counts?.[installFilter]?.hidden ?? 0
-                        } hidden). Try another filter.`
+                    : installTotal === 0 && (installMeta?.hidden_count ?? 0) > 0
+                      ? `No games shown (${
+                          installMeta?.hidden_count ?? 0
+                        } hidden by current filters). Enable an option or Show all.`
                       : "No games found. Add a ROM folder or connect RomM."}
                 </div>
               </PanelSectionRow>
@@ -4053,6 +4118,9 @@ function Content() {
                   `${game.name} was added to Steam.`,
                 );
               };
+              const showRecompBox =
+                (installFilters.easy && game.has_easy_recomp) ||
+                (installFilters.nonEasy && Boolean(game.has_non_easy_recomp));
               return (
                 <Focusable
                   key={game.id}
@@ -4106,12 +4174,12 @@ function Content() {
                               ? "Local"
                               : "RomM"}
                         </span>
-                        {installFilter !== "emulation" && game.has_easy_recomp && (
+                        {installFilters.easy && game.has_easy_recomp && (
                           <span style={easyPillStyle}>Easy Install</span>
                         )}
-                        {installFilter !== "emulation" &&
-                          !game.has_easy_recomp &&
-                          game.recomps.length + game.hidden_non_easy_recomps > 0 && (
+                        {installFilters.nonEasy &&
+                          !(installFilters.easy && game.has_easy_recomp) &&
+                          game.has_non_easy_recomp && (
                             <span style={manualPillStyle}>Non-Easy recomp</span>
                           )}
                         {!game.emulator_available && (
@@ -4132,13 +4200,15 @@ function Content() {
                       >
                         {gameMatch?.name || baseName(gamePath)}
                         {gameMatch?.source === "romm" ? " · RomM" : " · Local"}
-                        {installFilter !== "emulation" &&
+                        {showRecompBox &&
                           (game.recomps.length > 0
                             ? ` · ${game.recomps.length} recomp${game.recomps.length === 1 ? "" : "s"}`
-                            : game.hidden_non_easy_recomps > 0 && installFilter === "easy"
+                            : game.hidden_non_easy_recomps > 0 && !installFilters.nonEasy
                               ? ` · ${game.hidden_non_easy_recomps} non-Easy hidden`
                               : " · no recomp")}
-                        {game.emulator_available ? " · RetroDECK emulation" : ""}
+                        {installFilters.emulation && game.emulator_available
+                          ? " · RetroDECK emulation"
+                          : ""}
                       </div>
                     </div>
                     <span style={{ color: "#8fa4b5", flexShrink: 0 }} aria-hidden="true">
@@ -4147,7 +4217,7 @@ function Content() {
                   </Focusable>
                   {expanded && (
                     <div style={{ padding: "0 2px 10px" }}>
-                      {installFilter !== "emulation" && (
+                      {showRecompBox && (
                       <div style={choiceBoxStyle}>
                         <div
                           style={{
@@ -4165,11 +4235,15 @@ function Content() {
                         </div>
                         {game.recomps.length === 0 ? (
                           <div style={muted}>
-                            {game.hidden_non_easy_recomps > 0 && installFilter === "easy"
+                            {game.hidden_non_easy_recomps > 0 && !installFilters.nonEasy
                               ? `${game.hidden_non_easy_recomps} non-Easy recomp${
                                   game.hidden_non_easy_recomps === 1 ? "" : "s"
-                                } hidden by the Easy Install filter. Switch to “Recomps” to show them.`
-                              : "No recomp available for this game."}
+                                } hidden. Enable Non-Easy recomps to show them.`
+                              : (game.hidden_easy_recomps ?? 0) > 0 && !installFilters.easy
+                                ? `${game.hidden_easy_recomps} Easy Install recomp${
+                                    game.hidden_easy_recomps === 1 ? "" : "s"
+                                  } hidden. Enable Easy Install recomps to show them.`
+                                : "No recomp available for this game."}
                           </div>
                         ) : (
                           <>
@@ -4252,6 +4326,18 @@ function Content() {
                                         .filter(Boolean)
                                         .join(" · ") || recomp.id}
                                     </div>
+                                    {recompStatsLine(recomp) && (
+                                      <div
+                                        style={{
+                                          ...muted,
+                                          fontSize: 10,
+                                          marginTop: 1,
+                                          overflowWrap: "anywhere",
+                                        }}
+                                      >
+                                        {recompStatsLine(recomp)}
+                                      </div>
+                                    )}
                                   </Focusable>
                                 );
                               })}
@@ -4344,6 +4430,11 @@ function Content() {
                                   {candidate.blurb && (
                                     <div style={{ ...muted, marginBottom: 5 }}>
                                       {truncate(candidate.blurb, 220)}
+                                    </div>
+                                  )}
+                                  {recompStatsLine(candidate) && (
+                                    <div style={{ ...muted, marginBottom: 5 }}>
+                                      {recompStatsLine(candidate)}
                                     </div>
                                   )}
                                   <div style={muted}>
@@ -4489,17 +4580,30 @@ function Content() {
                                 </div>
                               );
                             })()}
-                            {installFilter === "easy" && game.hidden_non_easy_recomps > 0 && (
+                            {!installFilters.nonEasy && game.hidden_non_easy_recomps > 0 && (
                               <div style={{ ...muted, marginTop: 6 }}>
                                 {game.hidden_non_easy_recomps} non-Easy recomp
-                                {game.hidden_non_easy_recomps === 1 ? "" : "s"} hidden by the
-                                Easy Install filter. Switch to “Recomps” to show them.
+                                {game.hidden_non_easy_recomps === 1 ? "" : "s"} hidden. Enable
+                                Non-Easy recomps to show them.
+                              </div>
+                            )}
+                            {!installFilters.easy && (game.hidden_easy_recomps ?? 0) > 0 && (
+                              <div style={{ ...muted, marginTop: 6 }}>
+                                {game.hidden_easy_recomps} Easy Install recomp
+                                {(game.hidden_easy_recomps ?? 0) === 1 ? "" : "s"} hidden. Enable
+                                Easy Install recomps to show them.
                               </div>
                             )}
                           </>
                         )}
                       </div>
                       )}
+                      {!showRecompBox && !installFilters.emulation && (
+                        <div style={{ ...muted, marginBottom: 6 }}>
+                          No install options shown for this game with the current filters.
+                        </div>
+                      )}
+                      {installFilters.emulation && (
                       <div style={choiceBoxStyle}>
                         <div
                           style={{
@@ -4602,6 +4706,7 @@ function Content() {
                           </div>
                         )}
                       </div>
+                      )}
                     </div>
                   )}
                 </Focusable>

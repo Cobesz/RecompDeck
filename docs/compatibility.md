@@ -85,15 +85,17 @@ RecompDeck reads the open `recomplauncher.json` format and supports:
 - Start program detection from `start`, an existing `exe`, `AppRun`, or common
   executable rules.
 
-The Install tab defaults to the **Easy Install** filter: only games with an
-**Easy Install** recomp are shown, and only Easy Install recomp options are
-listed. Profiles with a start program and a required game/disc input that
-RecompDeck can fully set up from the matched ROM are Easy Install. The
-**Recomps** filter shows all recomp options including **Manual** and
-**Unsupported** entries; manual entries may still ask for files in their own
-launcher and unsupported entries show the reason. The **Emulated games** filter
-shows only games available through RetroDECK emulation. Each filter shows shown
-and hidden game counts. RetroDECK emulation
+The Install tab defaults to the **Easy Install recomps** checkbox: only games
+with an **Easy Install** recomp and their Easy Install options are shown.
+Profiles with a start program and a required game/disc input that RecompDeck
+can fully set up from the matched ROM are Easy Install; profiles are read from
+`launcher`, `launcher_for.linux` or `ours.profile`. Enable **Non-Easy recomps**
+to show **Manual** and **Unsupported** entries; manual entries may still ask
+for files in their own launcher and unsupported entries show the reason.
+**Emulated games** adds games and options available through RetroDECK
+emulation, and **Show all** enables all three categories. The checkboxes and
+header show how many games are shown or hidden. Recomp cards show download
+counts and RecompLauncher playability scores/rating counts when available. RetroDECK emulation
 is only offered when ES-DE declares the game's system and the emulator referenced
 by its `<command>` is actually installed (from ES-DE `es_find_rules.xml`,
 RetroDECK components, external components or RetroArch cores); otherwise the game
@@ -154,7 +156,10 @@ shows **Emulator not installed** and the backend refuses that emulation request.
   as multiple files or folders, and disc descriptor sets (`.cue`, `.gdi`,
   `.m3u`) that need sibling files, are marked as not downloadable yet and show a
   clear error. Existing files are never overwritten; a matching file is reused
-  after size/hash verification.
+  after size/hash verification. For `.zip` entries RomM can report the CRC,
+  MD5 and SHA-1 of the ROM inside the archive rather than of the zip file; those
+  entries are verified by safely streaming the archive members, while a true
+  mismatch is still rejected and the temporary download removed.
 - Manual RomM save transfer is available from **Settings → Save Sync** for
   installed RecompDeck RetroDECK shortcuts matched to a RomM ROM: upload a local
   save as a new `recompdeck` slot backup version, or download a server save with

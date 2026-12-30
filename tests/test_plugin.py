@@ -162,8 +162,16 @@ class PluginEntrypointTests(unittest.TestCase):
                 calls.append(("firmware-download", firmware_id))
                 return {"id": "job10"}
 
-            def list_install_games(self, query="", offset=0, limit=12, include_non_easy=False, mode=""):
-                calls.append(("install-games", query, offset, limit, include_non_easy, mode))
+            def list_install_games(
+                self, query="", offset=0, limit=12, include_non_easy=False, mode="",
+                show_easy=None, show_non_easy=None, show_emulation=None,
+            ):
+                calls.append(
+                    (
+                        "install-games", query, offset, limit, include_non_easy, mode,
+                        show_easy, show_non_easy, show_emulation,
+                    )
+                )
                 return {"items": [], "total": 0}
 
             def start_retrodeck_install(self):
@@ -274,7 +282,7 @@ class PluginEntrypointTests(unittest.TestCase):
                     ("saves-download", "game1", "/rom/game.sfc", 55, 10),
                     ("firmware-list", "bios", 25),
                     ("firmware-download", 7),
-                    ("install-games", "mario", 2, 10, True, ""),
+                    ("install-games", "mario", 2, 10, True, "", None, None, None),
                     ("retrodeck-install",),
                     ("retrodeck-open",),
                     ("check-setup",),

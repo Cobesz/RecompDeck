@@ -360,7 +360,12 @@ progressive **Show more** batches, ROM switching, `prepare.options` toggles and 
 confirmation dialog before `Install & add to Steam` or `Add to Steam with
 RetroDECK`. After the job completes with `steam_restart_required`, the frontend
 prompts **Restart Steam now** or **Later** instead of restarting automatically.
-The Updates tab separates **Installed recomps** from **Emulated games**, reusing
+`list_install_games()` accepts explicit `show_easy`, `show_non_easy` and
+`show_emulation` checkbox flags (plus legacy `mode`/`include_non_easy`),
+returns category and hidden counts, and keeps the default Easy Install view
+while `Show all` includes every category. Recomp candidates include catalogue
+`downloads` and cached `play-scores.json` playability score/count. The Updates
+tab separates **Installed recomps** from **Emulated games**, reusing
 the same emulated-game cards and **Remove emulated game** action as Settings →
 RetroDECK. Active jobs render at the top under **Active job**; finished failures
 remain in the bottom **Activity** section with **Clear finished**. Advanced &

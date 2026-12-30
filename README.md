@@ -44,10 +44,11 @@ to **Restart Steam now** or restart later yourself.
   **RomM** library. Optional extra local folders can be added in Settings.
   RomM downloads are saved into the ES-DE system subfolder of your local ROM
   library so they become local ROMs too.
-- Use the three filters at the top of **Install**: **Easy Install** (default),
-  **Recomps** (all recomp types, including Manual and Unsupported) and
-  **Emulated games** (RetroDECK emulation only). Each filter shows how many games
-  are currently shown and hidden. RecompDeck validates ROM files against the profile's
+- Use the checkboxes at the top of **Install**: **Easy Install recomps** (on by
+  default), **Non-Easy recomps** (Manual and Unsupported), **Emulated games**
+  and **Show all**. Each option shows how many games it hides and a total hidden
+  count is shown. Recomp options also show their download count and
+  RecompLauncher playability score with rating count. RecompDeck validates ROM files against the profile's
   known `dumps` (CRC32/size) before installing, so a wrong-region or wrong
   dump is rejected with a clear message and the matching copy is preferred.
 - **Install** lists local, RomM or combined games with source and platform
@@ -162,8 +163,9 @@ release ZIP:
    **Add to Steam with RetroDECK** when that system's emulator is installed.
    Confirm the action; afterwards RecompDeck asks whether to **Restart Steam
    now** or later yourself, and the game appears in **Non-Steam Games**. Turn on
-   **Recomps** to include manual and unsupported recomp options, or **Emulated
-   games** for RetroDECK emulation only; the filters show hidden counts. RomM downloads are saved into the local ES-DE system folder under
+   the **Non-Easy recomps** checkbox to include manual and unsupported recomp
+   options, **Emulated games** for RetroDECK emulation, or **Show all**; the
+   checkboxes show hidden counts. RomM downloads are saved into the local ES-DE system folder under
    your RecompLauncher ROM folder (or the primary extra folder / override). Use
    **Open local ROMs folder** next to **Connect RomM** to add ROM files.
 3. In **Updates**, select **Check for updates** to find new versions, select

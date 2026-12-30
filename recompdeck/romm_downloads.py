@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import os
+import zipfile
 import zlib
 from pathlib import Path
 from typing import Any, Callable, Optional
@@ -90,17 +91,93 @@ def _detail_size(rom: dict[str, Any], file_name: str, default: int = 0) -> int:
         return max(0, int(default or 0))
 
 
+def _hashes_match(got: dict[str, str], expected: dict[str, str]) -> bool:
+    checked = 0
+    for algo in ("sha1", "md5", "crc32"):
+        want = str(expected.get(algo) or "").strip().lower()
+        if not want:
+            continue
+        checked += 1
+        if got.get(algo, "").lower() != want:
+            return False
+    return checked > 0
+
+
+def _zip_matches_expected(
+    local: Path,
+    expected: dict[str, str],
+    cancel=None,
+) -> bool:
+    """RomM often lists the hash of the ROM inside a .zip, not of the archive."""
+    name_low = local.name.lower()
+    if not (name_low.endswith(".zip") or ".zip." in name_low):
+        return False
+    max_entries = 128
+    max_uncompressed = 8 * 1024 * 1024 * 1024
+    total_uncompressed = 0
+    try:
+        with zipfile.ZipFile(local, "r") as archive:
+            infos = [info for info in archive.infolist() if not info.is_dir()]
+            if not infos or len(infos) > max_entries:
+                return False
+            for info in infos:
+                if info.flag_bits & 0x1:  # encrypted
+                    continue
+                total_uncompressed += max(0, int(info.file_size or 0))
+                if total_uncompressed > max_uncompressed:
+                    return False
+                sha1 = hashlib.sha1()
+                md5 = hashlib.md5()
+                crc = 0
+                try:
+                    with archive.open(info, "r") as handle:
+                        while True:
+                            if cancel is not None and cancel.is_set():
+                                raise Cancelled("Download cancelled.")
+                            chunk = handle.read(1024 * 1024)
+                            if not chunk:
+                                break
+                            sha1.update(chunk)
+                            md5.update(chunk)
+                            crc = zlib.crc32(chunk, crc)
+                except (OSError, zipfile.BadZipFile, RuntimeError):
+                    continue
+                got = {
+                    "sha1": sha1.hexdigest().lower(),
+                    "md5": md5.hexdigest().lower(),
+                    "crc32": f"{crc & 0xFFFFFFFF:08x}",
+                }
+                if _hashes_match(got, expected):
+                    return True
+    except (OSError, zipfile.BadZipFile, RuntimeError):
+        return False
+    return False
+
+
+def _file_matches_expected(local: Path, expected: dict[str, str], cancel=None) -> bool:
+    if not expected:
+        return True
+    got = _file_hashes(local, cancel=cancel)
+    if _hashes_match(got, expected):
+        return True
+    return _zip_matches_expected(local, expected, cancel=cancel)
+
+
 def _check_hashes(local: Path, expected: dict[str, str], cancel=None) -> None:
     if not expected:
         return
-    got = _file_hashes(local, cancel=cancel)
+    if _file_matches_expected(local, expected, cancel=cancel):
+        return
     for algo in ("sha1", "md5", "crc32"):
         want = expected.get(algo)
-        if want and got.get(algo, "").lower() != want.lower():
+        if want:
             raise RommDownloadError(
                 f"The downloaded ROM file does not match its RomM {algo.upper()} checksum. "
                 "The file was not kept."
             )
+    raise RommDownloadError(
+        "The downloaded ROM file does not match its RomM checksum. The file was not kept."
+    )
 
 
 def download_rom_path(
@@ -167,8 +244,7 @@ def download_rom_path(
             same_size = not expected_size or target.stat().st_size == expected_size
             verified = False
             if same_size and expected_hashes:
-                _check_hashes(target, expected_hashes)
-                verified = True
+                verified = _file_matches_expected(target, expected_hashes)
             elif same_size and expected_size:
                 verified = True
             if verified:

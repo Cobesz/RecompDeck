@@ -1,4 +1,5 @@
 import hashlib
+import io
 import json
 import os
 import stat
@@ -6,6 +7,7 @@ import tempfile
 import threading
 import time
 import unittest
+import zipfile
 from pathlib import Path
 from unittest import mock
 
@@ -443,6 +445,36 @@ class DownloadTests(unittest.TestCase):
             romm_downloads.download_rom_path(self.client, "romm://10/New Game (USA).sfc", self.dest)
         self.assertIn("different file", str(ctx.exception))
         self.assertEqual(existing.read_bytes(), b"unknown")
+
+    def test_zip_download_verifies_inner_rom_hash_and_reuses_existing_zip(self):
+        inner = b"gba-rom-content" * 1000
+        buf = io.BytesIO()
+        with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as archive:
+            archive.writestr("CIMA - The Enemy (USA).gba", inner)
+        archive_bytes = buf.getvalue()
+        rom = self.server.add_rom(
+            10,
+            name="CIMA: The Enemy",
+            fs_name="CIMA - The Enemy (USA).zip",
+            platform_id=1,
+            data=archive_bytes,
+        )
+        inner_hashes = rom_hashes(inner)
+        for key in ("crc_hash", "md5_hash", "sha1_hash"):
+            rom[key] = inner_hashes[key]
+        path = romm_downloads.download_rom_path(
+            self.client, "romm://10/CIMA - The Enemy (USA).zip", self.dest
+        )
+        self.assertEqual(path, self.dest / "CIMA - The Enemy (USA).zip")
+        self.assertEqual(path.read_bytes(), archive_bytes)
+        downloads_before = len(self.content_requests())
+        logs = []
+        reused = romm_downloads.download_rom_path(
+            self.client, "romm://10/CIMA - The Enemy (USA).zip", self.dest, log=logs.append
+        )
+        self.assertEqual(reused, path)
+        self.assertEqual(len(self.content_requests()), downloads_before)
+        self.assertTrue(any("Using existing" in line for line in logs))
 
     def test_hash_mismatch_removes_partial_and_no_target(self):
         rom = self.server.add_rom(

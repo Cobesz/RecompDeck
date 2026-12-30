@@ -102,20 +102,33 @@ def matches(game: str, rom: dict) -> bool:
     want = words(game)
     if not want:
         return False
+    variants = [want]
+    # Publisher/brand possessives such as "Disney's Aladdin" or
+    # "Sid Meier's Civilization" are often omitted from ROM file names.
+    prefix = re.match(r"^\s*([A-Za-z0-9][A-Za-z0-9'\u2019-]*['\u2019]s)\s+", str(game or ""))
+    if prefix and len(want) > 1:
+        prefix_words = words(prefix.group(1))
+        if prefix_words and want[: len(prefix_words)] == prefix_words:
+            rest = want[len(prefix_words) :]
+            if rest and rest not in variants:
+                variants.append(rest)
     have = words(str(rom.get("title") or ""))
     path = Path(str(rom.get("path") or ""))
     stem = path.stem
     file_words = words(stem)
     hit = lambda w, h: h == w or (len(w) > 4 and h.startswith(w) and len(h) - len(w) <= 2)
 
-    def all_match(pool: list[str]) -> bool:
-        return bool(pool) and all(any(hit(w, h) for h in pool) for w in want) and (
-            sum(1 for h in pool if any(hit(w, h) for w in want)) * 2 >= len(pool)
+    def all_match(pool: list[str], target: list[str]) -> bool:
+        return bool(pool) and all(any(hit(w, h) for h in pool) for w in target) and (
+            sum(1 for h in pool if any(hit(w, h) for w in target)) * 2 >= len(pool)
         )
 
-    return (all_match(have) and not names_a_sequel(str(rom.get("title") or ""), want)) or (
-        all_match(file_words) and not names_a_sequel(stem, want)
-    )
+    for target in variants:
+        if all_match(have, target) and not names_a_sequel(str(rom.get("title") or ""), target):
+            return True
+        if all_match(file_words, target) and not names_a_sequel(stem, target):
+            return True
+    return False
 
 
 def _folder_kind(path: Path) -> str:

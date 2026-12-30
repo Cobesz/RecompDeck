@@ -168,12 +168,16 @@ Local matches are preferred by default.
 - Search by game, platform, file name or recomp name. **Refresh** reloads the
   catalog, local ROM scan, RomM library and RetroDECK status. **Show more** loads
   the list in small batches.
-- Three filters at the top control the list: **Easy Install** (default; only
-  games with an Easy Install recomp, showing only Easy Install recomps),
-  **Recomps** (games with any recomp, including Manual and Unsupported options)
-  and **Emulated games** (only games playable through RetroDECK emulation). Each
-  filter shows how many games are shown and how many are hidden by that filter.
-  Hidden non-Easy recomps are counted on the game card in Easy Install mode.
+- Checkboxes at the top control which options are shown: **Easy Install
+  recomps** (on by default), **Non-Easy recomps** (Manual and Unsupported),
+  **Emulated games** (RetroDECK emulation) and **Show all**. Each checkbox shows
+  how many games it hides when off, and the header shows the total number of
+  games hidden by the current checkboxes. Hidden options are also counted on the
+  game card. Install loads 100 games per page so all options stay visible;
+  **Show more** continues for very large libraries.
+- Recomp options and their details show community stats when available: the
+  download count and the RecompLauncher playability score with its number of
+  ratings.
 
 Select a game to expand it. The expanded view has two sections:
 
@@ -214,6 +218,7 @@ Select a game to expand it. The expanded view has two sections:
   with progress and cancellation in **Activity**. After download the file is
   scanned as a local ROM, so it appears as a local match and does not need to be
   downloaded again. Size and available hashes (SHA-1, MD5 or CRC32) are checked,
+  including the ROM inside a `.zip` archive when RomM lists the inner ROM hash;
   a matching existing file is reused, and a different existing file stops the
   install instead of being overwritten. Multi-file RomM entries, folders and
   disc descriptor sets (`.cue`/`.gdi`/`.m3u` that need sibling files) are marked

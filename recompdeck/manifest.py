@@ -371,9 +371,9 @@ def parse_profile(raw: Any) -> Profile:
 
 
 def manifest_from_catalog(entry: dict, tag: str = "") -> Optional[dict]:
+    entry_tag = str(entry.get("tag") or "")
     launcher = entry.get("launcher")
     if isinstance(launcher, dict):
-        entry_tag = str(entry.get("tag") or "")
         if not tag or not entry_tag or same_tag(tag, entry_tag) or not entry.get("launcher_from"):
             return launcher
     per_os = entry.get("launcher_for")
@@ -381,6 +381,13 @@ def manifest_from_catalog(entry: dict, tag: str = "") -> Optional[dict]:
         linux = per_os.get("linux")
         if isinstance(linux, dict):
             return linux
+    ours = entry.get("ours")
+    if isinstance(ours, dict):
+        profile = ours.get("profile")
+        if isinstance(profile, dict):
+            ours_tag = str(ours.get("tag") or "")
+            if not tag or not ours_tag or same_tag(tag, ours_tag) or same_tag(tag, entry_tag):
+                return profile
     return None
 
 

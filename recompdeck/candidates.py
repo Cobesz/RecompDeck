@@ -59,6 +59,42 @@ def _aux_public(item: dict) -> dict:
     }
 
 
+def _int_value(value: Any) -> int:
+    if isinstance(value, bool):
+        return 0
+    try:
+        return max(0, int(value))
+    except (TypeError, ValueError):
+        return 0
+
+
+def _candidate_stats(app: dict, play_scores: Optional[dict]) -> dict[str, Any]:
+    app_id = str(app.get("id") or "")
+    downloads = _int_value(app.get("downloads"))
+    raw = play_scores.get(app_id) if isinstance(play_scores, dict) else None
+    score: Optional[int] = None
+    count = 0
+    if isinstance(raw, dict):
+        for key in ("score", "all"):
+            value = raw.get(key)
+            if isinstance(value, (int, float)) and not isinstance(value, bool):
+                score = int(value)
+                break
+        current = raw.get("cur")
+        if score is None and isinstance(current, dict):
+            value = current.get("score")
+            if isinstance(value, (int, float)) and not isinstance(value, bool):
+                score = int(value)
+        count = _int_value(raw.get("score_n")) or _int_value(raw.get("n"))
+        if score is None:
+            count = 0
+    return {
+        "downloads": downloads,
+        "play_score": score,
+        "play_score_count": count,
+    }
+
+
 def _hint_score(spec: InputSpec, name: str) -> int:
     low = name.lower()
     score = 0
@@ -199,6 +235,7 @@ def find_candidates(
     installed_ids: set[str],
     *,
     aux_files: Optional[list[dict]] = None,
+    play_scores: Optional[dict] = None,
 ) -> list[dict]:
     aux_files = aux_files or []
     out: list[dict] = []
@@ -208,6 +245,7 @@ def find_candidates(
         app_id = app.get("id")
         if not isinstance(app_id, str) or not app_id or app_id in installed_ids:
             continue
+        stats = _candidate_stats(app, play_scores)
         game = app.get("game")
         origin = app.get("origin")
         repo = app.get("repo")
@@ -292,6 +330,7 @@ def find_candidates(
                     "matches": main_matches,
                     "inputs": inputs_entry,
                     "prepare_options": [],
+                    **stats,
                 }
             )
             continue
@@ -432,6 +471,7 @@ def find_candidates(
                 "matches": main_matches,
                 "inputs": inputs_entry,
                 "prepare_options": prepare_options_public(profile),
+                **stats,
             }
         )
     out.sort(key=lambda c: c["name"].casefold())
