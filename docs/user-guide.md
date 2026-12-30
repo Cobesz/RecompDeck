@@ -171,12 +171,12 @@ Local matches are preferred by default.
 - Search by game, platform, file name or recomp name. **Refresh** reloads the
   catalog, local ROM scan, RomM library and RetroDECK status. **Show more** loads
   the list in small batches.
-- Checkboxes at the top control which options are shown: **Easy Install
-  recomps** (on by default), **Non-Easy recomps** (Manual and Unsupported),
-  **Emulated games** (RetroDECK emulation) and **Show all**. Each checkbox shows
-  how many games it hides when off, and the header shows the total number of
-  games hidden by the current checkboxes. Hidden options are also counted on the
-  game card. Install loads 100 games per page so all options stay visible;
+- A compact 2×2 checkbox grid at the top controls which options are shown:
+  **Easy Install recomps** (on by default), **Non-Easy recomps** (Manual and
+  Unsupported), **Emulated games** (RetroDECK emulation) and **Show all**. Each
+  tile shows its category count, and the header shows the total number of games
+  hidden by the current filters. Hidden options are also counted on the game
+  card. Install loads 100 games per page so all options stay visible;
   **Show more** continues for very large libraries.
 - Recomp options and their details show community stats when available: the
   download count and the RecompLauncher playability score with its number of

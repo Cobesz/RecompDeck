@@ -779,6 +779,48 @@ const choiceBoxStyle = {
   border: "1px solid rgba(255,255,255,0.09)",
   background: "rgba(255,255,255,0.03)",
 };
+const compactFilterStyle = {
+  flex: "1 1 0",
+  minWidth: 0,
+  display: "flex",
+  alignItems: "center",
+  gap: 7,
+  minHeight: 32,
+  padding: "5px 8px",
+  border: "1px solid rgba(255,255,255,0.10)",
+  borderRadius: 6,
+  background: "rgba(255,255,255,0.04)",
+  color: "#9fb0be",
+  fontSize: 11,
+  fontWeight: 600,
+  lineHeight: 1.2,
+  cursor: "pointer",
+  boxSizing: "border-box" as const,
+};
+const compactFilterActiveStyle = {
+  ...compactFilterStyle,
+  border: "1px solid rgba(102,192,244,0.58)",
+  background: "rgba(38,111,158,0.25)",
+  color: "#eaf2f8",
+};
+const compactFilterBoxStyle = {
+  flexShrink: 0,
+  width: 15,
+  height: 15,
+  borderRadius: 3,
+  border: "1px solid rgba(255,255,255,0.30)",
+  background: "rgba(0,0,0,0.20)",
+  display: "flex",
+  alignItems: "center",
+  justifyContent: "center",
+  color: "#0b1a26",
+  boxSizing: "border-box" as const,
+};
+const compactFilterBoxCheckedStyle = {
+  ...compactFilterBoxStyle,
+  border: "1px solid #66c0f4",
+  background: "#66c0f4",
+};
 const settingsRowStyle = {
   display: "flex",
   alignItems: "center",
@@ -3114,6 +3156,42 @@ function initialSettingsSection(): SettingsSectionId | null {
   return null;
 }
 
+function CompactFilterToggle({
+  label,
+  checked,
+  onToggle,
+}: {
+  label: string;
+  checked: boolean;
+  onToggle: () => void;
+}) {
+  return (
+    <Focusable
+      role="checkbox"
+      aria-checked={checked}
+      aria-label={label}
+      className="recompdeck-focus-ring"
+      onClick={onToggle}
+      onActivate={onToggle}
+      style={checked ? compactFilterActiveStyle : compactFilterStyle}
+    >
+      <span style={checked ? compactFilterBoxCheckedStyle : compactFilterBoxStyle}>
+        {checked && <FaCheck size={8} aria-hidden="true" />}
+      </span>
+      <span
+        style={{
+          minWidth: 0,
+          overflow: "hidden",
+          textOverflow: "ellipsis",
+          whiteSpace: "nowrap",
+        }}
+      >
+        {label}
+      </span>
+    </Focusable>
+  );
+}
+
 function Content() {
   const initialTabValue = useRef<Tab>(initialTab());
   const initialSectionValue = useRef<SettingsSectionId | null>(initialSettingsSection());
@@ -3932,74 +4010,60 @@ function Content() {
         ) : (
           <>
             <PanelSectionRow>
-              <div style={{ ...muted, marginBottom: 2 }}>
+              <div style={{ ...muted, marginBottom: 4 }}>
                 Show options · {installMeta?.hidden_count ?? 0} game
                 {(installMeta?.hidden_count ?? 0) === 1 ? "" : "s"} hidden by current filters
               </div>
-            </PanelSectionRow>
-            <PanelSectionRow>
-              <ToggleField
-                label={`Easy Install recomps (${installMeta?.category_counts?.easy ?? 0})`}
-                description={
-                  installFilters.easy
-                    ? "Included · profiles with Easy Install options"
-                    : `${installMeta?.category_counts?.easy ?? 0} hidden by this option`
-                }
-                checked={installFilters.easy}
-                onChange={(value) => {
-                  setInstallFilters((prev) => ({ ...prev, easy: value }));
-                  setInstallLimit(INSTALL_PAGE_SIZE);
-                }}
-              />
-            </PanelSectionRow>
-            <PanelSectionRow>
-              <ToggleField
-                label={`Non-Easy recomps (${installMeta?.category_counts?.non_easy ?? 0})`}
-                description={
-                  installFilters.nonEasy
-                    ? "Included · Manual and Unsupported recomps"
-                    : `${installMeta?.category_counts?.non_easy ?? 0} hidden by this option`
-                }
-                checked={installFilters.nonEasy}
-                onChange={(value) => {
-                  setInstallFilters((prev) => ({ ...prev, nonEasy: value }));
-                  setInstallLimit(INSTALL_PAGE_SIZE);
-                }}
-              />
-            </PanelSectionRow>
-            <PanelSectionRow>
-              <ToggleField
-                label={`Emulated games (${installMeta?.category_counts?.emulation ?? 0})`}
-                description={
-                  installFilters.emulation
-                    ? "Included · RetroDECK emulation games and options"
-                    : `${installMeta?.category_counts?.emulation ?? 0} hidden by this option`
-                }
-                checked={installFilters.emulation}
-                onChange={(value) => {
-                  setInstallFilters((prev) => ({ ...prev, emulation: value }));
-                  setInstallLimit(INSTALL_PAGE_SIZE);
-                }}
-              />
-            </PanelSectionRow>
-            <PanelSectionRow>
-              <ToggleField
-                label="Show all"
-                description="Enable Easy Install, Non-Easy recomps and Emulated games"
-                checked={
-                  installFilters.easy &&
-                  installFilters.nonEasy &&
-                  installFilters.emulation
-                }
-                onChange={(value) => {
-                  setInstallFilters(
-                    value
-                      ? { easy: true, nonEasy: true, emulation: true }
-                      : { easy: true, nonEasy: false, emulation: false },
-                  );
-                  setInstallLimit(INSTALL_PAGE_SIZE);
-                }}
-              />
+              <Focusable flow-children="down" style={{ display: "flex", flexDirection: "column", gap: 5 }}>
+                <Focusable flow-children="right" style={{ display: "flex", gap: 5 }}>
+                  <CompactFilterToggle
+                    label={`Easy Install recomps (${installMeta?.category_counts?.easy ?? 0})`}
+                    checked={installFilters.easy}
+                    onToggle={() => {
+                      setInstallFilters((prev) => ({ ...prev, easy: !prev.easy }));
+                      setInstallLimit(INSTALL_PAGE_SIZE);
+                    }}
+                  />
+                  <CompactFilterToggle
+                    label={`Non-Easy recomps (${installMeta?.category_counts?.non_easy ?? 0})`}
+                    checked={installFilters.nonEasy}
+                    onToggle={() => {
+                      setInstallFilters((prev) => ({ ...prev, nonEasy: !prev.nonEasy }));
+                      setInstallLimit(INSTALL_PAGE_SIZE);
+                    }}
+                  />
+                </Focusable>
+                <Focusable flow-children="right" style={{ display: "flex", gap: 5 }}>
+                  <CompactFilterToggle
+                    label={`Emulated games (${installMeta?.category_counts?.emulation ?? 0})`}
+                    checked={installFilters.emulation}
+                    onToggle={() => {
+                      setInstallFilters((prev) => ({ ...prev, emulation: !prev.emulation }));
+                      setInstallLimit(INSTALL_PAGE_SIZE);
+                    }}
+                  />
+                  <CompactFilterToggle
+                    label="Show all"
+                    checked={
+                      installFilters.easy &&
+                      installFilters.nonEasy &&
+                      installFilters.emulation
+                    }
+                    onToggle={() => {
+                      const showAll =
+                        installFilters.easy &&
+                        installFilters.nonEasy &&
+                        installFilters.emulation;
+                      setInstallFilters(
+                        showAll
+                          ? { easy: true, nonEasy: false, emulation: false }
+                          : { easy: true, nonEasy: true, emulation: true },
+                      );
+                      setInstallLimit(INSTALL_PAGE_SIZE);
+                    }}
+                  />
+                </Focusable>
+              </Focusable>
             </PanelSectionRow>
             <PanelSectionRow>
               <Focusable flow-children="right" style={{ display: "flex", alignItems: "center", gap: 6 }}>

@@ -1,10 +1,9 @@
-Multi-ROM games now stay one game with one Steam shortcut.
+The Install filter checkboxes are now much more compact.
 
 ## What's changed
 
-- Fixed GSRecomp: it is one recomp with two required ROMs (The Broken Seal and The Lost Age), so installing it creates one library entry and one Steam shortcut instead of two. Both ROMs are matched to the right GSRecomp `ROMs/` destinations.
-- Confirmed multi-disc games such as Lost Odyssey (4 discs) install as one game and one shortcut; multiple shortcuts are only created when a RecompLauncher profile explicitly lists several distinct games in `games`.
-- Added title-aware matching for multiple same-format inputs and regression tests for both single-game multi-ROM and multi-game pack layouts.
-- Updated the documentation to explain the difference clearly.
+- The four Install filters (Easy Install recomps, Non-Easy recomps, Emulated games and Show all) are arranged as a compact 2×2 checkbox grid instead of four full-width rows, freeing about 200 pixels of vertical space for the game list.
+- Category counts, the total hidden count, focus highlights and controller/click toggling are preserved.
+- The Install screenshots and RecompLauncher/RecompDeck documentation were refreshed for the new layout; multi-ROM, multi-game pack and GSRecomp behavior is unchanged.
 
 Install or update the plugin ZIP from **Assets** (not **Source code**), through Decky Loader. See the [user guide](user-guide.md) for setup and usage.

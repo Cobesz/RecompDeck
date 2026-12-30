@@ -95,8 +95,9 @@ RecompDeck reads the open `recomplauncher.json` format and supports:
 - Start program detection from `start`, an existing `exe`, `AppRun`, or common
   executable rules.
 
-The Install tab defaults to the **Easy Install recomps** checkbox: only games
-with an **Easy Install** recomp and their Easy Install options are shown.
+The Install tab uses a compact checkbox grid and defaults to **Easy Install
+recomps** on: only games with an **Easy Install** recomp and their Easy Install
+options are shown.
 Profiles with a start program and a required game/disc input that RecompDeck
 can fully set up from the matched ROM are Easy Install; for a multi-game pack,
 the inputs listed for that game count as required for it. Profiles are read from
@@ -105,8 +106,9 @@ when the launcher has no games list. Enable **Non-Easy recomps**
 to show **Manual** and **Unsupported** entries; manual entries may still ask
 for files in their own launcher and unsupported entries show the reason.
 **Emulated games** adds games and options available through RetroDECK
-emulation, and **Show all** enables all three categories. The checkboxes and
-header show how many games are shown or hidden. Recomp cards show download
+emulation, and **Show all** enables all three categories. The tiles show category
+counts and the header shows how many games are hidden by the current filters.
+Recomp cards show download
 counts and RecompLauncher playability scores/rating counts when available. RetroDECK emulation
 is only offered when ES-DE declares the game's system and the emulator referenced
 by its `<command>` is actually installed (from ES-DE `es_find_rules.xml`,

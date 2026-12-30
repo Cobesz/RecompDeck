@@ -1,5 +1,16 @@
 # Changelog
 
+## v0.7.2 — Compact Install filter checkboxes
+
+- Replace the four full-width Install filter toggles with a compact 2×2 grid of
+  checkbox tiles for Easy Install recomps, Non-Easy recomps, Emulated games and
+  Show all. Category counts and the total hidden count remain visible, while the
+  list gains roughly 200 pixels of vertical space.
+- Keep controller focus rings, aria-checked state and click/activate behavior
+  on the compact filter tiles.
+- Refresh the Install screenshots and documentation wording for the compact
+  filter layout.
+
 ## v0.7.1 — Keep multi-ROM single games to one Steam entry
 
 - Fix GSRecomp's built-in compatibility profile: model it as one game with two
