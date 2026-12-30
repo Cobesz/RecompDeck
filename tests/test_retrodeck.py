@@ -1139,7 +1139,8 @@ class ServiceEmulationTests(unittest.TestCase):
             job = service.start_emulation(game["selected_path"], game["name"], game["system"])
             done = self.wait_job(service, job["id"])
         self.assertEqual(done["state"], "done", done)
-        self.assertTrue(restart.called)
+        self.assertFalse(restart.called)
+        self.assertTrue(done["result"]["steam_restart_required"])
         wrapper = self.settings_dir / "retrodeck-launcher" / f"{game['id']}.sh"
         self.assertTrue(wrapper.is_file())
         self.assertEqual(stat.S_IMODE(wrapper.stat().st_mode), 0o700)

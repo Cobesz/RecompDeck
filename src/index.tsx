@@ -455,6 +455,7 @@ const startInstall = callable<
 >("start_install");
 const cancelJob = callable<[string], Job | null>("cancel_job");
 const addInstalledToSteam = callable<[string], Job>("add_installed_to_steam");
+const restartSteam = callable<[], Job>("restart_steam");
 const deleteInstalled = callable<[string], Job>("delete_installed");
 const installRecompLauncher = callable<[], Job>("install_recomp_launcher");
 const openRecompLauncher = callable<[], { launched: boolean; path: string; kind: string }>(
@@ -493,6 +494,7 @@ const openRetrodeck = callable<
   { launched: boolean; kind: string; app_id: string; command: string[] }
 >("open_retrodeck");
 const getJob = callable<[string, boolean], Job | null>("get_job");
+const clearJobs = callable<[], { cleared: number }>("clear_jobs");
 const startEmulation = callable<[string, string, string], Job>("start_emulation");
 const removeEmulation = callable<[string], Job>("remove_emulation");
 const getEmulationSaves = callable<
@@ -751,12 +753,12 @@ function confirmInstallSteam(name: string, needsDownload = false): Promise<boole
               {needsDownload ? " Needed ROM files are downloaded from RomM first." : ""}
             </p>
             <p style={{ marginBottom: 0 }}>
-              The game is added to Steam&apos;s <b>Non-Steam Games</b> tab.{" "}
-              <b>Steam will restart</b>.
+              The game is added to Steam&apos;s <b>Non-Steam Games</b> tab. Afterwards
+              you can restart Steam to load the shortcut, or restart it yourself later.
             </p>
           </div>
         }
-        strOKButtonText="Install & restart Steam"
+        strOKButtonText="Install"
         strCancelButtonText="Cancel"
         onOK={() => finish(true)}
         onCancel={() => finish(false)}
@@ -793,12 +795,12 @@ function confirmEmulationSteam(
               {needsDownload ? " Its ROM file is downloaded from RomM first." : ""}
             </p>
             <p style={{ marginBottom: 0 }}>
-              The shortcut appears in Steam&apos;s <b>Non-Steam Games</b> tab.{" "}
-              <b>Steam will restart</b>.
+              The shortcut appears in Steam&apos;s <b>Non-Steam Games</b> tab. Afterwards
+              you can restart Steam to load it, or restart it yourself later.
             </p>
           </div>
         }
-        strOKButtonText="Add & restart Steam"
+        strOKButtonText="Add to Steam"
         strCancelButtonText="Cancel"
         onOK={() => finish(true)}
         onCancel={() => finish(false)}
@@ -864,7 +866,8 @@ function confirmRemoveEmulation(name: string): Promise<boolean> {
           <div style={{ textAlign: "left" }}>
             <p style={{ marginTop: 0, marginBottom: 0 }}>
               RecompDeck&apos;s RetroDECK shortcut and launcher script are removed. ROMs,
-              saves and RetroDECK stay intact. Steam restarts if it is running.
+              saves and RetroDECK stay intact. Afterwards you can restart Steam to load
+              the change, or restart it yourself later.
             </p>
           </div>
         }
@@ -881,7 +884,7 @@ function confirmRemoveEmulation(name: string): Promise<boolean> {
   });
 }
 
-function confirmAddToSteam(name: string): Promise<boolean> {
+function confirmAddToSteam(name: string, update = false): Promise<boolean> {
   return new Promise((resolve) => {
     let settled = false;
     const finish = (value: boolean) => {
@@ -892,17 +895,53 @@ function confirmAddToSteam(name: string): Promise<boolean> {
     };
     const modal = showModal(
       <ConfirmModal
-        strTitle={`Add ${name} to Steam?`}
+        strTitle={update ? `Update ${name} in Steam?` : `Add ${name} to Steam?`}
         strDescription={
           <div style={{ textAlign: "left" }}>
             <p style={{ marginTop: 0, marginBottom: 0 }}>
-              RecompDeck adds <b>{name}</b> to Steam&apos;s <b>Non-Steam Games</b> tab.{" "}
-              <b>Steam will restart</b>.
+              {update
+                ? `RecompDeck updates ${name}'s Steam shortcut with the original game name and artwork.`
+                : `RecompDeck adds ${name} to Steam's Non-Steam Games tab.`}{" "}
+              Afterwards you can restart Steam to load it, or restart it yourself later.
             </p>
           </div>
         }
-        strOKButtonText="Add & restart Steam"
+        strOKButtonText={update ? "Update shortcut" : "Add to Steam"}
         strCancelButtonText="Cancel"
+        onOK={() => finish(true)}
+        onCancel={() => finish(false)}
+        onEscKeypress={() => finish(false)}
+      />,
+      undefined,
+      { bNeverPopOut: true },
+    );
+    modal.ClosedPromise.then(() => finish(false));
+  });
+}
+
+function promptSteamRestart(completed: string): Promise<boolean> {
+  return new Promise((resolve) => {
+    let settled = false;
+    const finish = (value: boolean) => {
+      if (!settled) {
+        settled = true;
+        resolve(value);
+      }
+    };
+    const modal = showModal(
+      <ConfirmModal
+        strTitle="Restart Steam now?"
+        strDescription={
+          <div style={{ textAlign: "left" }}>
+            <p style={{ marginTop: 0 }}>{completed}</p>
+            <p style={{ marginBottom: 0 }}>
+              Restart Steam to load the change in <b>Non-Steam Games</b>, or choose{" "}
+              <b>Later</b> to restart Steam yourself.
+            </p>
+          </div>
+        }
+        strOKButtonText="Restart Steam now"
+        strCancelButtonText="Later"
         onOK={() => finish(true)}
         onCancel={() => finish(false)}
         onEscKeypress={() => finish(false)}
@@ -936,7 +975,10 @@ function confirmDelete(name: string, inSteam: boolean, local: boolean): Promise<
               ROMs and other games are untouched.
             </p>
             {inSteam && (
-              <p>Its Steam shortcut is also removed; Steam restarts if it is running.</p>
+              <p>
+                Its Steam shortcut is also removed. Afterwards you can restart Steam to
+                load the change, or restart it yourself later.
+              </p>
             )}
             <p style={{ marginBottom: 0 }}>
               <b>Delete it?</b> This cannot be undone.
@@ -2931,6 +2973,7 @@ function Content() {
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState(false);
   const [actionError, setActionError] = useState<string | null>(null);
+  const [actionNotice, setActionNotice] = useState<string | null>(null);
   const [settingsSection, setSettingsSection] = useState<SettingsSectionId | null>(
     initialSectionValue.current,
   );
@@ -3149,6 +3192,7 @@ function Content() {
   async function withAction<T>(fn: () => Promise<T>): Promise<T | undefined> {
     setBusy(true);
     setActionError(null);
+    setActionNotice(null);
     try {
       const result = await fn();
       const next = await getSnapshot();
@@ -3159,6 +3203,33 @@ function Content() {
       return undefined;
     } finally {
       setBusy(false);
+    }
+  }
+
+  async function waitForJobDone(jobId: string): Promise<Job | null> {
+    for (let attempt = 0; attempt < 7200; attempt += 1) {
+      await new Promise((resolve) => window.setTimeout(resolve, 1000));
+      const current = await getJob(jobId, false);
+      if (!current) return null;
+      if (current.state !== "queued" && current.state !== "running") return current;
+    }
+    return null;
+  }
+
+  async function runSteamAction(fn: () => Promise<Job>, completed: string): Promise<void> {
+    const job = await withAction(fn);
+    if (!job || !job.id) return;
+    const done = await waitForJobDone(job.id);
+    if (!done || done.state !== "done") return;
+    const result = done.result as
+      | { steam_restart_required?: boolean; steam_error?: string }
+      | undefined;
+    if (!result || result.steam_error || result.steam_restart_required !== true) return;
+    const shouldRestart = await promptSteamRestart(completed);
+    if (shouldRestart) {
+      void withAction(() => restartSteam());
+    } else {
+      setActionNotice("Restart Steam later to see the change in Non-Steam Games.");
     }
   }
 
@@ -3281,6 +3352,13 @@ function Content() {
           </div>
         </PanelSectionRow>
       )}
+      {actionNotice && (
+        <PanelSectionRow>
+          <div role="status" style={muted}>
+            {actionNotice}
+          </div>
+        </PanelSectionRow>
+      )}
       <PluginTabs
         active={tab}
         onChange={switchTab}
@@ -3312,6 +3390,20 @@ function Content() {
   const jobsPanel = (activeJobs.length > 0 || recentJobs.length > 0) && (
     <Focusable flow-children="down">
       <PanelSection title="Activity">
+        {recentJobs.length > 0 && (
+          <PanelSectionRow>
+            <Focusable
+              role="button"
+              aria-label="Clear finished activity"
+              className="recompdeck-focus-ring"
+              onClick={() => void withAction(() => clearJobs())}
+              onActivate={() => void withAction(() => clearJobs())}
+              style={{ ...inlineButtonStyle, opacity: busy ? 0.45 : 1 }}
+            >
+              <FaTrashAlt size={10} aria-hidden="true" /> Clear finished
+            </Focusable>
+          </PanelSectionRow>
+        )}
         {activeJobs.map((job) => (
           <JobView
             key={job.id}
@@ -3429,14 +3521,26 @@ function Content() {
           const actionsDisabled = busy || launcherBlocked || activeJobs.length > 0;
           const requestAddToSteam = () => {
             if (actionsDisabled) return;
-            void confirmAddToSteam(item.name).then((ok) => {
-              if (ok) void withAction(() => addInstalledToSteam(item.id));
+            void confirmAddToSteam(item.name, item.in_steam).then((ok) => {
+              if (ok) {
+                void runSteamAction(
+                  () => addInstalledToSteam(item.id),
+                  item.in_steam
+                    ? `${item.name}'s Steam shortcut was updated.`
+                    : `${item.name} was added to Steam.`,
+                );
+              }
             });
           };
           const requestDelete = () => {
             if (actionsDisabled) return;
             void confirmDelete(item.name, item.in_steam, item.local).then((ok) => {
-              if (ok) void withAction(() => deleteInstalled(item.id));
+              if (ok) {
+                void runSteamAction(
+                  () => deleteInstalled(item.id),
+                  `${item.name} was deleted.`,
+                );
+              }
             });
           };
           return (
@@ -3458,9 +3562,24 @@ function Content() {
                 style={actionRowStyle}
               >
                 {item.in_steam ? (
-                  <span style={inSteamStyle}>
-                    <FaCheck size={10} aria-hidden="true" /> In Steam
-                  </span>
+                  <>
+                    <span style={inSteamStyle}>
+                      <FaCheck size={10} aria-hidden="true" /> In Steam
+                    </span>
+                    <Focusable
+                      role="button"
+                      aria-label={`Update ${item.name} Steam shortcut`}
+                      className="recompdeck-focus-ring"
+                      onClick={requestAddToSteam}
+                      onActivate={requestAddToSteam}
+                      style={{
+                        ...inlineButtonStyle,
+                        opacity: actionsDisabled ? 0.45 : 1,
+                      }}
+                    >
+                      {addingSteam ? "Updating..." : "Update shortcut"}
+                    </Focusable>
+                  </>
                 ) : (
                   <Focusable
                     role="button"
@@ -3691,7 +3810,10 @@ function Content() {
                   rdNeedsDownload,
                 );
                 if (!ok) return;
-                void withAction(() => startEmulation(gamePath, game.name, game.system));
+                void runSteamAction(
+                  () => startEmulation(gamePath, game.name, game.system),
+                  `${game.name} was added to Steam.`,
+                );
               };
               return (
                 <Focusable
@@ -3960,14 +4082,16 @@ function Content() {
                                   needsRemoteDownload,
                                 );
                                 if (!confirmed) return;
-                                await withAction(() =>
-                                  startInstall(
-                                    candidate.id,
-                                    mainPath || null,
-                                    Object.keys(paths).length ? paths : null,
-                                    prepareOptions.length ? prepareOpts : null,
-                                    true,
-                                  ),
+                                await runSteamAction(
+                                  () =>
+                                    startInstall(
+                                      candidate.id,
+                                      mainPath || null,
+                                      Object.keys(paths).length ? paths : null,
+                                      prepareOptions.length ? prepareOpts : null,
+                                      true,
+                                    ),
+                                  `${candidate.name} was installed and added to Steam.`,
                                 );
                               };
                               return (
@@ -4858,7 +4982,12 @@ function Content() {
               const remove = () => {
                 if (disabled) return;
                 void confirmRemoveEmulation(item.name).then((ok) => {
-                  if (ok) void withAction(() => removeEmulation(item.id));
+                  if (ok) {
+                    void runSteamAction(
+                      () => removeEmulation(item.id),
+                      `${item.name} was removed from Steam.`,
+                    );
+                  }
                 });
               };
               return (
@@ -5171,10 +5300,10 @@ function Content() {
       ) : (
         <>
           {statusBanner}
-          {jobsPanel}
           {tab === "updates" && updatesTab}
           {tab === "install" && installTab}
           {tab === "settings" && settingsTab}
+          {jobsPanel}
         </>
       )}
     </Focusable>

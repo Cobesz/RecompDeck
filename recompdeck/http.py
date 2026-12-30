@@ -325,6 +325,52 @@ class HttpClient:
         except (urllib.error.URLError, TimeoutError, OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
             raise NetworkError(f"Could not fetch data: {exc}") from exc
 
+    def download_public_asset(
+        self,
+        url: str,
+        dest: Path,
+        *,
+        max_bytes: int = 8 * 1024 * 1024,
+    ) -> int:
+        """Download a public HTTPS image asset (for Steam shortcut art)."""
+        dest = Path(dest)
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        part = dest.with_name(dest.name + ".part")
+        validator = lambda target: _check_url_safe(target)
+        try:
+            validator(url)
+            with open_url(url, timeout=self.timeout, redirect_validator=validator) as resp:
+                length_header = resp.headers.get("Content-Length")
+                if length_header and length_header.isdigit() and int(length_header) > max_bytes:
+                    raise NetworkError("The image file is larger than allowed.")
+                done = 0
+                with open(part, "wb") as handle:
+                    while True:
+                        chunk = resp.read(128 * 1024)
+                        if not chunk:
+                            break
+                        handle.write(chunk)
+                        done += len(chunk)
+                        if done > max_bytes:
+                            raise NetworkError("The image file is larger than allowed.")
+                    handle.flush()
+                    os.fsync(handle.fileno())
+            os.replace(part, dest)
+            return done
+        except urllib.error.HTTPError as exc:
+            code = exc.code
+            with contextlib.suppress(Exception):
+                exc.close()
+            raise NetworkError(f"Image download failed: server returned status {code}.") from exc
+        except (urllib.error.URLError, TimeoutError, OSError) as exc:
+            raise NetworkError(f"Image download failed: {getattr(exc, 'reason', exc)}") from exc
+        finally:
+            try:
+                if part.exists():
+                    part.unlink()
+            except OSError:
+                pass
+
     def download(
         self,
         url: str,

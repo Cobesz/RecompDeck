@@ -39,6 +39,7 @@ from .errors import (
 from .http import HttpClient, JsonCache
 from . import romm as romm_api
 from . import local_library, recomp_saves, romm_downloads, romm_library
+from . import steam as steam_lib
 from .install_engine import InstallEngine
 from .jobs import JobManager
 from .library import LibraryFile, library_dir_for, load_library
@@ -1473,7 +1474,7 @@ class RecompService:
                     str(wrapper),
                     env=self.env,
                     steam_root=steam_root,
-                    restart=True,
+                    restart=False,
                 )
             except Exception:
                 if wrote_wrapper:
@@ -1503,21 +1504,13 @@ class RecompService:
                 "shortcut": entry,
                 "steam": steam_result,
                 "rom_path": str(local_path),
+                "steam_restart_required": True,
             }
             if auto_save is not None:
                 result["auto_save"] = auto_save
-            if steam_result.get("restart_error"):
-                result["steam_error"] = str(steam_result["restart_error"])
-                ctx.log(
-                    "RetroDECK shortcut added, but Steam did not restart: "
-                    f"{steam_result['restart_error']}"
-                )
-                ctx.phase("done", "Shortcut added, but Steam did not restart.")
-                ctx.progress(1.0, "Shortcut added, but Steam did not restart.")
-            else:
-                ctx.log("Added to Steam's Non-Steam Games through RetroDECK and restarted Steam.")
-                ctx.phase("done", "Added to Steam through RetroDECK. Steam is restarting.")
-                ctx.progress(1.0, "Added to Steam through RetroDECK.")
+            ctx.log("Added to Steam's Non-Steam Games through RetroDECK.")
+            ctx.phase("done", "Added to Steam through RetroDECK. Restart Steam to see it.")
+            ctx.progress(1.0, "Added to Steam through RetroDECK.")
             return result
 
         return self.jobs.start("emulation", shortcut_id, display_name, work)
@@ -1545,7 +1538,7 @@ class RecompService:
                 shortcut_id,
                 wrapper_value,
                 env=self.env,
-                restart=True,
+                restart=False,
             )
             if steam_result.get("errors"):
                 raise RecompDeckError(
@@ -1559,19 +1552,16 @@ class RecompService:
                 except OSError as exc:
                     ctx.log(f"The RetroDECK launcher file could not be removed: {exc}")
                     steam_result.setdefault("errors", []).append(str(exc))
-            result: dict[str, Any] = {"steam": steam_result, "shortcut_id": shortcut_id}
-            if steam_result.get("restart_error"):
-                result["steam_error"] = str(steam_result["restart_error"])
-                ctx.log(
-                    "Removed from Steam, but Steam did not restart: "
-                    f"{steam_result['restart_error']}"
-                )
-                ctx.phase("done", "Removed, but Steam did not restart.")
+            result: dict[str, Any] = {
+                "steam": steam_result,
+                "shortcut_id": shortcut_id,
+                "steam_restart_required": bool(steam_result.get("removed")),
+            }
+            if steam_result.get("removed"):
+                ctx.log("Removed the RetroDECK shortcut from Steam's Non-Steam Games.")
+                ctx.phase("done", "RetroDECK shortcut removed. Restart Steam to see it.")
             else:
-                if steam_result.get("removed"):
-                    ctx.log("Removed the RetroDECK shortcut from Steam's Non-Steam Games.")
-                else:
-                    ctx.log("The RetroDECK shortcut was not present in Steam; cleaned up its launcher.")
+                ctx.log("The RetroDECK shortcut was not present in Steam; cleaned up its launcher.")
                 ctx.phase("done", "RetroDECK shortcut removed.")
             ctx.progress(1.0, "RetroDECK shortcut removed.")
             return result
@@ -3204,26 +3194,37 @@ class RecompService:
                     installed_entry = (
                         installed_lib.installed.get(app_id) if installed_lib else None
                     ) or (self._library.installed.get(app_id) if self._library else None) or {}
+                    catalog_entry = (
+                        app_by_id(catalog, app_id)
+                        if isinstance(catalog, dict)
+                        else self._catalog_entry_for(app_id)
+                    )
                     steam_result = add_game_to_steam(
                         app_id,
                         installed_entry,
                         env=self.env,
                         data_dir=lib_path.parent if lib_path else None,
-                        restart=True,
+                        restart=False,
+                        catalog_entry=catalog_entry,
+                        http=self.http,
+                        asset_cache_dir=self.settings_dir / "steam-art",
                     )
+                    for art_error in steam_result.get("art_errors") or []:
+                        ctx.log(str(art_error))
                     result["steam"] = steam_result
-                    if steam_result.get("restart_error"):
-                        result["steam_error"] = str(steam_result["restart_error"])
-                        ctx.log(f"Steam shortcut added, but restart failed: {steam_result['restart_error']}")
-                        ctx.phase("done", "Installed and added to Steam, but Steam did not restart.")
-                    else:
-                        ctx.log("Added to Steam's Non-Steam Games and restarted Steam.")
-                        ctx.phase("done", "Installed and added to Steam. Steam is restarting.")
-                        ctx.progress(1.0, "Installed and added to Steam.")
+                    result["steam_restart_required"] = True
+                    ctx.log("Added to Steam's Non-Steam Games.")
+                    ctx.phase("done", "Installed and added to Steam. Restart Steam to see it.")
+                    ctx.progress(1.0, "Installed and added to Steam.")
                 except Exception as exc:
                     result["steam_error"] = str(exc)
                     ctx.log(f"Adding to Steam failed: {exc}")
                     ctx.phase("done", "Installed, but adding to Steam failed.")
+            self._configure_launcher()
+            try:
+                self._rebuild_match_state()
+            except Exception as exc:  # defensive: refresh can retry later
+                ctx.log(f"Library state refresh deferred: {exc}")
             return result
 
         return self.jobs.start("install", app_id, name, work)
@@ -3241,6 +3242,7 @@ class RecompService:
             raise BusyError("Close RecompLauncher before adding recomps to Steam and try again.")
         name = str(entry.get("name") or recomp_id)
         entry_copy = copy.deepcopy(entry)
+        catalog_entry = self._catalog_entry_for(recomp_id)
         lib_path = self.engine.library_path
 
         def work(ctx):
@@ -3252,21 +3254,37 @@ class RecompService:
                     entry_copy,
                     env=self.env,
                     data_dir=Path(lib_path).parent if lib_path else None,
-                    restart=True,
+                    restart=False,
+                    catalog_entry=catalog_entry,
+                    http=self.http,
+                    asset_cache_dir=self.settings_dir / "steam-art",
                 )
+                for art_error in result.get("art_errors") or []:
+                    ctx.log(str(art_error))
             except Exception as exc:
                 raise SteamError(str(exc)) from exc
-            if result.get("restart_error"):
-                result["steam_error"] = str(result["restart_error"])
-                ctx.log(f"Steam shortcut added, but restart failed: {result['restart_error']}")
-                ctx.phase("done", "Added to Steam, but Steam did not restart.")
-            else:
-                ctx.log("Added to Steam's Non-Steam Games and restarted Steam.")
-                ctx.phase("done", "Added to Steam. Steam is restarting.")
-                ctx.progress(1.0, "Added to Steam.")
+            result["steam_restart_required"] = True
+            ctx.log("Added to Steam's Non-Steam Games.")
+            ctx.phase("done", "Added to Steam. Restart Steam to see it.")
+            ctx.progress(1.0, "Added to Steam.")
             return result
 
         return self.jobs.start("steam", recomp_id, name, work)
+
+    def restart_steam(self) -> dict:
+        def work(ctx):
+            ctx.phase("steam", "Restarting Steam...")
+            ctx.progress(0.2, "Restarting Steam...")
+            try:
+                info = steam_lib.restart_steam(env=self.env)
+            except Exception as exc:
+                raise SteamError(str(exc)) from exc
+            ctx.log("Restarted Steam.")
+            ctx.phase("done", "Steam restarted.")
+            ctx.progress(1.0, "Steam restarted.")
+            return {"restarted": True, "was_running": bool((info or {}).get("was_running"))}
+
+        return self.jobs.start("steam-restart", "steam", "Steam", work)
 
     def start_launcher_install(self) -> dict:
         self._configure_launcher()
@@ -3368,20 +3386,12 @@ class RecompService:
                     recomp_id,
                     env=self.env,
                     data_dir=Path(lib_path).parent if lib_path else None,
-                    restart=True,
+                    restart=False,
                 )
                 result["steam"] = steam_result
+                result["steam_restart_required"] = bool(steam_result.get("removed"))
                 if steam_result.get("removed"):
-                    if steam_result.get("restart_error"):
-                        result["steam_error"] = str(steam_result["restart_error"])
-                        ctx.log(
-                            "Steam shortcut removed, but restart failed: "
-                            f"{steam_result['restart_error']}"
-                        )
-                    elif steam_result.get("restarted"):
-                        ctx.log("Removed from Steam's Non-Steam Games and restarted Steam.")
-                    else:
-                        ctx.log("Removed from Steam's Non-Steam Games.")
+                    ctx.log("Removed from Steam's Non-Steam Games.")
                 if steam_result.get("errors"):
                     ctx.log("Steam shortcut cleanup: " + "; ".join(str(e) for e in steam_result["errors"]))
             except Exception as exc:
@@ -3390,6 +3400,10 @@ class RecompService:
             with self._lock:
                 self._last_refresh = None
             self._configure_launcher()
+            try:
+                self._rebuild_match_state()
+            except Exception as exc:  # defensive: refresh can retry later
+                ctx.log(f"Library state refresh deferred: {exc}")
             message = "Deleted."
             if result.get("kept_files"):
                 message = f"Deleted; kept {result['kept_files']} user file(s) in .backups."
@@ -3405,6 +3419,9 @@ class RecompService:
 
     def cancel_job(self, job_id: str) -> Optional[dict]:
         return self.jobs.cancel(job_id)
+
+    def clear_jobs(self) -> dict:
+        return {"cleared": self.jobs.clear_finished()}
 
     def get_job(self, job_id: str, include_log: bool = False) -> Optional[dict]:
         return self.jobs.get(job_id, include_log=include_log)

@@ -7,6 +7,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 from recompdeck.catalog import CatalogService, normalize_catalog
+from recompdeck.errors import NetworkError
 from recompdeck.http import HttpClient, JsonCache
 
 
@@ -90,6 +91,37 @@ class HttpCacheTests(unittest.TestCase):
             self.assertTrue(cat.offline)
             self.assertTrue(cat.from_recomp_launcher)
             self.assertEqual(cat.data["apps"][0]["id"], "a")
+
+    def test_download_public_asset_and_size_limit(self):
+        payload = b"\x89PNG\r\n\x1a\n" + b"art"
+
+        class Handler(BaseHTTPRequestHandler):
+            def log_message(self, *args):
+                return None
+
+            def do_GET(self):
+                body = payload if self.path == "/art.png" else b"x" * 100
+                self.send_response(200)
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+        server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        base = f"http://127.0.0.1:{server.server_address[1]}"
+        with tempfile.TemporaryDirectory() as td:
+            http = HttpClient(base, timeout=3)
+            target = Path(td) / "art.png"
+            self.assertEqual(http.download_public_asset(base + "/art.png", target), len(payload))
+            self.assertEqual(target.read_bytes(), payload)
+            big = Path(td) / "big.png"
+            with self.assertRaises(NetworkError):
+                http.download_public_asset(base + "/big.png", big, max_bytes=10)
+            self.assertFalse(big.exists())
+            self.assertFalse((Path(td) / "big.png.part").exists())
 
     def test_normalize_catalog_forgejo_host(self):
         cat = normalize_catalog(

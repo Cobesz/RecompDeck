@@ -122,6 +122,10 @@ class Plugin:
         service = await self._call(self._ensure_service)
         return await self._call(service.add_installed_to_steam, recomp_id)
 
+    async def restart_steam(self) -> dict:
+        service = await self._call(self._ensure_service)
+        return await self._call(service.restart_steam)
+
     async def delete_installed(self, recomp_id: str) -> dict:
         service = await self._call(self._ensure_service)
         return await self._call(service.delete_installed, recomp_id)
@@ -153,6 +157,10 @@ class Plugin:
     async def cancel_job(self, job_id: str) -> Optional[dict]:
         service = await self._call(self._ensure_service)
         return await self._call(service.cancel_job, job_id)
+
+    async def clear_jobs(self) -> dict:
+        service = await self._call(self._ensure_service)
+        return await self._call(service.clear_jobs)
 
     async def get_job(self, job_id: str, include_log: bool = False) -> Optional[dict]:
         service = await self._call(self._ensure_service)

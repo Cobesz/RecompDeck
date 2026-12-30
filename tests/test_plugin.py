@@ -78,6 +78,14 @@ class PluginEntrypointTests(unittest.TestCase):
                 calls.append(("steam", recomp_id))
                 return {"id": "job3"}
 
+            def restart_steam(self):
+                calls.append(("steam-restart",))
+                return {"id": "job14"}
+
+            def clear_jobs(self):
+                calls.append(("clear-jobs",))
+                return {"cleared": 1}
+
             def delete_installed(self, recomp_id):
                 calls.append(("delete", recomp_id))
                 return {"id": "job4"}
@@ -184,6 +192,8 @@ class PluginEntrypointTests(unittest.TestCase):
                 r2 = await plugin.start_update("app", "v2", {"sdk": False})
                 r3 = await plugin.start_install("app2", "/rom2", {"game": "/rom2"}, None, True)
                 r4 = await plugin.add_installed_to_steam("app")
+                r4b = await plugin.restart_steam()
+                r4c = await plugin.clear_jobs()
                 r5 = await plugin.delete_installed("app2")
                 r6 = await plugin.install_recomp_launcher()
                 r7 = await plugin.open_recomp_launcher()
@@ -212,6 +222,8 @@ class PluginEntrypointTests(unittest.TestCase):
                 assert r2 == {"id": "job2"}
                 assert r3 == {"id": "job1"}
                 assert r4 == {"id": "job3"}
+                assert r4b == {"id": "job14"}
+                assert r4c == {"cleared": 1}
                 assert r5 == {"id": "job4"}
                 assert r6 == {"id": "job5"}
                 assert r7 == {"launched": True}
@@ -245,6 +257,8 @@ class PluginEntrypointTests(unittest.TestCase):
                     ("update", "app", "v2", {"sdk": False}),
                     ("install", "app2", "/rom2", {"game": "/rom2"}, None, True),
                     ("steam", "app"),
+                    ("steam-restart",),
+                    ("clear-jobs",),
                     ("delete", "app2"),
                     ("launcher-install",),
                     ("launcher-open",),

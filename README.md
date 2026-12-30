@@ -29,8 +29,8 @@ required; RomM and RetroDECK are optional.
 | ![Save Sync section with RetroDECK shortcut saves and automatic recomp save sync settings](docs/images/save-sync.png) | |
 
 Installing or adding to Steam always asks for confirmation first. The game is
-added to Steam's **Non-Steam Games** tab afterwards, and **Steam will restart** to
-load the shortcut.
+added to Steam's **Non-Steam Games** tab afterwards. RecompDeck then asks whether
+to **Restart Steam now** or restart later yourself.
 
 ## Highlights
 
@@ -56,7 +56,11 @@ load the shortcut.
   installed in RetroDECK. Otherwise the game shows **Emulator not installed**.
 - Check for updates and install new versions from the **Updates** tab. Long
   release notes stay tucked behind **Release notes**, and each installed recomp
-  shows **In Steam** or **Add to Steam** plus **Delete**.
+  shows **In Steam** or **Add to Steam** plus **Delete**. Steam shortcuts use
+  the original game name plus the recomp name, for example *The Legend of Zelda:
+  Twilight Princess (Dusklight)*, and catalog artwork is written to Steam's
+  non-Steam grid files. Existing shortcuts can be refreshed with **Update
+  shortcut**.
 - Connect a **RomM** server in Settings with URL editing, optional insecure SSL
   for HTTPS, and a sign-in modal offering pairing code, username/password or API
   token. Games and ROM downloads use the same RomM integration as before, with
@@ -115,7 +119,8 @@ and features.
   Settings can install it from Flathub as a per-user Flatpak (or use
   Discover/Bazaar). RetroDECK is only needed for emulation.
 - Steam signed in once, so RecompDeck can add games to **Non-Steam Games**.
-  Steam restarts briefly after adding or removing a shortcut.
+  After adding or removing a shortcut, RecompDeck asks whether to restart Steam
+  now or later.
 - Free disk space for the games and Flatpak apps you install.
 
 ## Install
@@ -146,8 +151,9 @@ release ZIP:
    Choose a **Recomp** option (labelled **Easy Install**, **Manual** or
    **Unsupported**) and select **Install recomp & add to Steam**, or choose
    **Add to Steam with RetroDECK** when that system's emulator is installed.
-   Confirm the action; Steam restarts and the game appears in **Non-Steam
-   Games**. Turn on **Show non-Easy recomps** to include manual and unsupported
+   Confirm the action; afterwards RecompDeck asks whether to **Restart Steam
+   now** or later yourself, and the game appears in **Non-Steam Games**. Turn on
+   **Show non-Easy recomps** to include manual and unsupported
    options. RomM downloads are saved into the local ES-DE system folder under
    your RecompLauncher ROM folder (or the primary extra folder / override). Use
    **Open local ROMs folder** next to **Connect RomM** to add ROM files.
@@ -161,16 +167,17 @@ release ZIP:
    ROM folders, open the local ROMs folder and restart the wizard under
    **Advanced & library**; manage saves for RetroDECK shortcuts and recomps
    under **Save Sync**; manage RetroDECK shortcuts under **RetroDECK**.
-5. **Activity** shows download and install progress, including RetroDECK Flatpak
-   installation, with **Cancel** if you change your mind.
+5. **Activity** sits at the bottom of the page and shows download and install
+   progress, including RetroDECK Flatpak installation, with **Cancel** if you
+   change your mind and **Clear finished** to tidy completed or failed entries.
 
 You can switch between **Updates**, **Install** and **Settings** by selecting a
 tab or using **LB/RB** (**L1/R1** on PlayStation). The controller glyphs beside
 the tabs follow your active controller.
 
 After an install or update, launch the game from Steam or RecompLauncher. If
-Steam cannot restart automatically, the shortcut is already saved and will
-appear next time Steam starts. The **Activity** panel shows any error.
+you choose **Later** or a Steam restart fails, the shortcut is already saved and
+will appear next time Steam starts. The **Activity** panel shows any error.
 
 See the [user guide](docs/user-guide.md) for more details and troubleshooting.
 

@@ -224,6 +224,20 @@ class JobManager:
                 job.updated_at = now()
             return job.to_dict()
 
+    def clear_finished(self) -> int:
+        """Remove finished jobs from the activity list; active jobs stay."""
+        with self._lock:
+            removed = [
+                jid
+                for jid in self._order
+                if jid in self._jobs
+                and self._jobs[jid].state not in ("queued", "running")
+            ]
+            for jid in removed:
+                self._jobs.pop(jid, None)
+            self._order = [jid for jid in self._order if jid in self._jobs]
+            return len(removed)
+
     def close(self) -> None:
         with self._lock:
             self._closed = True

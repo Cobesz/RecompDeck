@@ -77,7 +77,7 @@ class DocumentationTests(unittest.TestCase):
         self.assertRegex(readme, r'(?i)not.*Decky Store')
         plain_readme = re.sub(r'\s+', ' ', readme)
         self.assertIn('Non-Steam Games', plain_readme)
-        self.assertIn('Steam will restart', plain_readme)
+        self.assertIn('Restart Steam now', plain_readme)
         self.assertIn('Add to Steam', plain_readme)
         self.assertIn('Steam Input', plain_readme)
         self.assertIn('LB/RB', plain_readme)

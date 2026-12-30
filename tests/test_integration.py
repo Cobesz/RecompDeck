@@ -878,8 +878,11 @@ print('progress 0.5 Building', flush=True)
         service.refresh()
         calls = []
 
-        def fake_add(recomp_id, entry, *, env=None, data_dir=None, steam_root=None, restart=True):
+        add_kwargs = []
+
+        def fake_add(recomp_id, entry, *, env=None, data_dir=None, steam_root=None, restart=True, **kwargs):
             calls.append((recomp_id, entry["path"], str(data_dir), restart))
+            add_kwargs.append(kwargs)
             return {"accounts": 1, "app_id": 456, "name": entry.get("name"), "restarted": True}
 
         with mock.patch("recompdeck.service.add_game_to_steam", side_effect=fake_add):
@@ -889,7 +892,10 @@ print('progress 0.5 Building', flush=True)
         self.assertEqual(done["kind"], "steam")
         self.assertEqual(calls[0][0], "mygame")
         self.assertEqual(calls[0][1], str(self.target))
-        self.assertTrue(calls[0][3])
+        self.assertFalse(calls[0][3])
+        self.assertEqual(add_kwargs[0]["http"], service.http)
+        self.assertTrue(str(add_kwargs[0]["asset_cache_dir"]).endswith("steam-art"))
+        self.assertIn("catalog_entry", add_kwargs[0])
 
     def test_add_existing_installed_recomp_to_steam_reports_failure(self):
         service = self.make_service()
@@ -903,13 +909,62 @@ print('progress 0.5 Building', flush=True)
         self.assertEqual(done["state"], "error", done)
         self.assertIn("Steam did not close", done["error"])
 
+    def test_restart_steam_runs_as_job(self):
+        service = self.make_service()
+        with mock.patch(
+            "recompdeck.steam.restart_steam", return_value={"was_running": True}
+        ) as restart:
+            job = service.restart_steam()
+            done = self.wait_job(service, job["id"])
+        self.assertEqual(done["state"], "done", done)
+        self.assertEqual(done["kind"], "steam-restart")
+        self.assertTrue(done["result"]["restarted"])
+        self.assertTrue(done["result"]["was_running"])
+        restart.assert_called_once()
+        with mock.patch(
+            "recompdeck.steam.restart_steam", side_effect=SteamError("Steam did not close")
+        ):
+            failed_job = service.restart_steam()
+            failed = self.wait_job(service, failed_job["id"])
+        self.assertEqual(failed["state"], "error", failed)
+        self.assertIn("Steam did not close", failed["error"] or "")
+
+    def test_clear_jobs_removes_finished_and_keeps_active(self):
+        service = self.make_service()
+        with mock.patch(
+            "recompdeck.steam.restart_steam", return_value={"was_running": True}
+        ):
+            job = service.restart_steam()
+            done = self.wait_job(service, job["id"])
+        self.assertEqual(done["state"], "done", done)
+        self.assertEqual(service.clear_jobs()["cleared"], 1)
+        self.assertIsNone(service.get_job(job["id"]))
+        self.assertEqual(service.get_snapshot()["jobs"], [])
+
+        import threading
+
+        gate = threading.Event()
+        started = threading.Event()
+
+        def work(ctx):
+            started.set()
+            gate.wait(5)
+            return {}
+
+        active = service.jobs.start("test", "active", "Active", work)
+        self.assertTrue(started.wait(3))
+        self.assertEqual(service.clear_jobs()["cleared"], 0)
+        self.assertIsNotNone(service.get_job(active["id"]))
+        gate.set()
+        self.wait_job(service, active["id"])
+
     def test_install_with_steam_shortcut_runs_after_success(self):
         service = self.make_service()
         snap = service.refresh()
         candidate = next(c for c in snap["candidates"] if c["id"] == "newgame")
         calls = []
 
-        def fake_add(recomp_id, entry, *, env=None, data_dir=None, steam_root=None, restart=True):
+        def fake_add(recomp_id, entry, *, env=None, data_dir=None, steam_root=None, restart=True, **kwargs):
             calls.append((recomp_id, entry["path"], str(data_dir), restart))
             return {"accounts": 1, "app_id": 123, "name": entry.get("name"), "restarted": True}
 
@@ -924,8 +979,9 @@ print('progress 0.5 Building', flush=True)
         self.assertEqual(len(calls), 1)
         self.assertEqual(calls[0][0], "newgame")
         self.assertEqual(calls[0][1], str(self.lib_dir / "newgame"))
-        self.assertTrue(calls[0][3])
+        self.assertFalse(calls[0][3])
         self.assertEqual(done["result"]["steam"]["app_id"], 123)
+        self.assertTrue(done["result"]["steam_restart_required"])
         self.assertNotIn("steam_error", done["result"])
 
     def test_install_steam_shortcut_failure_is_reported_without_failing_install(self):
@@ -1132,8 +1188,9 @@ print('progress 0.5 Building', flush=True)
         self.assertEqual(done["state"], "done", done)
         self.assertEqual(done["kind"], "delete")
         self.assertEqual(done["result"]["steam"]["removed"], 1)
-        self.assertTrue(done["result"]["steam"]["restarted"])
-        restart.assert_called_once()
+        self.assertFalse(done["result"]["steam"]["restarted"])
+        self.assertTrue(done["result"]["steam_restart_required"])
+        restart.assert_not_called()
         self.assertEqual(done["result"]["kept_files"], 2)
         backup = self.lib_dir / done["result"]["backup_path"]
         self.assertTrue((backup / "save.dat").is_file())
@@ -1150,6 +1207,27 @@ print('progress 0.5 Building', flush=True)
 
         snap = service.get_snapshot()
         self.assertNotIn("mygame", {x["id"] for x in snap["installed"]})
+
+    def test_installed_recomp_can_be_reinstalled_after_delete_without_refresh(self):
+        service = self.make_service()
+        snap = service.refresh()
+        candidate = next(c for c in snap["candidates"] if c["id"] == "newgame")
+        job = service.start_install("newgame", candidate["selected_path"])
+        done = self.wait_job(service, job["id"])
+        self.assertEqual(done["state"], "done", done)
+        listing = service.list_install_games("", 0, 20, True)
+        self.assertNotIn("newgame", {r["id"] for item in listing["items"] for r in item["recomps"]})
+        delete_job = service.delete_installed("newgame")
+        deleted = self.wait_job(service, delete_job["id"])
+        self.assertEqual(deleted["state"], "done", deleted)
+        listing = service.list_install_games("", 0, 20, True)
+        matches = [
+            r["id"]
+            for item in listing["items"]
+            for r in item["recomps"]
+        ]
+        self.assertIn("newgame", matches, listing)
+        self.assertNotIn("newgame", {item["id"] for item in service.get_snapshot()["installed"]})
 
     def test_delete_refuses_path_outside_library_and_keeps_local_folder(self):
         outside = self.root / "outside" / "mygame"

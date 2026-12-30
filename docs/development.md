@@ -52,7 +52,7 @@ with the required top-level `RecompDeck/` folder in `release/`.
 | `recompdeck/install_engine.py` | Download, verification, staging, extraction, atomic replacement, rollback and safe deletion |
 | `recompdeck/http.py` | Public catalog/release HTTP client, URL validation, ETag cache, checksummed downloads; shared TLS context helper |
 | `recompdeck/steam.py` | Binary `shortcuts.vdf` handling, recomp and RetroDECK shortcut detection/removal, Tender duplicate checks and Steam restart |
-| `recompdeck/jobs.py` | Background jobs, queueing, cancellation and log tail |
+| `recompdeck/jobs.py` | Background jobs, queueing, cancellation, log tail and clearing finished activity entries |
 | `recompdeck/nup.py` | `.nup` build ID reader |
 | `recompdeck/__main__.py` | CLI for backend debugging outside Decky |
 | `tests/` | `unittest` suite with synthetic fixtures and a local HTTP server |
@@ -77,7 +77,13 @@ with the required top-level `RecompDeck/` folder in `release/`.
 8. If requested (the normal QAM install flow), `recompdeck/steam.py` discovers the
    RecompLauncher command, updates each signed-in Steam account's binary
    `shortcuts.vdf` atomically with a `--play <id>` shortcut, keeps a backup, and
-   restarts Steam so the non-Steam entry is loaded. Existing shortcuts are
+   marks the job result with `steam_restart_required`. The frontend then asks
+   whether to **Restart Steam now** or **Later**; choosing now starts a separate
+   `steam-restart` job through `service.restart_steam()`. Steam shortcuts use
+   `shortcut_game_name()` (original game + recomp name) and catalog artwork is
+   cached under `<settings>/steam-art/` and copied to each account's
+   `config/grid/` files (`<appid>p`, `<appid>`, `_hero`, `_logo`, `_icon`).
+   Existing shortcuts are
    preserved and an existing RecompDeck entry for the same recomp is replaced in
    place.
 9. `recompdeck/launcher.py` checks installation and onboarding. Launching
@@ -100,7 +106,8 @@ with the required top-level `RecompDeck/` folder in `release/`.
     jobs move the install folder into the library's `.backups` tree, remove it
     from `library.json` after an atomic backup, delete only release files listed
     in the entry while keeping user files, and remove matching Steam shortcuts
-    (restarting Steam when one was removed).
+    (setting `steam_restart_required` when one was removed, so the frontend can
+    offer **Restart Steam now** or **Later**).
 
 ### RomM flow
 
@@ -339,7 +346,9 @@ that expand into a Recomp choice list (each option labelled **Easy Install**,
 with **Emulator not installed** when `emulator_available` is false. It keeps
 progressive **Show more** batches, ROM switching, `prepare.options` toggles and a
 confirmation dialog before `Install & add to Steam` or `Add to Steam with
-RetroDECK`; Steam restarts after the shortcut is added. With no local folders
+RetroDECK`. After the job completes with `steam_restart_required`, the frontend
+prompts **Restart Steam now** or **Later** instead of restarting automatically.
+With no local folders
 and no RomM connection the tab shows Add ROM folder / Connect RomM actions.
 
 The Settings tab uses a section overview and edit-modal pattern: an overview of

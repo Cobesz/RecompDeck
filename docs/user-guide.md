@@ -45,7 +45,8 @@ is not currently listed in the Decky Store.
    library folder. RecompDeck downloads and extracts in a temporary folder under
    the library and then replaces files.
 7. Sign in to Steam once so its `userdata` folder exists. RecompDeck adds games
-   to **Non-Steam Games** and restarts Steam to load them.
+   to **Non-Steam Games** and asks afterwards whether to restart Steam now or
+   later to load them.
 
 ## First-run setup wizard
 
@@ -102,15 +103,23 @@ The Updates tab is unchanged by the redesign:
   it safely, replaces release files and keeps your own files such as saves,
   settings, mods and `recompdata/`.
 - **Installed** lists each installed recomp. When a Steam shortcut already exists
-  for it, RecompDeck shows **In Steam** instead of an **Add to Steam** button.
-  **Add to Steam** asks for confirmation before adding the game to Steam's
-  **Non-Steam Games** tab and restarting Steam.
+  for it, RecompDeck shows **In Steam** plus an **Update shortcut** button instead
+  of **Add to Steam**. **Add to Steam** and **Update shortcut** ask for
+  confirmation, add or refresh the entry in Steam's **Non-Steam Games** tab, then
+  ask whether to restart Steam now or later.
+- Shortcut names combine the original game with the recomp name, for example
+  **The Legend of Zelda: Twilight Princess (Dusklight)**. RecompDeck also writes
+  the catalog's portrait cover, landscape grid, hero, logo and icon into Steam's
+  non-Steam grid folder so the tile shows artwork instead of a black rectangle.
+  If artwork cannot be downloaded, the shortcut is still created and the error
+  is logged in **Activity**.
 - **Delete** is a red destructive button on each installed recomp. It always asks
   **Are you sure?** before removing the recomp. The installed release files and
   its `library.json` entry are removed; user-created files inside its folder are
   moved to `.backups/<recomp>/uninstall-...` beside the library first. If the
-  recomp has a Steam shortcut, that shortcut is removed and Steam restarts.
-  Local builds are removed from the library while their folder is kept.
+  recomp has a Steam shortcut, that shortcut is removed; afterwards RecompDeck
+  asks whether to restart Steam now or later. Local builds are removed from the
+  library while their folder is kept.
 - Pinned, local and Proton recomps are not offered for updates.
 
 ### Install
@@ -154,12 +163,12 @@ Select a game to expand it. The expanded view has two sections:
   `title.keys`, `*.keys`, `*.key`, `keys.txt`) are found automatically in the
   configured RecompLauncher ROM folders and RetroDECK's BIOS folder.
 - **Install recomp & add to Steam** opens a confirmation dialog explaining that
-  the recomp will be installed and added to Steam's **Non-Steam Games** tab, and
-  that **Steam will restart** to load the shortcut. Choose **Cancel** to stop, or
-  **Install & restart Steam** to continue.
-- After installing, RecompDeck writes the non-Steam shortcut for each signed-in
-  Steam account, then restarts Steam. Steam briefly reloads. If Steam cannot
-  restart, the shortcut is already saved and is read the next time Steam starts;
+  the recomp will be installed and added to Steam's **Non-Steam Games** tab.
+  Choose **Cancel** to stop, or **Install** to continue.
+- After installing, RecompDeck writes the non-steam shortcut for each signed-in
+  Steam account and asks whether to **Restart Steam now** or **Later**. Choosing
+  **Later** leaves the shortcut saved for your next Steam restart. If a restart
+  fails, the shortcut is already saved and is read the next time Steam starts;
   the Activity panel reports the error.
 - A recomp installed through RecompDeck or RecompLauncher disappears from the
   Install list and appears under **Updates → Installed**.
@@ -198,8 +207,9 @@ Select a game to expand it. The expanded view has two sections:
   creates a small launcher script in its Decky plugin folder that runs
   `flatpak run net.retrodeck.retrodeck -s <system> <rom path>` with fixed,
   safely-quoted arguments, and writes a Steam non-Steam shortcut tagged
-  **RecompDeck**. Steam restarts to load it. The game disappears from the Install
-  list and is listed under **Settings → RetroDECK** for removal.
+  **RecompDeck**. Afterwards RecompDeck asks whether to restart Steam now or
+  later to load it. The game disappears from the Install list and is listed under
+  **Settings → RetroDECK** for removal.
 - When the chosen ROM is a RomM match, RecompDeck first downloads that single
   file into the RetroDECK system folder declared by ES-DE (not the general RomM
   download folder), with progress and cancellation in **Activity**. The same
@@ -221,15 +231,19 @@ Select a game to expand it. The expanded view has two sections:
 
 ### Activity
 
+Activity sits at the bottom of the page, below the active tab.
+
 - Shows the queue and active job with progress bar, phase, log tail and a
   **Cancel** button. This includes RecompLauncher downloads, RetroDECK Flatpak
   installation, recomps installs/updates, Steam actions, RetroDECK shortcut
   additions/removals, save transfers, firmware downloads and deletes.
+- **Clear finished** removes completed, failed and cancelled entries from the
+  list. Active jobs stay visible and continue running.
 - **Cancel** stops a download or setup, including processes started by the setup
   step. A cancelled download leaves nothing behind. A cancelled or failed setup
   marks the installation as `build_cut` so RecompLauncher or a later attempt can
   rebuild it.
-- Errors remain visible in the recent activity list.
+- Errors remain visible in the recent activity list until cleared.
 
 ### Settings
 
@@ -363,9 +377,9 @@ RetroDECK is optional and only needed for emulation.
   When ready, **Open RetroDECK** launches it.
 - **RetroDECK shortcuts** lists shortcuts added by RecompDeck with their platform
   and Steam status, plus **Remove shortcut**. Removal asks for confirmation,
-  deletes the Steam shortcut and launcher script, restarts Steam if it is
-  running, and keeps your ROM and saves. It only ever removes shortcuts tagged
-  and marked by RecompDeck, never Tender's.
+  deletes the Steam shortcut and launcher script, then asks whether to restart
+  Steam now or later, and keeps your ROM and saves. It only ever removes
+  shortcuts tagged and marked by RecompDeck, never Tender's.
 - Detection reads `~/.var/app/net.retrodeck.retrodeck/config/retrodeck/retrodeck.json`.
   Missing `es_systems.xml`, invalid `retrodeck.json`, a missing ROM folder (for
   example an unplugged drive) or a missing `flatpak` command are reported here
@@ -435,6 +449,10 @@ RetroDECK is optional and only needed for emulation.
   download override), written via a temporary `.part` file and renamed into
   place only after verification. For RetroDECK emulation, downloaded RomM files
   go into the matching ES-DE system folder under RetroDECK's ROM folder instead.
+- Steam non-Steam shortcut entries in `shortcuts.vdf`, plus artwork files in
+  each Steam account's `userdata/<account>/config/grid/` folder
+  (`<appid>p`, `<appid>`, `_hero`, `_logo`, `_icon`). Downloaded catalog artwork
+  is cached under the plugin settings folder in `steam-art/`.
 - RetroDECK's per-user Flatpak installation when you confirm **Install RetroDECK
   from Flathub** (and the user Flathub remote if it was not configured). The
   plugin also stores `emulation.json` and one small executable launcher script
@@ -477,7 +495,7 @@ files you confirm, plus its own launcher scripts and shortcut registry.
 | Unsafe path / link outside install folder | The archive was rejected; the installation was not changed. |
 | Setup step failed with exit code ... | The release setup failed. Logs are in Decky's runtime folder under `logs/`. After an update the release files have already been replaced and `build_cut` is set. |
 | Steam shortcut was not added | The game is installed, but RecompLauncher, Steam's `userdata` folder, or `shortcuts.vdf` could not be read or written. Check the reported error, start RecompLauncher/Steam once, and use **Add to Steam** again. |
-| Steam did not restart | The shortcut is already written. Start Steam manually; the game appears in **Non-Steam Games**. |
+| Steam did not restart | The shortcut is already written. Start Steam manually later; the game appears in **Non-Steam Games**. |
 | Not enough space | Free space on the library drive and try again. |
 | Emulator not installed | RetroDECK has no installed emulator for that game's ES-DE system, or ES-DE does not declare the system (for example Switch 2 without a configured emulator). Install that emulator in RetroDECK, then refresh. The RetroDECK option is disabled for that game. |
 | Emulator for ... is not installed in RetroDECK | The selected RetroDECK shortcut is for a system whose emulator is no longer installed. RetroDECK emulation was refused by the backend; reinstall the emulator and refresh. |

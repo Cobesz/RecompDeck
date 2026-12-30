@@ -1,5 +1,25 @@
 # Changelog
 
+## v0.6.2 — Steam shortcut names and artwork for recomps
+
+- Name RecompLauncher Steam shortcuts with the original game plus the recomp,
+  for example **The Legend of Zelda: Twilight Princess (Dusklight)**, instead of
+  only the recomp name.
+- Download catalog artwork (portrait cover, landscape grid, hero, logo and
+  icon) into a persistent plugin cache and copy it to each Steam account's
+  `config/grid` files (`<appid>p`, `<appid>`, `_hero`, `_logo`, `_icon`) and the
+  shortcut `icon` field, avoiding a black non-Steam tile.
+- Add an **Update shortcut** action next to **In Steam** so existing shortcuts
+  can be migrated to the new name and artwork.
+- After installing, deleting or changing a Steam shortcut, show a **Restart
+  Steam now** / **Later** prompt instead of restarting Steam automatically, so
+  the user decides when Steam restarts.
+- Move **Activity** to the bottom of the page and add **Clear finished** to
+  remove completed/error entries while active jobs continue.
+- Refresh recomp candidates and install groups immediately after installing
+  or deleting, so removed recomps can be installed again without a manual
+  refresh.
+
 ## v0.6.1 — Detect Gear Lever RecompLauncher installs
 
 - Detect RecompLauncher AppImages managed by Gear Lever in its default

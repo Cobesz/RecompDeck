@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import os
 import pwd
 import re
@@ -657,6 +658,167 @@ def _quote_arg(value: str) -> str:
     return '"' + value.replace('"', "") + '"'
 
 
+def shortcut_game_name(entry: dict, catalog_entry: Optional[dict] = None) -> str:
+    """Display original game plus the recomp name, e.g. Game (Recomp)."""
+    catalog = catalog_entry if isinstance(catalog_entry, dict) else {}
+
+    def text(value: object) -> str:
+        return str(value or "").strip()
+
+    recomp = (
+        text(entry.get("name"))
+        or text(catalog.get("name"))
+        or text(entry.get("id"))
+    )
+    game = text(entry.get("game"))
+    if not game:
+        game = text(catalog.get("game"))
+    if not game:
+        about = catalog.get("about")
+        if isinstance(about, dict):
+            game = text(about.get("name"))
+    if not game:
+        game = text(catalog.get("name"))
+    if game and recomp and game.casefold() != recomp.casefold():
+        if recomp.casefold() in game.casefold():
+            return game
+        return f"{game} ({recomp})"
+    return game or recomp
+
+
+ART_SLOTS: tuple[tuple[str, str], ...] = (
+    ("cover", "p"),
+    ("grid", ""),
+    ("hero", "_hero"),
+    ("logo", "_logo"),
+    ("icon", "_icon"),
+)
+IMAGE_EXTENSIONS = (".jpg", ".jpeg", ".png", ".webp")
+
+
+def steam_art_urls(catalog_entry: Optional[dict]) -> dict[str, str]:
+    if not isinstance(catalog_entry, dict):
+        return {}
+    urls: dict[str, str] = {}
+    cover = catalog_entry.get("cover")
+    if isinstance(cover, str) and cover.strip():
+        urls["cover"] = cover.strip()
+    grid = catalog_entry.get("project_grid") or catalog_entry.get("grid")
+    if isinstance(grid, str) and grid.strip():
+        urls["grid"] = grid.strip()
+    hero = catalog_entry.get("hero") or catalog_entry.get("hero_4k")
+    if isinstance(hero, str) and hero.strip():
+        urls["hero"] = hero.strip()
+    logo = catalog_entry.get("logo") or catalog_entry.get("project_logo")
+    if isinstance(logo, str) and logo.strip():
+        urls["logo"] = logo.strip()
+    icon = catalog_entry.get("icon") or catalog_entry.get("project_icon")
+    if isinstance(icon, str) and icon.strip():
+        urls["icon"] = icon.strip()
+    return urls
+
+
+def _image_valid(path: Path) -> bool:
+    try:
+        with open(path, "rb") as handle:
+            head = handle.read(16)
+    except OSError:
+        return False
+    if head.startswith(b"\x89PNG\r\n\x1a\n"):
+        return True
+    if head.startswith(b"\xff\xd8\xff"):
+        return True
+    if len(head) >= 12 and head[:4] == b"RIFF" and head[8:12] == b"WEBP":
+        return True
+    return False
+
+
+def _cached_steam_asset(
+    http,
+    cache_dir: Path,
+    url: str,
+    *,
+    errors: Optional[list[str]] = None,
+) -> Optional[Path]:
+    raw = str(url or "").strip()
+    if not raw or http is None:
+        return None
+    clean_path = raw.split("?", 1)[0].split("#", 1)[0]
+    ext = Path(clean_path).suffix.lower()
+    if ext == ".jpeg":
+        ext = ".jpg"
+    if ext not in (".jpg", ".png", ".webp"):
+        if errors is not None:
+            errors.append("Unsupported shortcut art format.")
+        return None
+    try:
+        cache_dir.mkdir(parents=True, exist_ok=True)
+    except OSError as exc:
+        if errors is not None:
+            errors.append(f"Could not create shortcut art cache: {exc}")
+        return None
+    digest = hashlib.sha256(raw.encode("utf-8")).hexdigest()[:24]
+    target = cache_dir / f"{digest}{ext}"
+    if target.is_file() and _image_valid(target):
+        return target
+    if target.exists():
+        try:
+            target.unlink()
+        except OSError:
+            pass
+    try:
+        http.download_public_asset(raw, target)
+    except Exception as exc:
+        if errors is not None:
+            errors.append(f"Could not download shortcut art: {exc}")
+        return None
+    if not _image_valid(target):
+        try:
+            target.unlink()
+        except OSError:
+            pass
+        if errors is not None:
+            errors.append("Downloaded shortcut art was not a valid image.")
+        return None
+    return target
+
+
+def _write_shortcut_grid_art(
+    steam_root: Path,
+    app_id: int,
+    art: dict[str, Path],
+) -> None:
+    if not art or not app_id:
+        return
+    for account in steam_accounts(steam_root):
+        grid = account / "config" / "grid"
+        try:
+            grid.mkdir(parents=True, exist_ok=True)
+        except OSError:
+            continue
+        for slot, suffix in ART_SLOTS:
+            source = art.get(slot)
+            if source is None or not source.is_file():
+                continue
+            ext = source.suffix.lower()
+            if ext == ".jpeg":
+                ext = ".jpg"
+            if ext not in IMAGE_EXTENSIONS:
+                continue
+            base = f"{app_id}{suffix}"
+            dest = grid / f"{base}{ext}"
+            try:
+                _atomic_write(dest, source.read_bytes())
+            except OSError:
+                continue
+            for other in IMAGE_EXTENSIONS:
+                if other != ext:
+                    try:
+                        (grid / f"{base}{other}").unlink(missing_ok=True)
+                    except OSError:
+                        pass
+
+
 def _icon_for(entry: dict) -> str:
     cover = entry.get("cover_file")
     if isinstance(cover, str) and cover and Path(cover).is_file():
@@ -955,6 +1117,9 @@ def add_game_to_steam(
     data_dir: Optional[Path] = None,
     steam_root: Optional[Path] = None,
     restart: bool = True,
+    catalog_entry: Optional[dict] = None,
+    http=None,
+    asset_cache_dir: Optional[Path] = None,
 ) -> dict[str, Any]:
     """Add one installed recomp to Steam's Non-Steam Games and restart Steam."""
     env = os.environ if env is None else env
@@ -966,12 +1131,23 @@ def add_game_to_steam(
     root = steam_root or steam_dir(env)
     if root is None:
         raise SteamError("Steam's userdata folder was not found. Sign in to Steam once on this PC first.")
-    name = str(entry.get("game") or entry.get("name") or recomp_id).strip() or recomp_id
+    name = shortcut_game_name(entry, catalog_entry) or recomp_id
     launch_parts = list(launcher.prefix_args) + ["--play", recomp_id]
     launch = " ".join(_quote_arg(part) for part in launch_parts)
     exe_str = str(launcher.path)
     start_dir = str(launcher.path.parent)
-    icon = _icon_for(entry)
+    art_errors: list[str] = []
+    art: dict[str, Path] = {}
+    if asset_cache_dir is not None:
+        for slot, url in steam_art_urls(catalog_entry).items():
+            cached = _cached_steam_asset(
+                http, Path(asset_cache_dir), url, errors=art_errors
+            )
+            if cached is not None:
+                art[slot] = cached
+    icon = str(art.get("icon")) if art.get("icon") is not None else _icon_for(entry)
+    app_id = steam_app_id(f'"{exe_str}"', name)
+    _write_shortcut_grid_art(root, app_id, art)
     accounts, app_id = write_shortcuts(
         root,
         recomp_id=recomp_id,
@@ -994,8 +1170,11 @@ def add_game_to_steam(
         "name": name,
         "exe": exe_str,
         "launch": launch,
+        "art": sorted(art),
         "restarted": bool(restart_info),
     }
+    if art_errors:
+        result["art_errors"] = art_errors
     if restart_error:
         result["restart_error"] = restart_error
     return result

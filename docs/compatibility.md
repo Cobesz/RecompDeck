@@ -20,10 +20,10 @@
   RecompLauncher is required for RecompDeck; the setup wizard does not allow
   skipping its step.
 - **Steam** installed and signed in once, with a writable `userdata/<account>/config`
-  folder. Adding or deleting a recomp shortcut writes `shortcuts.vdf` and restarts
-  Steam so it reloads the Non-Steam Games list. The confirmation dialog warns
-  about this restart; if Steam cannot restart, the shortcut file remains written
-  for the next start.
+  folder. Adding or deleting a shortcut writes `shortcuts.vdf`, then RecompDeck
+  asks whether to restart Steam now or later so it reloads the Non-Steam Games
+  list. If you choose **Later** or Steam cannot restart, the shortcut file
+  remains written for the next start.
 - A writable library folder and enough free disk space for downloads, staging and
   extracted releases.
 - **Python 3.11+** for development and tests. The plugin uses Decky's Python
@@ -129,8 +129,8 @@ shows **Emulator not installed** and the backend refuses that emulation request.
   Local builds are removed from the library, not deleted from disk.
 - RecompDeck does not handle RecompLauncher launcher updates, accounts, cloud
   saves, mods or playtime sync. RecompDeck writes or removes the Steam non-Steam
-  shortcut and restarts Steam; RecompLauncher remains responsible for launching
-  games.
+  shortcut and offers a Steam restart (now or later); RecompLauncher remains
+  responsible for launching games.
 - RomM ROM matching covers platforms RecompDeck can map to RecompLauncher
   systems (for example SNES, NES, N64, Game Boy, GBA, DS, GameCube, Wii, Switch,
   PlayStation, Genesis, Saturn, Dreamcast and arcade). Unrecognised RomM
@@ -161,6 +161,13 @@ shows **Emulator not installed** and the backend refuses that emulation request.
   paths, multi-game recomps with per-game saves and recomps with no declared save
   location are not supported yet. RecompLauncher's own backups, cloud saves and
   account remain untouched.
+- Recomp Steam shortcuts use the catalog's original game title and recomp name
+  (`Game (Recomp)`). Catalog artwork is fetched over HTTPS and cached in the
+  plugin settings folder; written Steam grid files are `<appid>p` (portrait
+  cover), `<appid>` (landscape grid), `_hero`, `_logo` and `_icon`. If the
+  catalog has no artwork, artwork URLs are unreachable, or no catalog entry is
+  available, the shortcut still works with its name and whatever local icon is
+  found; no image resizing or conversion is performed.
 - RomM firmware/BIOS files can be listed and downloaded to RetroDECK's configured
   `bios_path`, verified against a RomM checksum and backed up when replacing a
   different file. RecompDeck does not link firmware into emulator-specific
@@ -192,9 +199,9 @@ shows **Emulator not installed** and the backend refuses that emulation request.
   shortcut is hidden from the Install list and RecompDeck refuses to add a
   duplicate.
 - RecompDeck owns its RetroDECK launcher scripts and shortcuts. Removing a
-  shortcut deletes the wrapper and Steam entry, not the ROM or saves. Steam
-  restarts only when Steam has a signed-in account and the shortcut is added or
-  removed.
+  shortcut deletes the wrapper and Steam entry, not the ROM or saves. A Steam
+  restart is offered only when Steam has a signed-in account and the shortcut is
+  added or removed.
 - RomM offline support is read-only cache fallback for the ROM list. Installing
   a RomM ROM requires a working connection to download the selected file.
 

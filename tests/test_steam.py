@@ -233,7 +233,7 @@ class SteamShortcutFileTests(unittest.TestCase):
             steam_root=self.steam,
             restart=False,
         )
-        self.assertEqual(result["name"], "Chrono Trigger (SNES)")
+        self.assertEqual(result["name"], "Chrono Trigger (SNES) (Belthasar)")
         self.assertEqual(result["accounts"], 2)
         self.assertEqual(result["launch"], "--play belthasarproject")
         self.assertFalse(result["restarted"])
@@ -241,6 +241,143 @@ class SteamShortcutFileTests(unittest.TestCase):
         entry = dict(entries["0"])
         self.assertEqual(entry["Exe"], f'"{launcher}"')
         self.assertEqual(entry["LaunchOptions"], "--play belthasarproject")
+
+    def test_shortcut_game_name_and_catalog_fallback(self):
+        self.assertEqual(
+            steam.shortcut_game_name(
+                {"name": "Dusklight"},
+                {"game": "The Legend of Zelda: Twilight Princess"},
+            ),
+            "The Legend of Zelda: Twilight Princess (Dusklight)",
+        )
+        self.assertEqual(
+            steam.shortcut_game_name({"name": "Same", "game": "Same"}),
+            "Same",
+        )
+        self.assertEqual(
+            steam.shortcut_game_name(
+                {"name": "Dusklight"},
+                {"name": "Dusklight", "about": {"name": "The Legend of Zelda: Twilight Princess"}},
+            ),
+            "The Legend of Zelda: Twilight Princess (Dusklight)",
+        )
+
+    def test_add_game_to_steam_downloads_and_writes_grid_art(self):
+        apps = self.home / "Applications"
+        apps.mkdir(parents=True)
+        launcher = apps / "RecompLauncher.AppImage"
+        launcher.write_bytes(b"fake appimage")
+        launcher.chmod(0o755)
+        env = {"HOME": str(self.home), "PATH": "/usr/bin:/bin"}
+        png = b"\x89PNG\r\n\x1a\n" + b"png-bytes"
+        jpg = b"\xff\xd8\xff\xe0" + b"jpg-bytes"
+
+        class FakeHttp:
+            def __init__(self):
+                self.calls = []
+
+            def download_public_asset(self, url, dest, *, max_bytes=8 * 1024 * 1024):
+                self.calls.append(url)
+                data = png if url.endswith(".png") else jpg
+                Path(dest).write_bytes(data)
+                return len(data)
+
+        catalog = {
+            "id": "dusklight",
+            "name": "Dusklight",
+            "game": "The Legend of Zelda: Twilight Princess",
+            "cover": "https://recompstore.com/media/dusk-cover.jpg",
+            "project_grid": "https://recompstore.com/media/dusk-grid.jpg",
+            "hero": "https://recompstore.com/media/dusk-hero.jpg",
+            "logo": "https://recompstore.com/media/dusk-logo.png",
+            "icon": "https://recompstore.com/media/dusk-icon.png",
+        }
+        fake_http = FakeHttp()
+        cache_dir = self.root / "art-cache"
+        result = steam.add_game_to_steam(
+            "dusklight",
+            {"name": "Dusklight"},
+            env=env,
+            steam_root=self.steam,
+            restart=False,
+            catalog_entry=catalog,
+            http=fake_http,
+            asset_cache_dir=cache_dir,
+        )
+        self.assertEqual(result["name"], "The Legend of Zelda: Twilight Princess (Dusklight)")
+        self.assertEqual(result["art"], ["cover", "grid", "hero", "icon", "logo"])
+        self.assertNotIn("art_errors", result)
+        app_id = result["app_id"]
+        for account in ("111", "222"):
+            grid = self.steam / "userdata" / account / "config" / "grid"
+            self.assertTrue((grid / f"{app_id}p.jpg").is_file())
+            self.assertTrue((grid / f"{app_id}.jpg").is_file())
+            self.assertTrue((grid / f"{app_id}_hero.jpg").is_file())
+            self.assertTrue((grid / f"{app_id}_logo.png").is_file())
+            self.assertTrue((grid / f"{app_id}_icon.png").is_file())
+        shortcuts = dict(
+            steam.parse_vdf((self.steam / "userdata" / "222" / "config" / "shortcuts.vdf").read_bytes())[0][1]
+        )
+        entry = dict(shortcuts["0"])
+        self.assertEqual(entry["AppName"], result["name"])
+        self.assertTrue(Path(entry["icon"]).is_file())
+        self.assertTrue(str(entry["icon"]).startswith(str(cache_dir)))
+        # Calling again with the same catalog reuses the cached art.
+        calls_before = len(fake_http.calls)
+        steam.add_game_to_steam(
+            "dusklight",
+            {"name": "Dusklight"},
+            env=env,
+            steam_root=self.steam,
+            restart=False,
+            catalog_entry=catalog,
+            http=fake_http,
+            asset_cache_dir=cache_dir,
+        )
+        self.assertEqual(len(fake_http.calls), calls_before)
+
+    def test_add_game_to_steam_replaces_old_name_and_survives_art_failure(self):
+        apps = self.home / "Applications"
+        apps.mkdir(parents=True)
+        launcher = apps / "RecompLauncher.AppImage"
+        launcher.write_bytes(b"fake appimage")
+        launcher.chmod(0o755)
+        env = {"HOME": str(self.home), "PATH": "/usr/bin:/bin"}
+        steam.add_game_to_steam(
+            "dusklight",
+            {"name": "Dusklight"},
+            env=env,
+            steam_root=self.steam,
+            restart=False,
+        )
+        class FailingHttp:
+            def download_public_asset(self, *args, **kwargs):
+                raise RuntimeError("offline")
+
+        catalog = {
+            "id": "dusklight",
+            "name": "Dusklight",
+            "game": "The Legend of Zelda: Twilight Princess",
+            "cover": "https://recompstore.com/media/dusk-cover.jpg",
+        }
+        result = steam.add_game_to_steam(
+            "dusklight",
+            {"name": "Dusklight"},
+            env=env,
+            steam_root=self.steam,
+            restart=False,
+            catalog_entry=catalog,
+            http=FailingHttp(),
+            asset_cache_dir=self.root / "art-cache",
+        )
+        self.assertEqual(result["name"], "The Legend of Zelda: Twilight Princess (Dusklight)")
+        self.assertTrue(result.get("art_errors"))
+        entries = dict(
+            steam.parse_vdf((self.steam / "userdata" / "111" / "config" / "shortcuts.vdf").read_bytes())[0][1]
+        )
+        names = [dict(value).get("AppName") for value in entries.values()]
+        self.assertEqual(names.count(result["name"]), 1)
+        self.assertNotIn("Dusklight", names)
 
     def test_path_override_is_used(self):
         exe = self.root / "custom-launcher"
