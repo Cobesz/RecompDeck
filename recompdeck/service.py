@@ -1519,6 +1519,11 @@ class RecompService:
                     if installed_games
                     else bool(recomp_id in steam_ids)
                 )
+                set_up_value = str(prev.get("set_up") or "")
+                tag_value = str(prev.get("tag") or "")
+                unfinished_setup = bool(prev.get("build_cut")) and not (
+                    set_up_value and tag_value and same_tag(set_up_value, tag_value)
+                )
                 installed_out.append(
                     {
                         "id": recomp_id,
@@ -1532,8 +1537,8 @@ class RecompService:
                         "pinned": bool(prev.get("pinned")),
                         "local": bool(prev.get("local")),
                         "proton": bool(prev.get("proton")),
-                        "set_up": str(prev.get("set_up") or ""),
-                        "build_cut": bool(prev.get("build_cut")),
+                        "set_up": set_up_value,
+                        "build_cut": unfinished_setup,
                         "setup_inputs": len(prev.get("setup_inputs") or {}) if isinstance(prev.get("setup_inputs"), dict) else 0,
                         "prepare_opts": {
                             str(k): bool(v)

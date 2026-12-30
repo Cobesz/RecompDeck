@@ -532,6 +532,20 @@ class IntegrationTests(unittest.TestCase):
         self.assertEqual(entry["set_up"], "")
         self.assertTrue((Path(entry["path"]) / "version.txt").exists())
 
+    def test_snapshot_hides_stale_build_cut_when_tag_is_set_up(self):
+        lib_path = self.data_dir / "library.json"
+        lib = json.loads(lib_path.read_text())
+        lib["installed"]["mygame"]["build_cut"] = True
+        lib["installed"]["mygame"]["set_up"] = "v1.0.0"
+        lib_path.write_text(json.dumps(lib))
+        service = self.make_service()
+        item = {x["id"]: x for x in service.get_snapshot()["installed"]}["mygame"]
+        self.assertFalse(item["build_cut"])
+        lib["installed"]["mygame"]["set_up"] = "v0.9.0"
+        lib_path.write_text(json.dumps(lib))
+        item = {x["id"]: x for x in service.get_snapshot()["installed"]}["mygame"]
+        self.assertTrue(item["build_cut"])
+
     def test_update_is_applied_even_if_setup_fails_and_marks_build_cut(self):
         fail_zip = make_release_zip("v2.1.0", fail_setup=True)
         filename = "MyGame-v2.1.0-linux-x64.zip"

@@ -610,6 +610,27 @@ class InstallEngine:
         if ctx is not None:
             ctx.log(f"library.json updated for {recomp_id}.")
 
+    def _mark_setup_unfinished(
+        self,
+        recomp_id: str,
+        rec: dict,
+        target: Path,
+        *,
+        game_id: Optional[str] = None,
+        ctx=None,
+    ) -> None:
+        rec["build_cut"] = True
+        if game_id is not None:
+            games_map = self._package_games_map(rec)
+            played = games_map.setdefault(game_id, {})
+            played["build_cut"] = True
+            rec["games"] = games_map
+        try:
+            self._save_entry(recomp_id, rec, target=target, ctx=ctx)
+        except Exception as exc:
+            if ctx is not None:
+                ctx.log(f"Could not save unfinished setup state: {exc}")
+
     def _remove_entry(self, recomp_id: str, *, ctx=None) -> None:
         if self.library_path is None:
             raise LibraryError("No RecompLauncher data folder found.")
@@ -902,7 +923,7 @@ class InstallEngine:
                 rec["prev_tag"] = ""
             if will_setup:
                 rec["set_up"] = str(prev.get("set_up") or "")
-                rec["build_cut"] = True
+                rec["build_cut"] = False
             else:
                 rec["set_up"] = tag
                 rec["build_cut"] = False
@@ -935,7 +956,7 @@ class InstallEngine:
             "pinned": False,
             "sessions": [],
             "set_up": "" if will_setup else tag,
-            "build_cut": bool(will_setup),
+            "build_cut": False,
             "files_in_place": False,
             "setup_inputs": setup_inputs,
             "prepare_opts": prepare_opts,
@@ -1340,7 +1361,7 @@ class InstallEngine:
                     played = games_map.setdefault(gid, {})
                     if setup_by_game.get(gid):
                         played["set_up"] = str(played.get("set_up") or "")
-                        played["build_cut"] = True
+                        played["build_cut"] = False
                     else:
                         played["set_up"] = tag
                         played["build_cut"] = False
@@ -1365,15 +1386,21 @@ class InstallEngine:
                     scoped = profile.scoped_for_game(gid)
                     if scoped is None:
                         continue
-                    updated_inputs, unpacked = self._run_setup(
-                        profile=scoped,
-                        install_dir=target,
-                        setup_inputs=rec.get("setup_inputs") if isinstance(rec.get("setup_inputs"), dict) else setup_inputs,
-                        prepare_opts=prepare_opts,
-                        ctx=ctx,
-                        job_id=job_id,
-                        unpacked_from=unpacked_base,
-                    )
+                    try:
+                        updated_inputs, unpacked = self._run_setup(
+                            profile=scoped,
+                            install_dir=target,
+                            setup_inputs=rec.get("setup_inputs") if isinstance(rec.get("setup_inputs"), dict) else setup_inputs,
+                            prepare_opts=prepare_opts,
+                            ctx=ctx,
+                            job_id=job_id,
+                            unpacked_from=unpacked_base,
+                        )
+                    except Exception:
+                        self._mark_setup_unfinished(
+                            recomp_id, rec, target, game_id=gid, ctx=ctx
+                        )
+                        raise
                     rec["setup_inputs"] = updated_inputs
                     if unpacked:
                         unpacked_base = unpacked
@@ -1389,15 +1416,19 @@ class InstallEngine:
                 rec["build_cut"] = False
                 self._save_entry(recomp_id, rec, target=target, ctx=ctx)
             elif will_setup and profile is not None:
-                updated_inputs, unpacked = self._run_setup(
-                    profile=profile,
-                    install_dir=target,
-                    setup_inputs=setup_inputs,
-                    prepare_opts=prepare_opts,
-                    ctx=ctx,
-                    job_id=job_id,
-                    unpacked_from=prev.get("unpacked_from") if isinstance(prev.get("unpacked_from"), dict) else None,
-                )
+                try:
+                    updated_inputs, unpacked = self._run_setup(
+                        profile=profile,
+                        install_dir=target,
+                        setup_inputs=setup_inputs,
+                        prepare_opts=prepare_opts,
+                        ctx=ctx,
+                        job_id=job_id,
+                        unpacked_from=prev.get("unpacked_from") if isinstance(prev.get("unpacked_from"), dict) else None,
+                    )
+                except Exception:
+                    self._mark_setup_unfinished(recomp_id, rec, target, ctx=ctx)
+                    raise
                 rec["setup_inputs"] = updated_inputs
                 if unpacked:
                     rec["unpacked_from"] = unpacked
@@ -1507,7 +1538,7 @@ class InstallEngine:
         played.setdefault("last_played", 0)
         played.setdefault("sessions", [])
         played["set_up"] = "" if will_setup else tag
-        played["build_cut"] = bool(will_setup)
+        played["build_cut"] = False
         rec["games"] = games_map
         if isinstance(input_sources, dict) and input_sources:
             sources = rec.get("input_sources") if isinstance(rec.get("input_sources"), dict) else {}
@@ -1518,15 +1549,21 @@ class InstallEngine:
             rec["input_sources"] = sources
         self._save_entry(app_id, rec, target=target, ctx=ctx)
         if will_setup:
-            updated_inputs, unpacked = self._run_setup(
-                profile=scoped,
-                install_dir=target,
-                setup_inputs=merged_inputs,
-                prepare_opts=prepare_opts_value,
-                ctx=ctx,
-                job_id=job_id,
-                unpacked_from=rec.get("unpacked_from") if isinstance(rec.get("unpacked_from"), dict) else None,
-            )
+            try:
+                updated_inputs, unpacked = self._run_setup(
+                    profile=scoped,
+                    install_dir=target,
+                    setup_inputs=merged_inputs,
+                    prepare_opts=prepare_opts_value,
+                    ctx=ctx,
+                    job_id=job_id,
+                    unpacked_from=rec.get("unpacked_from") if isinstance(rec.get("unpacked_from"), dict) else None,
+                )
+            except Exception:
+                self._mark_setup_unfinished(
+                    app_id, rec, target, game_id=full_game_id, ctx=ctx
+                )
+                raise
             rec["setup_inputs"] = updated_inputs
             if unpacked:
                 rec["unpacked_from"] = unpacked
@@ -1714,7 +1751,7 @@ class InstallEngine:
                         "last_played": 0,
                         "sessions": [],
                         "set_up": "" if will_setup else str(rel.get("tag_name") or ""),
-                        "build_cut": bool(will_setup),
+                        "build_cut": False,
                     }
                 }
             if isinstance(input_sources, dict) and input_sources:
@@ -1735,14 +1772,20 @@ class InstallEngine:
             tx.commit()
             committed = True
             if will_setup and active_profile is not None:
-                updated_inputs, unpacked = self._run_setup(
-                    profile=active_profile,
-                    install_dir=target,
-                    setup_inputs=setup_inputs,
-                    prepare_opts=prepare_opts_value,
-                    ctx=ctx,
-                    job_id=job_id,
-                )
+                try:
+                    updated_inputs, unpacked = self._run_setup(
+                        profile=active_profile,
+                        install_dir=target,
+                        setup_inputs=setup_inputs,
+                        prepare_opts=prepare_opts_value,
+                        ctx=ctx,
+                        job_id=job_id,
+                    )
+                except Exception:
+                    self._mark_setup_unfinished(
+                        app_id, rec, target, game_id=full_game_id, ctx=ctx
+                    )
+                    raise
                 rec["setup_inputs"] = updated_inputs
                 if unpacked:
                     rec["unpacked_from"] = unpacked

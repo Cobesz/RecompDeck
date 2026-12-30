@@ -1,8 +1,9 @@
-RecompDeck now distinguishes quiet recomps from very old ones.
+RecompDeck no longer shows a stale "Setup unfinished" warning after successful recomp updates.
 
 ## What's changed
 
-- The last-update label turns amber from one month without a release and red after twelve months (`Last update 1 year ago`).
-- Install rows stay clean: RetroDECK emulator availability is only shown inside the expanded emulation section.
+- The unfinished-setup warning is only saved when setup truly fails or is cancelled, not while a normal update is still running.
+- A leftover warning is ignored when the installed tag is already marked as set up, including after RecompLauncher finishes a rebuild.
+- Failed or cancelled setups still show the warning so RecompLauncher can rebuild on the next launch.
 
 Install or update the plugin ZIP from **Assets** (not **Source code**), through Decky Loader. RecompLauncher remains required; existing library data is unchanged.

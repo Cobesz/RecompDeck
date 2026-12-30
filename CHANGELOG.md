@@ -1,5 +1,15 @@
 # Changelog
 
+## v0.7.9 — Prevent stale "Setup unfinished" warnings after updates
+
+- Stop writing the transient `build_cut` warning before setup starts. It is now
+  only saved when setup actually fails or is cancelled, so a successful update
+  never briefly or persistently shows "Setup unfinished · RecompLauncher will
+  rebuild on launch."
+- Hide a leftover `build_cut` flag in the Installed recomps snapshot when
+  `set_up` already matches the installed tag, cleaning up stale warnings from
+  earlier versions after setup or a RecompLauncher rebuild completed.
+
 ## v0.7.8 — Turn year-old recomp labels red
 
 - Show the last-update warning in amber from one month and in red once a recomp

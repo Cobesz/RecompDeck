@@ -321,7 +321,8 @@ Select a game to expand it. The expanded view has two sections:
 - **Cancel** stops a download or setup, including processes started by the setup
   step. A cancelled download leaves nothing behind. A cancelled or failed setup
   marks the installation as `build_cut` so RecompLauncher or a later attempt can
-  rebuild it.
+  rebuild it. Successful updates do not show that warning, and a stale flag is
+  ignored when `set_up` already matches the installed tag.
 - Failed entries are shown once and remain visible until cleared.
 
 ### Settings
