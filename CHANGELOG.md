@@ -1,5 +1,12 @@
 # Changelog
 
+## v0.7.4 — Fix CI lockfile validation
+
+- Correct the nested `estree-walker` version in `package-lock.json` (0.6.1,
+  matching its resolved tarball) that had been overwritten by an earlier
+  version bump. This restores the frontend CI job's `npm ci`, typecheck,
+  build and package checks. No runtime behavior changed.
+
 ## v0.7.3 — Make RecompLauncher first-time setup open in Game Mode
 
 - Fix opening RecompLauncher from Decky in Steam Game Mode before onboarding:
