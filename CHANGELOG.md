@@ -1,5 +1,11 @@
 # Changelog
 
+## v0.7.8 — Turn year-old recomp labels red
+
+- Show the last-update warning in amber from one month and in red once a recomp
+  has not released for twelve months (`Last update 1 year ago`), making very old
+  projects easier to distinguish from merely quiet ones.
+
 ## v0.7.7 — Cleaner install rows and earlier update-age warning
 
 - Remove RetroDECK emulator availability pills from collapsed Install rows.

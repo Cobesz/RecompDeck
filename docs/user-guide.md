@@ -184,8 +184,8 @@ Local matches are preferred by default.
   **Show more** continues for very large libraries.
 - Recomp options and their details show community stats when available: the
   download count, the RecompLauncher playability score with its number of
-  ratings, and when the latest release was published (with a soft warning from
-  one month without an update). Within a game, options are sorted Easy
+  ratings, and when the latest release was published (amber from one month
+  without an update, red after twelve months). Within a game, options are sorted Easy
   Install/supported first, then playability, downloads, most recent update and
   name.
 - RetroDECK emulator availability is shown inside the expanded RetroDECK

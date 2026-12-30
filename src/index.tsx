@@ -741,26 +741,26 @@ function recompStatsLine(recomp: {
 
 function updatedLabel(releasedAt: string | null | undefined): {
   text: string;
-  stale: boolean;
+  color?: string;
 } | null {
   if (!releasedAt) return null;
   const timestamp = Date.parse(releasedAt);
   if (!Number.isFinite(timestamp)) return null;
   const days = Math.floor(Math.max(0, Date.now() - timestamp) / 86_400_000);
-  if (days < 1) return { text: "Updated today", stale: false };
-  if (days === 1) return { text: "Updated 1 day ago", stale: false };
-  if (days < 30) return { text: `Updated ${days} days ago`, stale: false };
+  if (days < 1) return { text: "Updated today" };
+  if (days === 1) return { text: "Updated 1 day ago" };
+  if (days < 30) return { text: `Updated ${days} days ago` };
   const months = Math.floor(days / 30);
   if (months >= 12) {
     const years = Math.max(1, Math.floor(months / 12));
     return {
       text: `Last update ${years} year${years === 1 ? "" : "s"} ago`,
-      stale: true,
+      color: "#ffb4ab",
     };
   }
   return {
     text: `Last update ${months} month${months === 1 ? "" : "s"} ago`,
-    stale: true,
+    color: "#ffd27f",
   };
 }
 
@@ -784,7 +784,7 @@ function RecompStats({
       {stats}
       {stats && updated ? " · " : ""}
       {updated && (
-        <span style={updated.stale ? { color: "#ffd27f" } : undefined}>
+        <span style={updated.color ? { color: updated.color } : undefined}>
           {updated.text}
         </span>
       )}
