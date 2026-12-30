@@ -289,6 +289,36 @@ class SteamShortcutFileTests(unittest.TestCase):
             "Aladdin (SNES): decompilation and native remaster",
         )
 
+    def test_multi_game_shortcut_id_name_and_removal(self):
+        apps = self.home / "Applications"
+        apps.mkdir(parents=True)
+        launcher = apps / "RecompLauncher.AppImage"
+        launcher.write_bytes(b"fake appimage")
+        launcher.chmod(0o755)
+        env = {"HOME": str(self.home), "PATH": "/usr/bin:/bin"}
+        result = steam.add_game_to_steam(
+            "gsrecomp",
+            {"name": "GSRecomp", "path": str(self.root / "game")},
+            env=env,
+            data_dir=self.home / ".local/share/com.recomplauncher.app",
+            steam_root=self.steam,
+            restart=False,
+            shortcut_id="gsrecomp--lostage",
+            game_name="Golden Sun: The Lost Age",
+        )
+        self.assertEqual(result["shortcut_id"], "gsrecomp--lostage")
+        self.assertEqual(result["name"], "Golden Sun: The Lost Age (GSRecomp)")
+        self.assertEqual(result["launch"], "--play gsrecomp--lostage")
+        ids = steam.steam_shortcut_ids(self.steam)
+        self.assertIn("gsrecomp--lostage", ids)
+        removed = steam.remove_shortcuts(
+            self.steam,
+            "gsrecomp",
+            extra_ids={"gsrecomp--lostage", "gsrecomp--brokenseal"},
+        )
+        self.assertEqual(removed["removed"], 2)
+        self.assertNotIn("gsrecomp--lostage", steam.steam_shortcut_ids(self.steam))
+
     def test_add_game_to_steam_downloads_and_writes_grid_art(self):
         apps = self.home / "Applications"
         apps.mkdir(parents=True)

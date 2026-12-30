@@ -107,15 +107,21 @@ class Plugin:
         input_paths: Optional[dict] = None,
         prepare_opts: Optional[dict] = None,
         add_to_steam: bool = False,
+        game_id: Optional[str] = None,
     ) -> dict:
         service = await self._call(self._ensure_service)
+        kwargs = {
+            "input_paths": input_paths,
+            "prepare_opts": prepare_opts,
+            "add_to_steam": bool(add_to_steam),
+        }
+        if game_id is not None:
+            kwargs["game_id"] = game_id
         return await self._call(
             service.start_install,
             app_id,
             input_path,
-            input_paths=input_paths,
-            prepare_opts=prepare_opts,
-            add_to_steam=bool(add_to_steam),
+            **kwargs,
         )
 
     async def add_installed_to_steam(self, recomp_id: str) -> dict:

@@ -218,6 +218,84 @@ class ManifestTests(unittest.TestCase):
         entry2 = {"tag": "v2", "launcher": None, "launcher_for": {"linux": {"format": 1, "n": 2}}}
         self.assertEqual(manifest.manifest_from_catalog(entry2, "v1")["n"], 2)
 
+
+    def test_game_pack_scopes_inputs_and_expands_game_args(self):
+        raw = {
+            "format": 1,
+            "inputs": [
+                {"id": "rom-red", "label": "Red ROM", "optional": True, "formats": [{"type": "file", "extensions": ["gb"]}]},
+                {"id": "rom-blue", "label": "Blue ROM", "optional": True, "formats": [{"type": "file", "extensions": ["gb"]}]},
+                {"id": "common", "label": "Common", "role": "other", "optional": True, "formats": [{"type": "file", "extensions": ["txt"]}]},
+            ],
+            "games": [
+                {"id": "red", "name": "Pokemon Red", "inputs": ["rom-red"], "args": ["--game=red", "--rom={input:rom-red}"]},
+                {"id": "blue", "name": "Pokemon Blue", "inputs": ["rom-blue"], "args": ["--game=blue", "--rom={input:rom-blue}"]},
+            ],
+            "start": {"program": ["game"], "args": ["--shared", "{input:common}"]},
+        }
+        p = manifest.parse_profile(raw)
+        self.assertIsNone(p.install_blocker())
+        self.assertTrue(p.is_pack())
+        self.assertEqual([g.id for g in p.game_groups()[0]], ["red"])
+        red = p.game("red")
+        blue = p.scoped_for_game("blue")
+        self.assertIsNotNone(red)
+        self.assertIsNotNone(blue)
+        self.assertEqual([i.id for i in blue.inputs], ["rom-blue", "common"])
+        self.assertFalse(blue.input("rom-blue").optional)
+        install = Path("/tmp/install")
+        rom = Path("/roms/blue.gb")
+        args = manifest.expand_args(
+            p.game_start_args(red),
+            install=install,
+            game=None,
+            inputs={"rom-red": Path("/roms/red.gb"), "common": Path("/c.txt")},
+        )
+        self.assertEqual(args, ["--shared", "/c.txt", "--game=red", "--rom=/roms/red.gb"])
+        bad = {
+            "format": 1,
+            "inputs": [{"id": "a", "label": "A", "formats": [{"type": "file", "extensions": ["gb"]}]}],
+            "games": [
+                {"id": "one", "name": "One", "inputs": ["a"]},
+                {"id": "two", "name": "Two", "inputs": ["missing"]},
+            ],
+            "start": {"program": ["game"]},
+        }
+        self.assertIn("unknown setup input", manifest.parse_profile(bad).install_blocker())
+
+    def test_destination_input_is_supported(self):
+        p = manifest.parse_profile(
+            {
+                "format": 1,
+                "inputs": [
+                    {
+                        "id": "rom",
+                        "label": "ROM",
+                        "formats": [{"type": "file", "extensions": ["gba"]}],
+                        "destination": "ROMs/Game.gba",
+                    }
+                ],
+                "start": {"program": ["game"]},
+            }
+        )
+        self.assertIsNone(p.install_blocker())
+        self.assertTrue(p.needs_setup())
+        unsafe = manifest.parse_profile(
+            {
+                "format": 1,
+                "inputs": [
+                    {
+                        "id": "rom",
+                        "label": "ROM",
+                        "formats": [{"type": "file", "extensions": ["gba"]}],
+                        "destination": "../escape.gba",
+                    }
+                ],
+                "start": {"program": ["game"]},
+            }
+        )
+        self.assertIn("unsafe destination", unsafe.install_blocker())
+
     def test_invalid_format_rejected(self):
         with self.assertRaises(UnsupportedProfile):
             manifest.parse_profile({"format": 99})

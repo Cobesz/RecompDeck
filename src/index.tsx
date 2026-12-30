@@ -57,6 +57,8 @@ type Installed = {
   id: string;
   name: string;
   game: string;
+  games?: { id: string; name: string; full_id: string; in_steam: boolean }[];
+  steam_games_pending?: boolean;
   version: string;
   tag: string;
   path: string;
@@ -229,8 +231,17 @@ type PrepareOption = {
 
 type Candidate = {
   id: string;
+  uid?: string;
   name: string;
   game: string;
+  game_id?: string;
+  game_name?: string;
+  full_id?: string;
+  is_multi_game?: boolean;
+  game_count?: number;
+  release_game?: string;
+  already_installed?: boolean;
+  add_game?: boolean;
   origin: string;
   repo: string;
   author: string;
@@ -496,6 +507,7 @@ const startInstall = callable<
     Record<string, string> | null,
     Record<string, boolean> | null,
     boolean,
+    string | null,
   ],
   Job
 >("start_install");
@@ -3787,6 +3799,12 @@ function Content() {
                 <b>{item.name}</b> <span style={muted}>{item.tag}</span>
               </div>
               <div style={muted}>{note}</div>
+              {item.games && item.games.length > 0 && (
+                <div style={{ ...muted, overflowWrap: "anywhere" }}>
+                  {item.games.length} game{item.games.length === 1 ? "" : "s"}:{" "}
+                  {item.games.map((g) => g.name).join(", ")}
+                </div>
+              )}
               {item.update_error && item.update_status === "error" && (
                 <div style={errorStyle}>{item.update_error}</div>
               )}
@@ -3816,7 +3834,11 @@ function Content() {
                         opacity: actionsDisabled ? 0.45 : 1,
                       }}
                     >
-                      {addingSteam ? "Updating..." : "Update shortcut"}
+                      {addingSteam
+                        ? "Updating..."
+                        : (item.games?.length ?? 0) > 1
+                          ? "Update shortcuts"
+                          : "Update shortcut"}
                     </Focusable>
                   </>
                 ) : (
@@ -3831,7 +3853,11 @@ function Content() {
                       opacity: actionsDisabled ? 0.45 : 1,
                     }}
                   >
-                    {addingSteam ? "Adding to Steam..." : "Add to Steam"}
+                    {addingSteam
+                      ? "Adding to Steam..."
+                      : item.steam_games_pending
+                        ? "Add missing to Steam"
+                        : "Add to Steam"}
                   </Focusable>
                 )}
                 <Focusable
@@ -4096,10 +4122,13 @@ function Content() {
                 !game.emulator_available ||
                 rdBlockedByDownload;
               const platformText = game.platform_name || platformLabel(game.system);
+              const recompKey = (r: Candidate) => r.uid || r.id;
               const selectedRecompId =
-                selectedRecomps[game.id] ?? game.recomps[0]?.id ?? "";
+                selectedRecomps[game.id] ??
+                (game.recomps[0] ? recompKey(game.recomps[0]) : "");
               const selectedRecomp =
-                game.recomps.find((r) => r.id === selectedRecompId) ?? game.recomps[0];
+                game.recomps.find((r) => recompKey(r) === selectedRecompId) ??
+                game.recomps[0];
               const switchGameMatch = () => {
                 if (game.matches.length < 2) return;
                 const next = game.matches[(gameIdx + 1) % game.matches.length];
@@ -4249,7 +4278,9 @@ function Content() {
                           <>
                             <div style={{ display: "flex", flexDirection: "column", gap: 4 }}>
                               {game.recomps.map((recomp) => {
-                                const active = selectedRecomp?.id === recomp.id;
+                                const active =
+                                  selectedRecomp !== undefined &&
+                                  recompKey(selectedRecomp) === recompKey(recomp);
                                 const label = !recomp.supported
                                   ? recomp.dump_mismatch
                                     ? "Wrong ROM dump"
@@ -4264,20 +4295,20 @@ function Content() {
                                     : manualPillStyle;
                                 return (
                                   <Focusable
-                                    key={recomp.id}
+                                    key={recompKey(recomp)}
                                     role="button"
                                     aria-pressed={active}
                                     className="recompdeck-focus-ring"
                                     onClick={() =>
                                       setSelectedRecomps((prev) => ({
                                         ...prev,
-                                        [game.id]: recomp.id,
+                                        [game.id]: recompKey(recomp),
                                       }))
                                     }
                                     onActivate={() =>
                                       setSelectedRecomps((prev) => ({
                                         ...prev,
-                                        [game.id]: recomp.id,
+                                        [game.id]: recompKey(recomp),
                                       }))
                                     }
                                     style={{
@@ -4308,6 +4339,9 @@ function Content() {
                                         {recomp.name}
                                       </span>
                                       <span style={labelStyle}>{label}</span>
+                                      {recomp.is_multi_game && recomp.game_name && (
+                                        <span style={pillStyle}>{recomp.game_name}</span>
+                                      )}
                                     </div>
                                     <div
                                       style={{
@@ -4358,8 +4392,9 @@ function Content() {
                                         matches: candidate.matches,
                                       },
                                     ];
+                              const candidateKey = candidate.uid || candidate.id;
                               const chosenFor = (input: CandidateInput) =>
-                                selectedMatches[`${candidate.id}:${input.id}`] ??
+                                selectedMatches[`${candidateKey}:${input.id}`] ??
                                 input.selected_path;
                               const paths: Record<string, string> = {};
                               let missingRequired = false;
@@ -4370,7 +4405,7 @@ function Content() {
                               }
                               const prepareOptions = candidate.prepare_options ?? [];
                               const prepareValue = (option: PrepareOption) =>
-                                prepareChoices[`${candidate.id}:${option.id}`] ??
+                                prepareChoices[`${candidateKey}:${option.id}`] ??
                                 option.default;
                               const prepareOpts: Record<string, boolean> = {};
                               for (const option of prepareOptions) {
@@ -4404,12 +4439,15 @@ function Content() {
                                 const next = input.matches[(idx + 1) % input.matches.length];
                                 setSelectedMatches((prev) => ({
                                   ...prev,
-                                  [`${candidate.id}:${input.id}`]: next.path,
+                                  [`${candidateKey}:${input.id}`]: next.path,
                                 }));
                               };
+                              const candidateLabel = candidate.is_multi_game && candidate.game_name
+                                ? `${candidate.name} — ${candidate.game_name}`
+                                : candidate.name;
                               const installCandidate = async () => {
                                 const confirmed = await confirmInstallSteam(
-                                  candidate.name,
+                                  candidateLabel,
                                   needsRemoteDownload,
                                 );
                                 if (!confirmed) return;
@@ -4421,8 +4459,11 @@ function Content() {
                                       Object.keys(paths).length ? paths : null,
                                       prepareOptions.length ? prepareOpts : null,
                                       true,
+                                      candidate.game_id || null,
                                     ),
-                                  `${candidate.name} was installed and added to Steam.`,
+                                  candidate.add_game
+                                    ? `${candidateLabel} was added and added to Steam.`
+                                    : `${candidateLabel} was installed and added to Steam.`,
                                 );
                               };
                               return (
@@ -4435,6 +4476,17 @@ function Content() {
                                   {recompStatsLine(candidate) && (
                                     <div style={{ ...muted, marginBottom: 5 }}>
                                       {recompStatsLine(candidate)}
+                                    </div>
+                                  )}
+                                  {candidate.is_multi_game && candidate.game_name && (
+                                    <div style={{ ...muted, marginBottom: 4 }}>
+                                      Game: <b style={{ color: "#dce6ef" }}>{candidate.game_name}</b>
+                                      {candidate.game_count
+                                        ? ` · part of ${candidate.name} (${candidate.game_count} games)`
+                                        : ""}
+                                      {candidate.add_game
+                                        ? " · adds this game to the existing install"
+                                        : ""}
                                     </div>
                                   )}
                                   <div style={muted}>
@@ -4522,7 +4574,7 @@ function Content() {
                                         onChange={(value) =>
                                           setPrepareChoices((prev) => ({
                                             ...prev,
-                                            [`${candidate.id}:${option.id}`]: value,
+                                            [`${candidateKey}:${option.id}`]: value,
                                           }))
                                         }
                                       />
@@ -4572,7 +4624,9 @@ function Content() {
                                     {installing
                                       ? "Working..."
                                       : candidate.supported
-                                        ? "Install recomp & add to Steam"
+                                        ? candidate.add_game
+                                          ? "Add game & add to Steam"
+                                          : "Install recomp & add to Steam"
                                         : candidate.dump_mismatch
                                           ? "Wrong ROM dump"
                                           : "Unsupported recomp"}

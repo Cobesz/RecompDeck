@@ -180,7 +180,13 @@ folder is configured).
 
 `RecompService._collect_roms()` merges RecompLauncher ROMs, configured local
 ROMS, RetroDECK-scanned ROMs and RomM entries (deduplicating by path and linking
-a local file to a matching RomM id by system + filename). `emulation.build_install_games()`
+a local file to a matching RomM id by system + filename). Multi-game profiles
+(`manifest.Profile.games`, or catalog `games` merged into the profile) emit one
+candidate per pack game; `build_install_games()` attaches each candidate to the
+ROM row matching that game's input. Installed packs keep one release entry with
+`games` state and can gain another game later through the same install flow.
+`builtin_profiles.py` holds the small GSRecomp compatibility profile used when
+the catalog/release has no manifest. `emulation.build_install_games()`
 groups all local and RomM entries by canonical system and normalized title,
 prefers local matches for the default selection, matches recomp candidates by
 any local path or RomM id, reports `sources`/`has_local`/`has_romm`, and keeps
@@ -289,8 +295,9 @@ recomps. Supported placeholders are `{install}`, `{data}` (= `<install>/recompda
 `{local}`, `{config}`, `{home}`, `{documents}` and `{appdata}`; wildcards are
 allowed only in the final component. Scanning follows RecompLauncher's safety
 rules (skip symlinks, caches, mods, logs, game files/archives, release files and
-unsafe paths; size limits). Proton/Windows recomps, multi-game per-game saves
-and unknown save locations return explicit unsupported/unknown states.
+unsafe paths; size limits). Proton/Windows recomps and unknown save locations
+return explicit unsupported/unknown states. Multi-game packs contribute their
+shared `saves` plus each game's own `saves` to one release snapshot.
 
 `recomp_saves.py` creates RecompLauncher-compatible snapshot zips with
 `rlsave.json` (format 1, save templates, per-file SHA-256/size and a set hash)
@@ -437,6 +444,9 @@ The default suite uses synthetic data only:
   easy-install classification, AppImage installation/onboarding status, Steam
   shortcut tracking and safe deletion;
 - `tests/test_multi_input.py` covers multiple discs, keys, DLC and `requires`;
+- `tests/test_manifest.py` and `tests/test_integration.py` cover multi-game
+  packs, per-game inputs/args/saves/setup, adding a second pack game and the
+  GSRecomp compatibility profile;
 - `tests/test_disc_extract.py` covers XDVDFS and builds a synthetic ISO9660 image
   for real `7z` extraction when `7z` is installed;
 - `tests/test_plugin.py` covers the Decky callables, `prepare_opts` forwarding,

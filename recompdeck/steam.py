@@ -242,8 +242,12 @@ def remove_shortcut_bytes(
     *,
     recomp_id: str,
     data_dir: Optional[Path] = None,
+    extra_ids: Optional[set[str]] = None,
 ) -> tuple[bytes, int]:
-    """Remove shortcuts for one recomp, preserving every other entry."""
+    """Remove shortcuts for one recomp (and any of its pack games)."""
+    targets = {recomp_id}
+    if extra_ids:
+        targets.update(str(item) for item in extra_ids if item)
     top = parse_vdf(old or b"")
     removed = 0
     changed = False
@@ -252,7 +256,7 @@ def remove_shortcut_bytes(
         if key.lower() == "shortcuts" and isinstance(value, list):
             kept: list[tuple[str, Any]] = []
             for slot, entry in value:
-                if _entry_recomp_id(entry, data_dir) == recomp_id:
+                if _entry_recomp_id(entry, data_dir) in targets:
                     removed += 1
                     changed = True
                 else:
@@ -270,6 +274,7 @@ def remove_shortcuts(
     recomp_id: str,
     *,
     data_dir: Optional[Path] = None,
+    extra_ids: Optional[set[str]] = None,
 ) -> dict[str, Any]:
     planned: list[tuple[Path, bytes, bytes, int]] = []
     errors: list[str] = []
@@ -279,7 +284,9 @@ def remove_shortcuts(
             continue
         try:
             old = path.read_bytes()
-            new, removed = remove_shortcut_bytes(old, recomp_id=recomp_id, data_dir=data_dir)
+            new, removed = remove_shortcut_bytes(
+                old, recomp_id=recomp_id, data_dir=data_dir, extra_ids=extra_ids
+            )
         except (OSError, SteamError) as exc:
             errors.append(f"{account.name}: {exc}")
             continue
@@ -690,7 +697,12 @@ def _single_shortcut_name(game: str, recomp: str) -> Optional[str]:
     return None
 
 
-def shortcut_game_name(entry: dict, catalog_entry: Optional[dict] = None) -> str:
+def shortcut_game_name(
+    entry: dict,
+    catalog_entry: Optional[dict] = None,
+    *,
+    game_name: Optional[str] = None,
+) -> str:
     """Display original game plus the recomp name, e.g. Game (Recomp)."""
     catalog = catalog_entry if isinstance(catalog_entry, dict) else {}
 
@@ -702,7 +714,9 @@ def shortcut_game_name(entry: dict, catalog_entry: Optional[dict] = None) -> str
         or text(catalog.get("name"))
         or text(entry.get("id"))
     )
-    game = text(entry.get("game"))
+    game = text(game_name)
+    if not game:
+        game = text(entry.get("game"))
     if not game:
         game = text(catalog.get("game"))
     if not game:
@@ -1193,8 +1207,10 @@ def add_game_to_steam(
     catalog_entry: Optional[dict] = None,
     http=None,
     asset_cache_dir: Optional[Path] = None,
+    shortcut_id: Optional[str] = None,
+    game_name: Optional[str] = None,
 ) -> dict[str, Any]:
-    """Add one installed recomp to Steam's Non-Steam Games and restart Steam."""
+    """Add one installed recomp (or one game of a pack) to Steam's Non-Steam Games."""
     env = os.environ if env is None else env
     launcher = find_recomp_launcher(env, data_dir)
     if launcher is None:
@@ -1204,8 +1220,9 @@ def add_game_to_steam(
     root = steam_root or steam_dir(env)
     if root is None:
         raise SteamError("Steam's userdata folder was not found. Sign in to Steam once on this PC first.")
-    name = shortcut_game_name(entry, catalog_entry) or recomp_id
-    launch_parts = list(launcher.prefix_args) + ["--play", recomp_id]
+    play_id = shortcut_id or recomp_id
+    name = shortcut_game_name(entry, catalog_entry, game_name=game_name) or play_id
+    launch_parts = list(launcher.prefix_args) + ["--play", play_id]
     launch = " ".join(_quote_arg(part) for part in launch_parts)
     exe_str = str(launcher.path)
     start_dir = str(launcher.path.parent)
@@ -1223,7 +1240,7 @@ def add_game_to_steam(
     _write_shortcut_grid_art(root, app_id, art)
     accounts, app_id = write_shortcuts(
         root,
-        recomp_id=recomp_id,
+        recomp_id=play_id,
         name=name,
         exe=exe_str,
         start_dir=start_dir,
@@ -1240,6 +1257,7 @@ def add_game_to_steam(
     result: dict[str, Any] = {
         "accounts": accounts,
         "app_id": app_id,
+        "shortcut_id": play_id,
         "name": name,
         "exe": exe_str,
         "launch": launch,
@@ -1260,13 +1278,14 @@ def remove_game_from_steam(
     data_dir: Optional[Path] = None,
     steam_root: Optional[Path] = None,
     restart: bool = True,
+    extra_ids: Optional[set[str]] = None,
 ) -> dict[str, Any]:
-    """Remove one recomp's Steam shortcut and restart Steam if one was removed."""
+    """Remove one recomp's Steam shortcuts and restart Steam if one was removed."""
     env = os.environ if env is None else env
     root = steam_root or steam_dir(env)
     if root is None:
         return {"accounts": 0, "removed": 0, "restarted": False, "errors": []}
-    result = remove_shortcuts(root, recomp_id, data_dir=data_dir)
+    result = remove_shortcuts(root, recomp_id, data_dir=data_dir, extra_ids=extra_ids)
     result["restarted"] = False
     if result["removed"] > 0 and restart and steam_running(env):
         try:

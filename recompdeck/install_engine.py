@@ -9,6 +9,7 @@ import re
 import shutil
 import time
 import uuid
+import zipfile
 from pathlib import Path
 from typing import Any, Callable, Optional
 
@@ -28,6 +29,7 @@ from .errors import (
 )
 from .library import LibraryFile, library_dir_for, library_dirs_for, load_library, save_library
 from .manifest import (
+    GameSpec,
     Profile,
     done_paths,
     manifest_from_catalog,
@@ -308,6 +310,65 @@ def _validate_input(spec, path: Path, ctx) -> None:
             raise SetupError(f"'{path.name}' is a different build of the game (build ID does not match).")
         if not bid:
             ctx.log("Warning: the build ID of the .nup file could not be verified.")
+
+
+def _copy_destination_input(source: Path, dest: Path, label: str) -> None:
+    """Place a setup input at destination, safely unpacking one ROM from a zip."""
+    if source.is_dir():
+        if dest.exists() and not dest.is_dir():
+            raise SetupError(f"Destination for '{label}' is not a folder.")
+        shutil.copytree(source, dest, dirs_exist_ok=True)
+        return
+    if dest.is_dir():
+        raise SetupError(f"Destination for '{label}' is a folder.")
+    if (
+        source.suffix.lower() == ".zip"
+        and dest.suffix.lower() != ".zip"
+        and source.is_file()
+    ):
+        max_size = 512 * 1024 * 1024
+        try:
+            with zipfile.ZipFile(source, "r") as archive:
+                infos = [
+                    info
+                    for info in archive.infolist()
+                    if not info.is_dir()
+                    and not info.filename.startswith("__MACOSX/")
+                    and Path(info.filename).suffix.lower() == dest.suffix.lower()
+                    and not (info.flag_bits & 0x1)
+                ]
+                if len(infos) != 1:
+                    raise SetupError(
+                        f"'{source.name}' must contain exactly one {dest.suffix} ROM file."
+                    )
+                info = infos[0]
+                if int(info.file_size or 0) > max_size:
+                    raise SetupError(f"The ROM inside '{source.name}' is too large.")
+                tmp = dest.with_name(dest.name + ".recompdeck-part")
+                try:
+                    written = 0
+                    with archive.open(info, "r") as src, open(tmp, "wb") as out:
+                        while True:
+                            chunk = src.read(1024 * 1024)
+                            if not chunk:
+                                break
+                            written += len(chunk)
+                            if written > max_size:
+                                raise SetupError(
+                                    f"The ROM inside '{source.name}' is too large."
+                                )
+                            out.write(chunk)
+                    os.replace(tmp, dest)
+                except Exception:
+                    try:
+                        tmp.unlink()
+                    except OSError:
+                        pass
+                    raise
+        except zipfile.BadZipFile as exc:
+            raise SetupError(f"'{source.name}' is not a valid zip archive.") from exc
+        return
+    copy_file(source, dest)
 
 
 def _detect_exe(
@@ -795,19 +856,87 @@ class InstallEngine:
         profile: Optional[Profile],
         tag: str,
         setup_inputs: dict[str, str],
+        *,
+        game_id: Optional[str] = None,
     ) -> bool:
         if profile is None or not profile.needs_setup():
             return False
-        if not same_tag(str(prev.get("set_up") or ""), tag):
-            return True
-        if prev.get("build_cut"):
-            return True
+        if game_id is not None:
+            games_map = prev.get("games") if isinstance(prev.get("games"), dict) else {}
+            played = games_map.get(game_id) if isinstance(games_map.get(game_id), dict) else {}
+            if not same_tag(str(played.get("set_up") or ""), tag):
+                return True
+            if played.get("build_cut"):
+                return True
+        else:
+            if not same_tag(str(prev.get("set_up") or ""), tag):
+                return True
+            if prev.get("build_cut"):
+                return True
         main = profile.main_input()
         if main is not None:
             path = setup_inputs.get(main.id)
             if not path or not Path(path).exists():
                 return True
         return False
+
+    def _configured_games(self, prev: dict, profile: Optional[Profile]) -> list[str]:
+        if profile is None or not profile.games or not profile.is_pack():
+            return []
+        games_map = prev.get("games") if isinstance(prev.get("games"), dict) else {}
+        configured = [
+            group[0].id
+            for group in profile.game_groups()
+            if group[0].id in games_map and isinstance(games_map.get(group[0].id), dict)
+        ]
+        if configured:
+            return configured
+        # Older/manual entries may lack the per-game map: infer from the
+        # picked inputs so updates still build the right game.
+        setup = prev.get("setup_inputs") if isinstance(prev.get("setup_inputs"), dict) else {}
+        keys = {str(k) for k in setup}
+        inferred: list[str] = []
+        for group in profile.game_groups():
+            game = group[0]
+            ids = set(game.inputs)
+            if ids & keys:
+                inferred.append(game.id)
+        if inferred:
+            return inferred
+        return [profile.game_groups()[0][0].id]
+
+    def _resolve_pack_game(
+        self,
+        profile: Profile,
+        game_id: Optional[str],
+        provided: dict[str, Any],
+    ) -> GameSpec:
+        if game_id:
+            game = profile.game(game_id)
+            if game is None:
+                raise SetupError(f"This recomp has no game named '{game_id}'.")
+            return game
+        groups = profile.game_groups()
+        provided_keys = {str(k) for k in provided if isinstance(k, str)}
+        matching = [
+            group[0]
+            for group in groups
+            if set(group[0].inputs) & provided_keys
+        ]
+        if len(matching) == 1:
+            return matching[0]
+        if len(groups) == 1:
+            return groups[0][0]
+        raise SetupError("Choose which game of this multi-game recomp to install.")
+
+    def _package_games_map(self, prev: Optional[dict] = None) -> dict[str, dict]:
+        raw = prev.get("games") if isinstance(prev, dict) and isinstance(prev.get("games"), dict) else {}
+        out: dict[str, dict] = {}
+        for key, value in raw.items():
+            if not isinstance(key, str) or not isinstance(value, dict):
+                continue
+            out[key] = copy.deepcopy(value)
+        return out
 
     def _run_setup(
         self,
@@ -840,6 +969,16 @@ class InstallEngine:
                 input_paths[spec.id] = selected_path
                 continue
             _validate_input(spec, selected_path, ctx)
+            destination = spec.destination.strip().replace("\\", "/").strip("/")
+            if destination:
+                dest = install_dir / destination
+                if not inside(dest, install_dir) or dest == install_dir:
+                    raise SetupError("Invalid destination folder in recomplauncher.json.")
+                dest.parent.mkdir(parents=True, exist_ok=True)
+                _copy_destination_input(selected_path, dest, spec.label)
+                setup_inputs[spec.id] = str(dest)
+                input_paths[spec.id] = dest
+                continue
             input_paths[spec.id] = selected_path
         if profile.needs_setup():
             for spec in profile.inputs:
@@ -1043,7 +1182,17 @@ class InstallEngine:
             old_files = [str(f) for f in (prev.get("files") or []) if isinstance(f, str)]
             new_set = set(files)
             dropped = [f for f in old_files if f not in new_set and _safe_rel(f)]
-            will_setup = self._needs_setup_for_update(prev, profile, tag, setup_inputs)
+            configured_games = self._configured_games(prev, profile)
+            setup_by_game: dict[str, bool] = {}
+            if profile is not None and configured_games:
+                for gid in configured_games:
+                    scoped = profile.scoped_for_game(gid)
+                    setup_by_game[gid] = self._needs_setup_for_update(
+                        prev, scoped, tag, setup_inputs, game_id=gid
+                    )
+                will_setup = any(setup_by_game.values())
+            else:
+                will_setup = self._needs_setup_for_update(prev, profile, tag, setup_inputs)
             rec = self._entry_for_install(
                 recomp_id=recomp_id,
                 prev=prev,
@@ -1062,6 +1211,17 @@ class InstallEngine:
                 prepare_opts=prepare_opts,
                 will_setup=will_setup,
             )
+            if configured_games:
+                games_map = self._package_games_map(rec)
+                for gid in configured_games:
+                    played = games_map.setdefault(gid, {})
+                    if setup_by_game.get(gid):
+                        played["set_up"] = str(played.get("set_up") or "")
+                        played["build_cut"] = True
+                    else:
+                        played["set_up"] = tag
+                        played["build_cut"] = False
+                rec["games"] = games_map
             ctx.check_cancel()
             self._check_launcher_closed()
             if self.path_in_use_check(target):
@@ -1074,7 +1234,38 @@ class InstallEngine:
             self._save_entry(recomp_id, rec, target=target, ctx=ctx)
             tx.commit()
             committed = True
-            if will_setup and profile is not None:
+            if profile is not None and configured_games:
+                unpacked_base = rec.get("unpacked_from") if isinstance(rec.get("unpacked_from"), dict) else {}
+                for gid in configured_games:
+                    if not setup_by_game.get(gid):
+                        continue
+                    scoped = profile.scoped_for_game(gid)
+                    if scoped is None:
+                        continue
+                    updated_inputs, unpacked = self._run_setup(
+                        profile=scoped,
+                        install_dir=target,
+                        setup_inputs=rec.get("setup_inputs") if isinstance(rec.get("setup_inputs"), dict) else setup_inputs,
+                        prepare_opts=prepare_opts,
+                        ctx=ctx,
+                        job_id=job_id,
+                        unpacked_from=unpacked_base,
+                    )
+                    rec["setup_inputs"] = updated_inputs
+                    if unpacked:
+                        unpacked_base = unpacked
+                        rec["unpacked_from"] = unpacked
+                    games_map = self._package_games_map(rec)
+                    played = games_map.setdefault(gid, {})
+                    played["set_up"] = tag
+                    played["build_cut"] = False
+                    rec["games"] = games_map
+                    self._save_entry(recomp_id, rec, target=target, ctx=ctx)
+                    ctx.log(f"Setup after update complete ({gid}).")
+                rec["set_up"] = tag
+                rec["build_cut"] = False
+                self._save_entry(recomp_id, rec, target=target, ctx=ctx)
+            elif will_setup and profile is not None:
                 updated_inputs, unpacked = self._run_setup(
                     profile=profile,
                     install_dir=target,
@@ -1105,6 +1296,131 @@ class InstallEngine:
                 download_path,
             )
 
+    def _add_game_to_existing(
+        self,
+        app_id: str,
+        prev: dict,
+        entry: Optional[dict],
+        *,
+        input_path: Optional[str],
+        input_paths: Optional[dict[str, str]],
+        prepare_opts: Optional[dict[str, bool]],
+        ctx,
+        job_id: str,
+        input_sources: Optional[dict[str, dict]],
+        game_id: Optional[str],
+    ) -> dict:
+        target_value = prev.get("path")
+        if not isinstance(target_value, str) or not Path(target_value).is_dir():
+            raise RecompDeckError("The install folder for this recomp no longer exists.")
+        target = Path(target_value)
+        manifest = prev.get("release_file")
+        if not isinstance(manifest, dict):
+            manifest = manifest_from_catalog(entry or {}, str(prev.get("tag") or ""))
+        if not isinstance(manifest, dict):
+            raise RecompDeckError("This recomp does not support multiple games.")
+        profile = parse_profile(manifest)
+        blocker = profile.install_blocker()
+        if blocker:
+            raise UnsupportedProfile(blocker)
+        if not profile.is_pack():
+            raise RecompDeckError("This recomp is already installed.")
+        provided = dict(input_paths or {})
+        selected_game = self._resolve_pack_game(profile, game_id, provided)
+        full_game_id = selected_game.lead_id
+        games_map = self._package_games_map(prev)
+        if full_game_id in games_map:
+            raise RecompDeckError("This game is already installed.")
+        scoped = profile.scoped_for_game(selected_game.id)
+        if scoped is None:
+            raise SetupError("This game is not part of the installed recomp.")
+        existing = {
+            str(k): str(v)
+            for k, v in (prev.get("setup_inputs") or {}).items()
+            if isinstance(k, str) and isinstance(v, str)
+        }
+        new_inputs: dict[str, str] = {}
+        main = scoped.main_input()
+        if main is not None:
+            selected = provided.get(main.id)
+            if not selected:
+                selected = input_path
+            if not selected and len(provided) == 1:
+                selected = next(iter(provided.values()))
+            if not selected:
+                raise SetupError(f"Choose '{main.label}' first for this recomp.")
+            chosen = Path(selected)
+            _validate_input(main, chosen, ctx)
+            new_inputs[main.id] = str(chosen)
+        for key, value in provided.items():
+            if not isinstance(key, str) or not isinstance(value, str) or not value:
+                continue
+            if main is not None and key == main.id:
+                continue
+            spec = scoped.input(key)
+            if spec is None or not spec.picked or spec.role == "runtime" or spec.shared:
+                continue
+            candidate_path = Path(value)
+            _validate_input(spec, candidate_path, ctx)
+            new_inputs[key] = str(candidate_path)
+        active = scoped.active_input_ids({k: Path(v) for k, v in new_inputs.items()})
+        for spec in scoped.inputs:
+            if spec.role == "runtime" or spec.shared:
+                continue
+            if spec.id in active and spec.picked and not spec.optional and spec.id not in new_inputs:
+                raise SetupError(f"Choose '{spec.label}' first for this recomp.")
+        merged_inputs = dict(existing)
+        merged_inputs.update(new_inputs)
+        prepare_opts_value = _merge_prepare_opts(profile, prev.get("prepare_opts"), prepare_opts)
+        will_setup = bool(scoped.needs_setup())
+        tag = str(prev.get("tag") or "")
+        rec = copy.deepcopy(prev)
+        rec["setup_inputs"] = merged_inputs
+        rec["prepare_opts"] = prepare_opts_value
+        played = games_map.setdefault(full_game_id, {})
+        played.setdefault("played_secs", 0)
+        played.setdefault("last_played", 0)
+        played.setdefault("sessions", [])
+        played["set_up"] = "" if will_setup else tag
+        played["build_cut"] = bool(will_setup)
+        rec["games"] = games_map
+        if isinstance(input_sources, dict) and input_sources:
+            sources = rec.get("input_sources") if isinstance(rec.get("input_sources"), dict) else {}
+            sources = copy.deepcopy(sources)
+            for key, value in input_sources.items():
+                if isinstance(key, str) and key and isinstance(value, dict):
+                    sources[key] = copy.deepcopy(value)
+            rec["input_sources"] = sources
+        self._save_entry(app_id, rec, target=target, ctx=ctx)
+        if will_setup:
+            updated_inputs, unpacked = self._run_setup(
+                profile=scoped,
+                install_dir=target,
+                setup_inputs=merged_inputs,
+                prepare_opts=prepare_opts_value,
+                ctx=ctx,
+                job_id=job_id,
+                unpacked_from=rec.get("unpacked_from") if isinstance(rec.get("unpacked_from"), dict) else None,
+            )
+            rec["setup_inputs"] = updated_inputs
+            if unpacked:
+                rec["unpacked_from"] = unpacked
+            games_map = self._package_games_map(rec)
+            played = games_map.setdefault(full_game_id, {})
+            played["set_up"] = tag
+            played["build_cut"] = False
+            rec["games"] = games_map
+            self._save_entry(app_id, rec, target=target, ctx=ctx)
+            ctx.log("Setup complete for the added game.")
+        return {
+            "id": app_id,
+            "tag": tag,
+            "path": str(target),
+            "game_id": full_game_id,
+            "full_id": f"{app_id}--{full_game_id}",
+            "added_game": True,
+        }
+
     def install(
         self,
         app_id: str,
@@ -1116,16 +1432,29 @@ class InstallEngine:
         job_id: str,
         catalog: Optional[dict] = None,
         input_sources: Optional[dict[str, dict]] = None,
+        game_id: Optional[str] = None,
     ) -> dict:
         self._check_launcher_closed()
         lib = self._require_library()
         if lib.read_only_reason:
             raise LibraryError(lib.read_only_reason)
-        if app_id in lib.installed:
-            raise RecompDeckError("This recomp is already installed.")
         if catalog is None:
             catalog = self.catalog_service.get(force=False).data
         entry = self.catalog_service.entry(catalog, app_id)
+        prev = lib.installed.get(app_id)
+        if isinstance(prev, dict):
+            return self._add_game_to_existing(
+                app_id,
+                prev,
+                entry,
+                input_path=input_path,
+                input_paths=input_paths,
+                prepare_opts=prepare_opts,
+                ctx=ctx,
+                job_id=job_id,
+                input_sources=input_sources,
+                game_id=game_id,
+            )
         if entry is None:
             raise RecompDeckError("This recomp is not in the catalog.")
         repo = str(entry.get("repo") or "")
@@ -1181,6 +1510,9 @@ class InstallEngine:
             if manifest is None:
                 manifest = manifest_from_catalog(entry, tag)
             profile: Optional[Profile] = None
+            active_profile: Optional[Profile] = None
+            selected_game: Optional[GameSpec] = None
+            full_game_id: Optional[str] = None
             setup_inputs: dict[str, str] = {}
             chosen_input: Optional[Path] = None
             if manifest is not None:
@@ -1188,8 +1520,15 @@ class InstallEngine:
                 blocker = profile.install_blocker()
                 if blocker:
                     raise UnsupportedProfile(blocker)
-                main = profile.main_input()
                 provided = input_paths if isinstance(input_paths, dict) else {}
+                active_profile = profile
+                if profile.is_pack():
+                    selected_game = self._resolve_pack_game(profile, game_id, provided)
+                    full_game_id = selected_game.lead_id
+                    active_profile = profile.scoped_for_game(selected_game.id)
+                    if active_profile is None:
+                        raise SetupError("The selected game is not part of this recomp.")
+                main = active_profile.main_input()
                 if main is not None:
                     selected = provided.get(main.id)
                     if not selected:
@@ -1206,14 +1545,14 @@ class InstallEngine:
                         continue
                     if main is not None and key == main.id:
                         continue
-                    spec = profile.input(key)
+                    spec = active_profile.input(key)
                     if spec is None or not spec.picked or spec.role == "runtime" or spec.shared:
                         continue
                     candidate_path = Path(value)
                     _validate_input(spec, candidate_path, ctx)
                     setup_inputs[key] = str(candidate_path)
-                active = profile.active_input_ids({k: Path(v) for k, v in setup_inputs.items()})
-                for spec in profile.inputs:
+                active = active_profile.active_input_ids({k: Path(v) for k, v in setup_inputs.items()})
+                for spec in active_profile.inputs:
                     if spec.role == "runtime" or spec.shared:
                         continue
                     if spec.id in active and spec.picked and not spec.optional and spec.id not in setup_inputs:
@@ -1222,7 +1561,7 @@ class InstallEngine:
             exe = _detect_exe(root, files, profile, entry, None)
             if exe is None and profile is not None and profile.start is not None:
                 raise ReleaseError("The start program from recomplauncher.json was not found in the release.")
-            will_setup = bool(profile is not None and profile.needs_setup())
+            will_setup = bool(active_profile is not None and active_profile.needs_setup())
             rec = self._entry_for_install(
                 recomp_id=app_id,
                 prev=None,
@@ -1241,6 +1580,16 @@ class InstallEngine:
                 prepare_opts=prepare_opts_value,
                 will_setup=will_setup,
             )
+            if full_game_id is not None:
+                rec["games"] = {
+                    full_game_id: {
+                        "played_secs": 0,
+                        "last_played": 0,
+                        "sessions": [],
+                        "set_up": "" if will_setup else str(rel.get("tag_name") or ""),
+                        "build_cut": bool(will_setup),
+                    }
+                }
             if isinstance(input_sources, dict) and input_sources:
                 clean_sources: dict[str, dict] = {}
                 for key, value in input_sources.items():
@@ -1258,9 +1607,9 @@ class InstallEngine:
             self._save_entry(app_id, rec, target=target, ctx=ctx)
             tx.commit()
             committed = True
-            if will_setup and profile is not None:
+            if will_setup and active_profile is not None:
                 updated_inputs, unpacked = self._run_setup(
-                    profile=profile,
+                    profile=active_profile,
                     install_dir=target,
                     setup_inputs=setup_inputs,
                     prepare_opts=prepare_opts_value,
@@ -1272,11 +1621,21 @@ class InstallEngine:
                     rec["unpacked_from"] = unpacked
                 rec["set_up"] = tag
                 rec["build_cut"] = False
+                if full_game_id is not None:
+                    games_map = self._package_games_map(rec)
+                    played = games_map.setdefault(full_game_id, {})
+                    played["set_up"] = tag
+                    played["build_cut"] = False
+                    rec["games"] = games_map
                 self._save_entry(app_id, rec, target=target, ctx=ctx)
                 ctx.log("Setup complete.")
             ctx.phase("done", "Installation complete.")
             ctx.progress(1.0, "Installation complete.")
-            return {"id": app_id, "tag": tag, "path": str(target)}
+            result = {"id": app_id, "tag": tag, "path": str(target)}
+            if full_game_id is not None:
+                result["game_id"] = full_game_id
+                result["full_id"] = f"{app_id}--{full_game_id}"
+            return result
         except Exception:
             if tx is not None and not committed:
                 tx.rollback()

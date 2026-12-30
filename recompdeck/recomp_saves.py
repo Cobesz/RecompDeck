@@ -15,6 +15,7 @@ from pathlib import Path
 from typing import Any, Callable, Iterable, Mapping, Optional
 
 from . import checksums
+from .manifest import manifest_from_catalog
 from .errors import Cancelled, SaveSyncError
 from .util import folder_name
 
@@ -160,6 +161,22 @@ def _manifest_saves(manifest: object) -> list[str]:
     return _string_list(manifest.get("saves"))
 
 
+def _manifest_save_templates(manifest: object) -> list[str]:
+    """Shared release saves plus each game's own saves, without duplicates."""
+    if not isinstance(manifest, dict):
+        return []
+    out = list(_manifest_saves(manifest))
+    games = manifest.get("games")
+    if isinstance(games, list):
+        for game in games:
+            if not isinstance(game, dict):
+                continue
+            for template in _string_list(game.get("saves")):
+                if template not in out:
+                    out.append(template)
+    return out
+
+
 def _has_per_game_saves(*manifests: object) -> bool:
     for manifest in manifests:
         if not isinstance(manifest, dict):
@@ -197,14 +214,10 @@ def _release_manifest(entry: Mapping[str, Any]) -> Optional[dict[str, Any]]:
 def _catalog_manifest(catalog_entry: Optional[Mapping[str, Any]]) -> Optional[dict[str, Any]]:
     if not isinstance(catalog_entry, Mapping):
         return None
-    for key in ("launcher",):
-        value = catalog_entry.get(key)
-        if isinstance(value, dict):
-            return value
-    per_os = catalog_entry.get("launcher_for")
-    if isinstance(per_os, dict) and isinstance(per_os.get("linux"), dict):
-        return per_os["linux"]
-    return None
+    try:
+        return manifest_from_catalog(dict(catalog_entry))
+    except Exception:
+        return None
 
 
 def _spot_kind(template: str, resolved: Path) -> str:
@@ -239,15 +252,10 @@ def resolve_save_plan(
         )
     release_manifest = _release_manifest(entry)
     catalog_manifest = _catalog_manifest(catalog_entry)
-    if _has_per_game_saves(release_manifest, catalog_manifest, catalog_entry):
-        return SavePlan(
-            status="unsupported",
-            reason="Multi-game recomps with per-game saves are not supported yet.",
-        )
 
-    dev_saves = _manifest_saves(release_manifest)
+    dev_saves = _manifest_save_templates(release_manifest)
     if not dev_saves:
-        dev_saves = _manifest_saves(catalog_manifest)
+        dev_saves = _manifest_save_templates(catalog_manifest)
         if dev_saves:
             source = "catalog"
         else:

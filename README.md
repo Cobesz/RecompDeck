@@ -55,6 +55,13 @@ to **Restart Steam now** or restart later yourself.
   labels; already installed games or existing Steam shortcuts are hidden. Expand
   a game to choose a **Recomp**, with **RetroDECK emulation** as an optional
   fallback when no recomp is available.
+- Multi-game packs (RecompLauncher `games`: one release with several games and
+  separate ROM inputs) are supported. Each game is matched to its own ROM and
+  gets its own Steam shortcut (`<recomp>--<game>`); add another game from the
+  pack later without redownloading the release. Per-game saves, updates and
+  setup are tracked separately. GSRecomp (Golden Sun: The Broken Seal and The
+  Lost Age) works out of the box with a small built-in compatibility profile,
+  including `.gba` and single-ROM `.zip` inputs.
 - RetroDECK emulation is only offered when that system's emulator is actually
   installed in RetroDECK. Otherwise the game shows **Emulator not installed**.
 - Check for updates and install new versions from the **Updates** tab. Long
@@ -87,8 +94,9 @@ to **Restart Steam now** or restart later yourself.
   newer RomM snapshots download automatically before play (the game is briefly
   paused while restoring), and recomp saves upload automatically as soon as the
   game closes. Failed uploads stay pending and retry. A **Saves** modal also
-  offers manual snapshot upload and backup-first restore. Proton/Windows recomps
-  and multi-game per-game saves are not supported yet.
+  offers manual snapshot upload and backup-first restore. Shared and per-game
+  save locations of multi-game recomps are included in the snapshot.
+  Proton/Windows recomps are not supported yet.
 - Download RomM firmware/BIOS files into RetroDECK's BIOS folder from **Settings →
   Firmware & BIOS**, with checksum verification and local backups.
 - Install **RetroDECK** from Flathub when missing, with the same setup flow as
@@ -162,7 +170,10 @@ release ZIP:
    **Unsupported**) and select **Install recomp & add to Steam**, or choose
    **Add to Steam with RetroDECK** when that system's emulator is installed.
    Confirm the action; afterwards RecompDeck asks whether to **Restart Steam
-   now** or later yourself, and the game appears in **Non-Steam Games**. Turn on
+   now** or later yourself, and the game appears in **Non-Steam Games**. For a
+   multi-game pack, install one game first; another game from the same release
+   then shows **Add game & add to Steam** without downloading the release again.
+   Turn on
    the **Non-Easy recomps** checkbox to include manual and unsupported recomp
    options, **Emulated games** for RetroDECK emulation, or **Show all**; the
    checkboxes show hidden counts. RomM downloads are saved into the local ES-DE system folder under

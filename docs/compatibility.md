@@ -74,6 +74,12 @@ RecompDeck reads the open `recomplauncher.json` format and supports:
 - A `game` or `disc` main input, including cartridge files, disc images and
   folders where the profile permits them.
 - Multiple discs and additional inputs such as updates, DLC and other files.
+- Multi-game packs via `games`: each game has its own ROM inputs, arguments,
+  saves, library setup state and Steam shortcut (`<recomp>--<game>`). Shared
+  inputs and shared saves work as RecompLauncher defines them; another pack game
+  can be added later to the same installed release without downloading it again.
+- Input placement with `destination` (including safely unpacking the single
+  matching ROM from a `.zip` when the destination is a ROM file).
 - Key inputs discovered in RecompLauncher's configured ROM folders
   (`prod.keys`, `title.keys`, `*.keys`, `*.key`, `keys.txt`).
 - `requires` dependencies and profile validation checks such as IDs, file names,
@@ -88,8 +94,10 @@ RecompDeck reads the open `recomplauncher.json` format and supports:
 The Install tab defaults to the **Easy Install recomps** checkbox: only games
 with an **Easy Install** recomp and their Easy Install options are shown.
 Profiles with a start program and a required game/disc input that RecompDeck
-can fully set up from the matched ROM are Easy Install; profiles are read from
-`launcher`, `launcher_for.linux` or `ours.profile`. Enable **Non-Easy recomps**
+can fully set up from the matched ROM are Easy Install; for a multi-game pack,
+the inputs listed for that game count as required for it. Profiles are read from
+`launcher`, `launcher_for.linux` or `ours.profile`, with catalog `games` merged
+when the launcher has no games list. Enable **Non-Easy recomps**
 to show **Manual** and **Unsupported** entries; manual entries may still ask
 for files in their own launcher and unsupported entries show the reason.
 **Emulated games** adds games and options available through RetroDECK
@@ -101,6 +109,26 @@ by its `<command>` is actually installed (from ES-DE `es_find_rules.xml`,
 RetroDECK components, external components or RetroArch cores); otherwise the game
 shows **Emulator not installed** and the backend refuses that emulation request.
 
+### Multi-game packs and GSRecomp
+
+RecompLauncher profiles can list several games in `games`. RecompDeck matches
+each game's ROM input separately (for example Golden Sun and Golden Sun: The
+Lost Age), shows each game in the matching Install row, installs the release
+once, and adds a separate Steam shortcut using RecompLauncher's full game id
+(`gsrecomp--brokenseal`, `gsrecomp--lostage`). RecompLauncher owns play time,
+game setup state and per-game saves in `library.json`; RecompDeck tracks the
+configured games in each installed entry. Adding another game later merges its
+inputs into the same installation and runs only that game's setup/update step.
+Uninstalling removes the release and all its pack-game shortcuts.
+
+GSRecomp's releases do not include a `recomplauncher.json` yet. RecompDeck
+therefore ships a small built-in compatibility profile for the `gsrecomp`
+catalog entry: it accepts The Broken Seal and The Lost Age as `.gba` files or a
+`.zip` holding one `.gba`, copies them to `ROMs/The Broken Seal.gba` and
+`ROMs/The Lost Age.gba` in the GSRecomp folder, uses `Saves/` for saves, and
+marks both games as Easy Install. GSRecomp's own launcher still handles its
+first-time game build and cartridge selection.
+
 ## Known limitations
 
 - Windows, macOS and Android are not supported by this plugin.
@@ -109,7 +137,7 @@ shows **Emulator not installed** and the backend refuses that emulation request.
 - Profiles with a shared Wii U common key are not supported.
 - Profiles with a required runtime download (for example NVIDIA DLSS) are not
   supported.
-- Main input placement using `into` or `destination` is not supported.
+- Main input placement using `into` without `extract` is not supported.
 - Required `prepare.options` (`required: true`) are not supported.
 - `library.json` formats other than 4 are shown in read-only mode.
 - RecompLauncher onboarding cannot be completed headlessly; its welcome screens
@@ -173,14 +201,16 @@ shows **Emulator not installed** and the backend refuses that emulation request.
   whose save locations can be resolved from the release manifest, catalog,
   player-picked folders or an Own-setup override. Snapshots are RecompLauncher-
   compatible `rlsave.json` zips uploaded under a separate recomp emulator/slot
-  namespace. Auto-sync downloads a newer snapshot before play by briefly pausing
-  the newly started game process and uploads changed saves after the game closes
-  from a background watcher; failed uploads retry with backoff. Restore validates
-  size, MD5 and per-file SHA-256, backs up different existing files first and
-  never deletes extra local save files. Proton/Windows recomps, Android save
-  paths, multi-game recomps with per-game saves and recomps with no declared save
-  location are not supported yet. RecompLauncher's own backups, cloud saves and
-  account remain untouched.
+  namespace. Multi-game recomps include their shared save locations and each
+  game's own save locations in one release snapshot; a single RomM ROM match is
+  used for that release. Auto-sync downloads a newer snapshot before play by
+  briefly pausing the newly started game process and uploads changed saves after
+  the game closes from a background watcher; failed uploads retry with backoff.
+  Restore validates size, MD5 and per-file SHA-256, backs up different existing
+  files first and never deletes extra local save files. Proton/Windows recomps,
+  Android save paths and recomps with no declared save location are not
+  supported yet. RecompLauncher's own backups, cloud saves and account remain
+  untouched.
 - Recomp Steam shortcuts use the catalog's original game title and recomp name
   (`Game (Recomp)`). When the recomp name equals or already contains the
   original title, one name is shown once instead of duplicating it. Catalog

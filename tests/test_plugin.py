@@ -66,8 +66,8 @@ class PluginEntrypointTests(unittest.TestCase):
         calls = []
 
         class FakeService:
-            def start_install(self, app_id, input_path=None, *, input_paths=None, prepare_opts=None, add_to_steam=False):
-                calls.append(("install", app_id, input_path, input_paths, prepare_opts, add_to_steam))
+            def start_install(self, app_id, input_path=None, *, input_paths=None, prepare_opts=None, add_to_steam=False, game_id=None):
+                calls.append(("install", app_id, input_path, input_paths, prepare_opts, add_to_steam, game_id))
                 return {"id": "job1"}
 
             def start_update(self, recomp_id, target_tag=None, *, prepare_opts=None):
@@ -199,6 +199,9 @@ class PluginEntrypointTests(unittest.TestCase):
                 r1 = await plugin.start_install("app", "/rom", {"game": "/rom"}, {"sdk": True})
                 r2 = await plugin.start_update("app", "v2", {"sdk": False})
                 r3 = await plugin.start_install("app2", "/rom2", {"game": "/rom2"}, None, True)
+                r3b = await plugin.start_install(
+                    "pack", "/rom3", {"lostage": "/rom3"}, None, True, "lostage"
+                )
                 r4 = await plugin.add_installed_to_steam("app")
                 r4b = await plugin.restart_steam()
                 r4c = await plugin.clear_jobs()
@@ -261,9 +264,10 @@ class PluginEntrypointTests(unittest.TestCase):
             self.assertEqual(
                 calls,
                 [
-                    ("install", "app", "/rom", {"game": "/rom"}, {"sdk": True}, False),
+                    ("install", "app", "/rom", {"game": "/rom"}, {"sdk": True}, False, None),
                     ("update", "app", "v2", {"sdk": False}),
-                    ("install", "app2", "/rom2", {"game": "/rom2"}, None, True),
+                    ("install", "app2", "/rom2", {"game": "/rom2"}, None, True, None),
+                    ("install", "pack", "/rom3", {"lostage": "/rom3"}, None, True, "lostage"),
                     ("steam", "app"),
                     ("steam-restart",),
                     ("clear-jobs",),

@@ -485,6 +485,11 @@ def build_install_games(
             title=title,
             matches=public_matches,
         )
+        if installed_recomp and any(
+            isinstance(item, dict) and item.get("add_game") and item.get("supported", True)
+            for item in matching_recomps
+        ):
+            installed_recomp = False
         shortcut_id = retrodeck.shortcut_id(es_name or canonical, title)
         sources = []
         if local_public:

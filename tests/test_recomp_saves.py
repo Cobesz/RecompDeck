@@ -111,8 +111,12 @@ class RecompSaveResolverTests(unittest.TestCase):
                     "games": [{"id": "one", "saves": ["{data}/one"]}],
                 },
             }
+            multi_plan = recomp_saves.resolve_save_plan(multi, None, env)
+            self.assertEqual(multi_plan.status, "ready")
+            self.assertEqual(multi_plan.source, "developer")
             self.assertEqual(
-                recomp_saves.resolve_save_plan(multi, None, env).status, "unsupported"
+                [spot.template for spot in multi_plan.spots],
+                ["{data}/saves", "{data}/one"],
             )
 
 

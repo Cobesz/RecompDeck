@@ -44,7 +44,7 @@ from . import steam as steam_lib
 from .install_engine import InstallEngine
 from .jobs import JobManager
 from .library import LibraryFile, library_dir_for, load_library
-from .manifest import InputSpec, Profile, manifest_from_catalog, parse_profile
+from .manifest import GameSpec, InputSpec, Profile, manifest_from_catalog, parse_profile, profile_from_catalog
 from .releases import ReleaseService, repo_ok
 from .steam import (
     add_emulation_to_steam,
@@ -397,6 +397,7 @@ class RecompService:
                 set(lib.installed),
                 aux_files=aux_files,
                 play_scores=self._play_scores,
+                installed_entries=lib.installed,
             )
             if catalog and lib is not None
             else []
@@ -610,11 +611,17 @@ class RecompService:
                 continue
             if value.startswith(romm_library.ROMM_VIRTUAL_PREFIX):
                 continue
+            meta = sources.get(spec_id) if isinstance(sources, dict) else None
+            delete_path = value
+            if isinstance(meta, dict):
+                local_path = meta.get("local_path")
+                if isinstance(local_path, str) and local_path.strip():
+                    delete_path = local_path
+            value = delete_path
             norm = cleanup.normalise_local_path(value)
             if not norm or norm in seen:
                 continue
             source = ""
-            meta = sources.get(spec_id) if isinstance(sources, dict) else None
             if isinstance(meta, dict) and meta.get("source") == "romm":
                 source = "romm"
             elif self._download_registry.contains(norm):
@@ -1390,6 +1397,7 @@ class RecompService:
                 set(lib.installed),
                 aux_files=aux_files,
                 play_scores=self._play_scores,
+                installed_entries=lib.installed,
             )
             if catalog
             else []
@@ -1436,6 +1444,7 @@ class RecompService:
                 set(lib.installed),
                 aux_files=aux_files,
                 play_scores=self._play_scores,
+                installed_entries=lib.installed,
             )
             if catalog and lib is not None
             else []
@@ -1501,11 +1510,21 @@ class RecompService:
                     and not bool(prev.get("pinned"))
                     and not lib.read_only_reason
                 )
+                installed_profile = self._profile_for_installed(recomp_id, prev)
+                installed_games = self._installed_games_public(
+                    recomp_id, prev, installed_profile, steam_ids
+                )
+                game_steam_flag = (
+                    all(g["in_steam"] for g in installed_games)
+                    if installed_games
+                    else bool(recomp_id in steam_ids)
+                )
                 installed_out.append(
                     {
                         "id": recomp_id,
                         "name": str(prev.get("name") or recomp_id),
                         "game": str(prev.get("game") or ""),
+                        "games": installed_games,
                         "version": str(prev.get("version") or ""),
                         "tag": str(prev.get("tag") or ""),
                         "path": str(prev.get("path") or ""),
@@ -1532,7 +1551,8 @@ class RecompService:
                         "update_error": result.get("error"),
                         "update_offline": bool(result.get("offline")),
                         "can_update": can_update,
-                        "in_steam": bool(recomp_id in steam_ids),
+                        "in_steam": game_steam_flag,
+                        "steam_games_pending": bool(installed_games and not game_steam_flag),
                         "dump_warning": self._installed_dump_warning(recomp_id, prev),
                     }
                 )
@@ -3642,13 +3662,87 @@ class RecompService:
     def _profile_from_entry(self, entry: Optional[dict]) -> Optional[Profile]:
         if not isinstance(entry, dict):
             return None
-        manifest = manifest_from_catalog(entry, str(entry.get("tag") or ""))
-        if not isinstance(manifest, dict):
-            return None
         try:
-            return parse_profile(manifest)
+            return profile_from_catalog(entry, str(entry.get("tag") or ""))
         except Exception:
             return None
+
+    def _profile_for_installed(self, recomp_id: str, entry: dict) -> Optional[Profile]:
+        manifest = entry.get("release_file")
+        if isinstance(manifest, dict):
+            try:
+                profile = parse_profile(manifest)
+                if profile.games:
+                    return profile
+            except Exception:
+                profile = None
+            catalog_entry = self._catalog_entry_for(recomp_id)
+            if isinstance(catalog_entry, dict) and catalog_entry.get("games"):
+                try:
+                    merged = profile_from_catalog(
+                        {
+                            "tag": str(entry.get("tag") or ""),
+                            "launcher": manifest,
+                            "games": catalog_entry.get("games"),
+                        },
+                        str(entry.get("tag") or ""),
+                    )
+                    if merged is not None:
+                        return merged
+                except Exception:
+                    pass
+            if profile is not None:
+                return profile
+        catalog_entry = self._catalog_entry_for(recomp_id)
+        return self._profile_from_entry(catalog_entry)
+
+    def _catalog_for_game(
+        self, catalog_entry: Optional[dict], game_id: Optional[str]
+    ) -> Optional[dict]:
+        if not isinstance(catalog_entry, dict) or not game_id:
+            return catalog_entry
+        games = catalog_entry.get("games")
+        if not isinstance(games, list):
+            return catalog_entry
+        match = next(
+            (g for g in games if isinstance(g, dict) and str(g.get("id") or "") == game_id),
+            None,
+        )
+        if match is None:
+            return catalog_entry
+        merged = copy.deepcopy(catalog_entry)
+        for key in ("cover", "grid", "hero", "hero_4k", "logo", "icon"):
+            value = match.get(key)
+            if isinstance(value, str) and value.strip():
+                merged[key] = value.strip()
+        return merged
+
+    def _installed_games_public(
+        self,
+        recomp_id: str,
+        entry: dict,
+        profile: Optional[Profile],
+        steam_ids: set[str],
+    ) -> list[dict]:
+        if profile is None or not profile.is_pack():
+            return []
+        games_map = entry.get("games") if isinstance(entry.get("games"), dict) else {}
+        configured = {str(k) for k in games_map if isinstance(k, str)}
+        out: list[dict] = []
+        for group in profile.game_groups():
+            game = group[0]
+            if game.id not in configured:
+                continue
+            full_id = f"{recomp_id}--{game.id}"
+            out.append(
+                {
+                    "id": game.id,
+                    "name": game.name,
+                    "full_id": full_id,
+                    "in_steam": full_id in steam_ids,
+                }
+            )
+        return out
 
     def _dump_inputs(
         self,
@@ -3739,19 +3833,52 @@ class RecompService:
         input_paths: Optional[dict[str, str]] = None,
         prepare_opts: Optional[dict[str, bool]] = None,
         add_to_steam: bool = False,
+        game_id: Optional[str] = None,
     ) -> dict:
         self._configure_launcher()
         if self._library is None:
             raise LibraryError(self._library_error or "No RecompLauncher data folder found.")
         if self._library.read_only_reason:
             raise LibraryError(self._library.read_only_reason)
-        if app_id in self._library.installed:
-            raise RecompDeckError("This recomp is already installed.")
         if self.running_check():
             raise BusyError("Close RecompLauncher before installing recomps and try again.")
-        candidate = next((c for c in self._candidates if c.get("id") == app_id), None)
         catalog = self._last_catalog.data if self._last_catalog else None
         entry = app_by_id(catalog, app_id) if catalog else None
+        installed_entry = self._library.installed.get(app_id)
+        if isinstance(installed_entry, dict):
+            installed_profile = self._profile_for_installed(app_id, installed_entry)
+            can_add = bool(
+                game_id
+                and installed_profile is not None
+                and installed_profile.is_pack()
+                and installed_profile.game(game_id) is not None
+                and isinstance(installed_entry.get("games"), dict)
+                and game_id not in installed_entry.get("games", {})
+            )
+            if not can_add:
+                raise RecompDeckError("This recomp is already installed.")
+        matching = [c for c in self._candidates if c.get("id") == app_id]
+        if game_id:
+            candidate = next((c for c in matching if c.get("game_id") == game_id), None)
+            if candidate is None:
+                candidate = next((c for c in matching if c.get("uid") == f"{app_id}--{game_id}"), None)
+        else:
+            candidate = None
+            if input_path:
+                for item in matching:
+                    paths = [item.get("selected_path")]
+                    for inp in item.get("inputs") or []:
+                        if isinstance(inp, dict):
+                            paths.append(inp.get("selected_path"))
+                            paths.extend(m.get("path") for m in inp.get("matches") or [] if isinstance(m, dict))
+                    if input_path in paths:
+                        candidate = item
+                        break
+            if candidate is None:
+                candidate = matching[0] if matching else None
+        if isinstance(installed_entry, dict) and candidate is not None and candidate.get("game_id"):
+            if not game_id:
+                game_id = str(candidate.get("game_id") or "")
         if candidate is None:
             if entry is None:
                 raise RecompDeckError("Unknown recomp. Refresh the list first.")
@@ -3760,6 +3887,8 @@ class RecompService:
             if not candidate.get("supported", True):
                 raise RecompDeckError(candidate.get("unsupported_reason") or "This recomp is not supported yet.")
             name = str(candidate.get("name") or app_id)
+            if not game_id and candidate.get("game_id"):
+                game_id = str(candidate.get("game_id") or "")
         if not input_path and candidate and isinstance(candidate.get("matches"), list) and candidate["matches"]:
             input_path = candidate["matches"][0].get("path")
         if not input_path and (not input_paths):
@@ -3770,9 +3899,29 @@ class RecompService:
                 input_id = candidate.get("input_id", "game") if candidate else "game"
                 input_paths[str(input_id)] = input_path
         profile = self._profile_from_entry(entry or candidate)
+        if isinstance(installed_entry, dict) and profile is None:
+            profile = self._profile_for_installed(app_id, installed_entry)
+        if profile is not None and profile.is_pack():
+            if not game_id:
+                provided_keys = set(input_paths)
+                game_matches = [
+                    group[0]
+                    for group in profile.game_groups()
+                    if set(group[0].inputs) & provided_keys
+                ]
+                if len(game_matches) == 1:
+                    game_id = game_matches[0].id
+            if game_id and profile.game(game_id) is None:
+                raise RecompDeckError(f"This recomp has no game named '{game_id}'.")
         self._validate_dump_selection(profile, input_path, input_paths)
         input_sources: dict[str, dict[str, Any]] = {}
-        main_spec = profile.main_input() if profile is not None else None
+        main_spec = None
+        if profile is not None:
+            main_spec = (
+                profile.main_input_for_game(game_id)
+                if game_id and profile.games
+                else profile.main_input()
+            )
         main_id = main_spec.id if main_spec is not None else str((candidate or {}).get("input_id") or "game")
         for key, value in (input_paths or {}).items():
             if isinstance(key, str) and isinstance(value, str) and value.startswith(romm_library.ROMM_VIRTUAL_PREFIX):
@@ -3874,6 +4023,20 @@ class RecompService:
                     key: (downloaded[value] if isinstance(value, str) and value in downloaded else value)
                     for key, value in resolved_inputs.items()
                 }
+                for key, value in resolved_inputs.items():
+                    if (
+                        isinstance(key, str)
+                        and key in input_sources
+                        and isinstance(value, str)
+                        and not value.startswith(romm_library.ROMM_VIRTUAL_PREFIX)
+                    ):
+                        input_sources[key]["local_path"] = value
+                if (
+                    isinstance(resolved_input_path, str)
+                    and not resolved_input_path.startswith(romm_library.ROMM_VIRTUAL_PREFIX)
+                    and main_id in input_sources
+                ):
+                    input_sources[main_id]["local_path"] = resolved_input_path
                 try:
                     self._validate_dump_selection(profile, resolved_input_path, resolved_inputs)
                 except Exception:
@@ -3894,6 +4057,7 @@ class RecompService:
                     job_id=ctx.job.id,
                     catalog=catalog,
                     input_sources=input_sources,
+                    game_id=game_id,
                 )
             except Exception as exc:
                 if remote_refs and ("ROM dump" in str(exc) or "supported ROM dump" in str(exc)):
@@ -3924,16 +4088,39 @@ class RecompService:
                         if isinstance(catalog, dict)
                         else self._catalog_entry_for(app_id)
                     )
-                    steam_result = add_game_to_steam(
-                        app_id,
-                        installed_entry,
-                        env=self.env,
-                        data_dir=lib_path.parent if lib_path else None,
-                        restart=False,
-                        catalog_entry=catalog_entry,
-                        http=self.http,
-                        asset_cache_dir=self.settings_dir / "steam-art",
-                    )
+                    steam_profile = self._profile_for_installed(app_id, installed_entry) or profile
+                    steam_result = None
+                    if (
+                        steam_profile is not None
+                        and steam_profile.is_pack()
+                        and isinstance(result.get("game_id"), str)
+                    ):
+                        selected_gid = str(result.get("game_id") or "")
+                        selected_game = steam_profile.game(selected_gid)
+                        if selected_game is not None:
+                            steam_result = add_game_to_steam(
+                                app_id,
+                                installed_entry,
+                                env=self.env,
+                                data_dir=lib_path.parent if lib_path else None,
+                                restart=False,
+                                catalog_entry=self._catalog_for_game(catalog_entry, selected_gid),
+                                http=self.http,
+                                asset_cache_dir=self.settings_dir / "steam-art",
+                                shortcut_id=f"{app_id}--{selected_gid}",
+                                game_name=selected_game.name,
+                            )
+                    if steam_result is None:
+                        steam_result = add_game_to_steam(
+                            app_id,
+                            installed_entry,
+                            env=self.env,
+                            data_dir=lib_path.parent if lib_path else None,
+                            restart=False,
+                            catalog_entry=catalog_entry,
+                            http=self.http,
+                            asset_cache_dir=self.settings_dir / "steam-art",
+                        )
                     for art_error in steam_result.get("art_errors") or []:
                         ctx.log(str(art_error))
                     result["steam"] = steam_result
@@ -3970,24 +4157,46 @@ class RecompService:
         catalog_entry = self._catalog_entry_for(recomp_id)
         lib_path = self.engine.library_path
 
+        profile = self._profile_for_installed(recomp_id, entry_copy)
+        games_map = entry_copy.get("games") if isinstance(entry_copy.get("games"), dict) else {}
+        targets: list[tuple[Optional[str], Optional[str], Optional[str]]] = []
+        if profile is not None and profile.is_pack():
+            for group in profile.game_groups():
+                game = group[0]
+                if game.id in games_map:
+                    targets.append((f"{recomp_id}--{game.id}", game.name, game.id))
+        if not targets:
+            targets = [(None, None, None)]
+
         def work(ctx):
             ctx.phase("steam", "Adding to Steam...")
             ctx.progress(0.2, "Adding to Steam...")
+            results: list[dict] = []
             try:
-                result = add_game_to_steam(
-                    recomp_id,
-                    entry_copy,
-                    env=self.env,
-                    data_dir=Path(lib_path).parent if lib_path else None,
-                    restart=False,
-                    catalog_entry=catalog_entry,
-                    http=self.http,
-                    asset_cache_dir=self.settings_dir / "steam-art",
-                )
-                for art_error in result.get("art_errors") or []:
-                    ctx.log(str(art_error))
+                for shortcut_id, game_name, game_id in targets:
+                    result = add_game_to_steam(
+                        recomp_id,
+                        entry_copy,
+                        env=self.env,
+                        data_dir=Path(lib_path).parent if lib_path else None,
+                        restart=False,
+                        catalog_entry=self._catalog_for_game(catalog_entry, game_id),
+                        http=self.http,
+                        asset_cache_dir=self.settings_dir / "steam-art",
+                        shortcut_id=shortcut_id,
+                        game_name=game_name,
+                    )
+                    for art_error in result.get("art_errors") or []:
+                        ctx.log(str(art_error))
+                    results.append(result)
             except Exception as exc:
                 raise SteamError(str(exc)) from exc
+            if len(results) == 1:
+                result = results[0]
+            else:
+                result = dict(results[-1])
+                result["games"] = results
+                result["added"] = len(results)
             result["steam_restart_required"] = True
             ctx.log("Added to Steam's Non-Steam Games.")
             ctx.phase("done", "Added to Steam. Restart Steam to see it.")
@@ -4130,12 +4339,18 @@ class RecompService:
                 result["rom_cleanup"] = rom_results
                 result["rom_removed_bytes"] = sum(int(item.get("bytes") or 0) for item in rom_results if item.get("removed"))
             ctx.phase("steam", "Removing from Steam...")
+            extra_ids = set()
+            if isinstance(entry.get("games"), dict):
+                for game_id in entry.get("games").keys():
+                    if isinstance(game_id, str) and game_id:
+                        extra_ids.add(f"{recomp_id}--{game_id}")
             try:
                 steam_result = remove_game_from_steam(
                     recomp_id,
                     env=self.env,
                     data_dir=Path(lib_path).parent if lib_path else None,
                     restart=False,
+                    extra_ids=extra_ids or None,
                 )
                 result["steam"] = steam_result
                 result["steam_restart_required"] = bool(steam_result.get("removed"))

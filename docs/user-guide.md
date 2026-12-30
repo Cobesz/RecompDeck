@@ -108,7 +108,10 @@ The Updates tab is unchanged by the redesign:
   already exists for it, RecompDeck shows **In Steam** plus an **Update
   shortcut** button instead of **Add to Steam**. **Add to Steam** and **Update
   shortcut** ask for confirmation, add or refresh the entry in Steam's
-  **Non-Steam Games** tab, then ask whether to restart Steam now or later. If
+  **Non-Steam Games** tab, then ask whether to restart Steam now or later. A
+  multi-game pack lists its configured games on the card; if some pack games
+  still lack a shortcut, **Add missing to Steam** creates them, and **Update
+  shortcuts** refreshes all configured games. If
   the installed recomp's ROM no longer matches the profile's known `dumps`, a
   warning like **not a supported ROM dump** appears on the card.
 - Shortcut names combine the original game with the recomp name, for example
@@ -211,6 +214,17 @@ Select a game to expand it. The expanded view has two sections:
   the Activity panel reports the error.
 - A recomp installed through RecompDeck or RecompLauncher disappears from the
   Install list and appears under **Updates → Installed recomps**.
+- Multi-game packs such as GSRecomp show one option per pack game under the
+  matching ROM row, with the game name on the card. Install one game first;
+  each game gets its own parameters, save locations and Steam shortcut
+  (`<recomp>--<game>`). After that, another game from the same release appears
+  as **Add game & add to Steam** and is added to the existing installation
+  without downloading the release again. Updating or removing the release
+  applies to all its games. Profiles can use `destination` inputs; RecompDeck
+  places the selected file in the install folder and can unpack the single
+  matching ROM from a `.zip` into that destination. GSRecomp has a built-in
+  compatibility profile for The Broken Seal and The Lost Age (`.gba` or a
+  `.zip` containing one `.gba`), copying them into its `ROMs/` folder.
 - When the selected ROM match is from RomM, RecompDeck downloads it first into
   the **ES-DE system subfolder of your local ROM library** (your RecompLauncher
   ROM folder, or the primary extra folder in Settings, or a configured
@@ -385,8 +399,9 @@ account, cloud data or backups.
   and backs up different local files under
   `file-backups/recomp-save-backups/`.
 - Save locations that no one declared show a clear message; pick a folder in
-  RecompLauncher's Saves tab and refresh. Proton/Windows recomps and multi-game
-  recomps with per-game saves are not supported yet.
+  RecompLauncher's Saves tab and refresh. Multi-game recomps include their
+  shared save locations and each game's own save locations in the same release
+  snapshot. Proton/Windows recomps are not supported yet.
 - RecompDeck never deletes extra local save files during a restore and refuses
   uploads/restores while that recomp is running.
 

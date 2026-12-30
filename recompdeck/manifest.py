@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import copy
 import os
 import re
 from dataclasses import dataclass, field
@@ -14,6 +15,7 @@ from .util import inside, same_tag
 VALID_ROLES = {"game", "disc", "dlc", "update", "key", "runtime", "other"}
 ENV_NAME = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 PLACEHOLDER_INPUT = re.compile(r"\{input:([^}]+)\}")
+GAME_ID = re.compile(r"^[a-z0-9]{1,16}$")
 
 
 @dataclass
@@ -122,12 +124,29 @@ class StartSpec:
 
 
 @dataclass
+class GameSpec:
+    id: str
+    name: str
+    args: list[str] = field(default_factory=list)
+    inputs: list[str] = field(default_factory=list)
+    saves: list[str] = field(default_factory=list)
+    console: str = ""
+    edition_of: str = ""
+    title_id: str = ""
+
+    @property
+    def lead_id(self) -> str:
+        return self.edition_of or self.id
+
+
+@dataclass
 class Profile:
     raw: dict
     inputs: list[InputSpec]
     prepare: Optional[PrepareSpec]
     start: Optional[StartSpec]
     format: int = 1
+    games: list[GameSpec] = field(default_factory=list)
 
     def main_input(self) -> Optional[InputSpec]:
         for item in self.inputs:
@@ -137,6 +156,83 @@ class Profile:
             if item.role == "disc":
                 return item
         return None
+
+    def game(self, game_id: str) -> Optional[GameSpec]:
+        for item in self.games:
+            if item.id == game_id:
+                return item
+        return None
+
+    def game_groups(self) -> list[list[GameSpec]]:
+        """Games grouped by lead entry; editions of one game stay together."""
+        groups: dict[str, list[GameSpec]] = {}
+        order: list[str] = []
+        for item in self.games:
+            lead = item.lead_id
+            if lead not in groups:
+                groups[lead] = []
+                order.append(lead)
+            groups[lead].append(item)
+        out: list[list[GameSpec]] = []
+        for lead in order:
+            group = groups[lead]
+            group.sort(key=lambda g: 0 if g.id == lead else 1)
+            out.append(group)
+        return out
+
+    def is_pack(self) -> bool:
+        return len(self.game_groups()) > 1
+
+    def game_input_ids(self, game: GameSpec) -> list[str]:
+        listed = {input_id for item in self.games for input_id in item.inputs}
+        kept = set(game.inputs) | {item.id for item in self.inputs if item.id not in listed}
+        # Inputs required conditionally by a kept input's format are part of the set too.
+        changed = True
+        while changed:
+            changed = False
+            for item in self.inputs:
+                if item.id not in kept:
+                    continue
+                for fmt in item.formats:
+                    for dep in fmt.requires:
+                        if dep not in kept:
+                            kept.add(dep)
+                            changed = True
+        return [item.id for item in self.inputs if item.id in kept]
+
+    def inputs_for_game(self, game: GameSpec) -> list[InputSpec]:
+        kept = set(self.game_input_ids(game))
+        return [item for item in self.inputs if item.id in kept]
+
+    def scoped_for_game(self, game_id: str) -> Optional["Profile"]:
+        game = self.game(game_id)
+        if game is None:
+            return None
+        kept = set(self.game_input_ids(game))
+        listed = set(game.inputs)
+        clone = copy.copy(self)
+        scoped_inputs: list[InputSpec] = []
+        for item in self.inputs:
+            if item.id not in kept:
+                continue
+            copied = copy.copy(item)
+            if copied.id in listed:
+                copied.optional = False
+            scoped_inputs.append(copied)
+        clone.inputs = scoped_inputs
+        return clone
+
+    def main_input_for_game(self, game_id: str) -> Optional[InputSpec]:
+        game = self.game(game_id)
+        if game is None:
+            return self.main_input()
+        scoped = self.scoped_for_game(game_id)
+        return scoped.main_input() if scoped is not None else None
+
+    def game_start_args(self, game: GameSpec) -> list[str]:
+        args = list(self.start.args) if self.start is not None else []
+        args.extend(game.args)
+        return args
 
     def input(self, input_id: str) -> Optional[InputSpec]:
         return next((i for i in self.inputs if i.id == input_id), None)
@@ -178,7 +274,10 @@ class Profile:
         return [i for i in self.inputs if i.id in active and i.picked and not i.optional]
 
     def needs_setup(self) -> bool:
-        return self.prepare is not None or any(i.picked and i.extract for i in self.inputs)
+        return (
+            self.prepare is not None
+            or any(i.picked and (i.extract or i.destination) for i in self.inputs)
+        )
 
     def easy_setup(self) -> bool:
         """Mirror RecompLauncher's Easy Setup rule: a start program and a required copy."""
@@ -212,13 +311,35 @@ class Profile:
                     return f"Input '{item.id}' uses an unknown format type."
             if item.extract and item.extract.strip().lower() not in ("xdvdfs", "iso9660"):
                 return f"Input '{item.id}' uses an unknown extraction type: {item.extract}."
+            if item.destination.strip():
+                dest = item.destination.strip().replace("\\", "/")
+                if dest.startswith("/") or ".." in Path(dest).parts or not dest.strip("/"):
+                    return f"Input '{item.id}' has an unsafe destination path."
             if item is main:
                 if item.into.strip() and not item.extract:
                     return "This recomp expects its file inside the install folder (into); this is not supported yet."
-                if item.destination.strip():
-                    return "This recomp places input inside the install folder (destination); this is not supported yet."
         if self.inputs and main is None:
             return "The profile has no main input (game or disc)."
+        if self.games:
+            known_inputs = {item.id for item in self.inputs}
+            for game in self.games:
+                for input_id in game.inputs:
+                    if input_id not in known_inputs:
+                        return f"Game '{game.name}' names unknown setup input '{input_id}'."
+                for arg in game.args:
+                    for placeholder in PLACEHOLDER_INPUT.findall(arg):
+                        if placeholder not in known_inputs:
+                            return f"Game '{game.name}' uses unknown setup input '{placeholder}'."
+                if not self.inputs and not game.args and self.start is None:
+                    return f"Game '{game.name}' has nothing to start."
+            if self.is_pack():
+                for group in self.game_groups():
+                    for game in group:
+                        scoped = self.scoped_for_game(game.id)
+                        game_main = scoped.main_input() if scoped is not None else None
+                        if game_main is not None:
+                            if game_main.into.strip() and not game_main.extract:
+                                return "This recomp expects its file inside the install folder (into); this is not supported yet."
         if self.prepare is not None:
             if not self.prepare.program:
                 return "The setup step does not name a program."
@@ -321,6 +442,86 @@ def _parse_start(raw: Any) -> Optional[StartSpec]:
     )
 
 
+def _parse_games(value: Any) -> list[GameSpec]:
+    if not isinstance(value, list):
+        return []
+    out: list[GameSpec] = []
+    seen: set[str] = set()
+    for raw in value:
+        if not isinstance(raw, dict):
+            continue
+        game_id = str(raw.get("id") or "")
+        name = str(raw.get("name") or "").strip()
+        if not GAME_ID.match(game_id) or not name or game_id in seen:
+            continue
+        seen.add(game_id)
+        out.append(
+            GameSpec(
+                id=game_id,
+                name=name,
+                args=[str(x) for x in raw.get("args", []) if isinstance(x, str)]
+                if isinstance(raw.get("args"), list)
+                else [],
+                inputs=[str(x) for x in raw.get("inputs", []) if isinstance(x, str)]
+                if isinstance(raw.get("inputs"), list)
+                else [],
+                saves=[str(x) for x in raw.get("saves", []) if isinstance(x, str) and x.strip()]
+                if isinstance(raw.get("saves"), list)
+                else [],
+                console=str(raw.get("console") or raw.get("origin") or ""),
+                edition_of=str(raw.get("edition_of") or ""),
+                title_id=str(raw.get("title_id") or ""),
+            )
+        )
+    if len(out) < 2:
+        return []
+    # Match RecompLauncher: an edition_of that doesn't fit is ignored and
+    # the entry becomes a game of its own.
+    by_id = {g.id: g for g in out}
+    taken: dict[str, set[str]] = {}
+    for game in out:
+        if not game.edition_of:
+            continue
+        lead = by_id.get(game.edition_of)
+        used = taken.setdefault(game.edition_of, set())
+        fits = bool(
+            lead
+            and game.edition_of != game.id
+            and not lead.edition_of
+            and lead.console
+            and game.console
+            and lead.console != game.console
+            and game.console not in used
+        )
+        if fits:
+            used.add(game.console)
+        else:
+            game.edition_of = ""
+    return out
+
+
+def _trim_catalog_games(value: Any) -> list[dict]:
+    out: list[dict] = []
+    if not isinstance(value, list):
+        return out
+    for raw in value:
+        if not isinstance(raw, dict):
+            continue
+        item: dict[str, Any] = {}
+        for key in ("id", "name", "args", "inputs", "saves", "console", "origin", "edition_of", "title_id"):
+            if key in raw:
+                item[key] = raw[key]
+        out.append(item)
+    return out
+
+
+def profile_from_catalog(entry: dict, tag: str = "") -> Optional[Profile]:
+    manifest = manifest_from_catalog(entry, tag)
+    if manifest is None:
+        return None
+    return parse_profile(manifest)
+
+
 def parse_profile(raw: Any) -> Profile:
     if not isinstance(raw, dict):
         raise UnsupportedProfile("recomplauncher.json is not an object.")
@@ -367,6 +568,7 @@ def parse_profile(raw: Any) -> Profile:
         prepare=_parse_prepare(raw.get("prepare")),
         start=_parse_start(raw.get("start")),
         format=1,
+        games=_parse_games(raw.get("games")),
     )
 
 
@@ -386,24 +588,42 @@ def _usable_manifest(value: object) -> Optional[dict]:
     return value
 
 
+def _with_catalog_games(manifest: Optional[dict], entry: dict) -> Optional[dict]:
+    if manifest is None:
+        return None
+    if _parse_games(manifest.get("games")):
+        return manifest
+    catalog_games = _trim_catalog_games(entry.get("games"))
+    if not _parse_games(catalog_games):
+        return manifest
+    merged = copy.deepcopy(manifest)
+    merged["games"] = catalog_games
+    return merged
+
+
 def manifest_from_catalog(entry: dict, tag: str = "") -> Optional[dict]:
     entry_tag = str(entry.get("tag") or "")
     launcher = _usable_manifest(entry.get("launcher"))
     if launcher is not None:
         if not tag or not entry_tag or same_tag(tag, entry_tag) or not entry.get("launcher_from"):
-            return launcher
+            return _with_catalog_games(launcher, entry)
     per_os = entry.get("launcher_for")
     if isinstance(per_os, dict):
         linux = _usable_manifest(per_os.get("linux"))
         if linux is not None:
-            return linux
+            return _with_catalog_games(linux, entry)
     ours = entry.get("ours")
     if isinstance(ours, dict):
         profile = _usable_manifest(ours.get("profile"))
         if profile is not None:
             ours_tag = str(ours.get("tag") or "")
             if not tag or not ours_tag or same_tag(tag, ours_tag) or same_tag(tag, entry_tag):
-                return profile
+                return _with_catalog_games(profile, entry)
+    from .builtin_profiles import profile_for
+
+    builtin = profile_for(entry)
+    if builtin is not None:
+        return _with_catalog_games(builtin, entry)
     return None
 
 

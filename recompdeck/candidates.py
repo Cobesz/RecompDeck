@@ -8,7 +8,7 @@ from typing import Optional
 
 from . import dumpcheck, roms
 from .errors import UnsupportedProfile
-from .manifest import InputSpec, manifest_from_catalog, parse_profile, prepare_options_public
+from .manifest import GameSpec, InputSpec, Profile, manifest_from_catalog, parse_profile, prepare_options_public
 from .releases import repo_ok
 
 
@@ -229,6 +229,299 @@ def _matches_for_input(
     return []
 
 
+def _configured_game_ids(entry: Optional[dict]) -> set[str]:
+    if not isinstance(entry, dict):
+        return set()
+    games = entry.get("games")
+    if isinstance(games, dict):
+        return {str(key) for key in games if isinstance(key, str) and key}
+    return set()
+
+
+def _rom_word_sets(rom: dict) -> list[set[str]]:
+    out: list[set[str]] = []
+    for raw in (str(rom.get("title") or ""), Path(str(rom.get("path") or "")).stem):
+        have = set(roms.words(raw))
+        if have and have not in out:
+            out.append(have)
+    return out
+
+
+def _game_rom_score(game_name: str, rom: dict) -> float:
+    target = set(roms.words(game_name))
+    if not target:
+        return 0.0
+    best = 0.0
+    for have in _rom_word_sets(rom):
+        if have == target:
+            return 2.0
+        shared = len(target & have)
+        if shared:
+            score = shared / len(target | have)
+            if score > best:
+                best = score
+    return best
+
+
+def _game_title_matches(game_name: str, rom: dict) -> bool:
+    """Exact title matching for pack games, so 'Golden Sun' does not own The Lost Age."""
+    target = set(roms.words(game_name))
+    if not target:
+        return False
+    return any(have == target for have in _rom_word_sets(rom))
+
+
+def _origin_roms(app: dict, roms_list: list[dict]) -> list[dict]:
+    origin = str(app.get("origin") or "")
+    out: list[dict] = []
+    for rom in roms_list:
+        path = Path(str(rom.get("path") or ""))
+        if not roms.fits(rom, origin):
+            continue
+        ok, _ = roms.fits_copy_ids(app, path)
+        if ok:
+            out.append(rom)
+    return out
+
+
+def configurable_pack_candidate(profile: Profile, configured_games: set[str]) -> bool:
+    """Whether an installed pack still has a game that can be added."""
+    groups = profile.game_groups()
+    if len(groups) < 2:
+        return False
+    return any(group[0].id not in configured_games for group in groups)
+
+
+def _pack_candidates(
+    app: dict,
+    roms_list: list[dict],
+    aux_files: list[dict],
+    profile: Profile,
+    *,
+    stats: dict,
+    manifest_known: bool,
+    initial_supported: bool,
+    initial_reason: Optional[str],
+    installed_entry: Optional[dict],
+    configured_games: set[str],
+) -> list[dict]:
+    app_id = str(app.get("id") or "")
+    origin = str(app.get("origin") or "")
+    origin_roms = _origin_roms(app, roms_list)
+    if not origin_roms:
+        return []
+    groups = profile.game_groups()
+    if not groups:
+        return []
+    # Match each ROM to the pack game whose title fits best. Exact title
+    # matches win; the older fuzzy matcher is only a fallback for ROM names
+    # carrying extra edition words.
+    assigned: dict[str, list[dict]] = {g[0].id: [] for g in groups}
+    scored_any = False
+    exact_assigned: set[str] = set()
+    # Exact title matches claim a ROM first (e.g. The Lost Age's ROM cannot belong
+    # to the first game merely because both begin with "Golden Sun").
+    for rom in origin_roms:
+        path_key = str(rom.get("path") or "")
+        exact = [g[0].id for g in groups if _game_title_matches(g[0].name, rom)]
+        if exact:
+            scored_any = True
+            exact_assigned.add(path_key)
+            for game_id in exact:
+                assigned[game_id].append(rom)
+    for rom in origin_roms:
+        if str(rom.get("path") or "") in exact_assigned:
+            continue
+        scores = [(_game_rom_score(g[0].name, rom), g[0].id) for g in groups]
+        best = max((score for score, _gid in scores), default=0.0)
+        if best >= 0.5:
+            scored_any = True
+            chosen_id = next(gid for score, gid in scores if abs(score - best) < 1e-9)
+            assigned[chosen_id].append(rom)
+    if not scored_any:
+        for group in groups:
+            lead = group[0]
+            assigned[lead.id] = [r for r in origin_roms if roms.matches(lead.name, r)]
+    # A game with no title match but no unique inputs can share the release's main input.
+    app_found = roms.files_of(app, roms_list)
+    outputs: list[dict] = []
+    for group in groups:
+        candidates_for_group: list[tuple[GameSpec, list[dict]]] = []
+        for entry_spec in group:
+            matched = assigned.get(group[0].id, [])
+            unique_ids = {i for i in entry_spec.inputs if profile.input(i) is not None}
+            if unique_ids:
+                if matched:
+                    candidates_for_group.append((entry_spec, matched))
+            else:
+                pool = app_found or origin_roms
+                candidates_for_group.append((entry_spec, pool))
+        if not candidates_for_group:
+            continue
+        chosen_game, game_found = candidates_for_group[0]
+        lead_game = group[0]
+        full_game_id = lead_game.id
+        if installed_entry is not None and full_game_id in configured_games:
+            continue
+        scoped = profile.scoped_for_game(chosen_game.id)
+        if scoped is None:
+            continue
+        main_spec = scoped.main_input()
+        supported = bool(initial_supported)
+        reason = initial_reason
+        manifest_known_local = manifest_known
+        dump_mismatch = False
+        if main_spec is None:
+            continue
+        unique_game_inputs = {i for i in chosen_game.inputs if profile.input(i) is not None}
+        source_for_main = game_found if main_spec.id in unique_game_inputs else origin_roms
+        available_found, rejected_found = _filter_dump_items(main_spec, source_for_main)
+        used: set[str] = set()
+        main_matches = _matches_for_input(main_spec, available_found, aux_files, used, main=True)
+        chosen: dict[str, dict] = {}
+        chosen_matches: dict[str, list[dict]] = {}
+        if not main_matches:
+            if game_found:
+                fallback = sorted(game_found, key=_sort_key, reverse=True)
+                main_matches = [_rom_public(r) for r in fallback[:8]]
+            if not main_matches:
+                continue
+            if supported:
+                supported = False
+                if main_spec.dumps and rejected_found and not available_found:
+                    rom, dump_result = rejected_found[0]
+                    label_name = str(rom.get("name") or rom.get("path") or "ROM")
+                    reason = dumpcheck.mismatch_message(label_name, dump_result)
+                    dump_mismatch = True
+                else:
+                    reason = "The found ROM does not match the file format this recomp requires."
+        if main_matches:
+            main_public = main_matches[0]
+            chosen[main_spec.id] = main_public
+            chosen_matches[main_spec.id] = main_matches
+            used.add(main_public["path"])
+        if main_matches:
+            pending = [
+                i
+                for i in scoped.inputs
+                if i.id != main_spec.id and i.picked
+            ]
+            for _ in range(len(pending) + 2):
+                active = scoped.active_input_ids(
+                    {k: Path(v["path"]) for k, v in chosen.items() if isinstance(v.get("path"), str) and v["path"]}
+                )
+                changed = False
+                for spec in pending:
+                    if spec.id in chosen or spec.id not in active:
+                        continue
+                    src = game_found if spec.id in unique_game_inputs else origin_roms
+                    options = _matches_for_input(spec, src, aux_files, used)
+                    if options:
+                        pick = options[0]
+                        if not pick.get("path"):
+                            continue
+                        chosen[spec.id] = pick
+                        chosen_matches[spec.id] = options
+                        used.add(pick["path"])
+                        changed = True
+                    elif not spec.optional or spec.id in chosen_game.inputs:
+                        if supported:
+                            supported = False
+                            reason = f"No suitable input found for '{spec.label}'."
+                if not changed:
+                    break
+        inputs_entry: list[dict] = []
+        active = scoped.active_input_ids(
+            {k: Path(v["path"]) for k, v in chosen.items() if isinstance(v.get("path"), str) and v["path"]}
+        )
+        for spec in scoped.inputs:
+            if not spec.picked or spec.id not in active:
+                continue
+            required = (not spec.optional) or (spec.id in chosen_game.inputs)
+            if spec.id in chosen:
+                pick = chosen[spec.id]
+                matches = chosen_matches.get(spec.id, [pick])
+                inputs_entry.append(
+                    {
+                        "id": spec.id,
+                        "label": spec.label,
+                        "role": spec.role,
+                        "required": required,
+                        "optional": not required,
+                        "selected_path": str(pick.get("path") or ""),
+                        "matches": matches,
+                    }
+                )
+            elif required and supported:
+                inputs_entry.append(
+                    {
+                        "id": spec.id,
+                        "label": spec.label,
+                        "role": spec.role,
+                        "required": True,
+                        "optional": False,
+                        "selected_path": "",
+                        "matches": [],
+                    }
+                )
+        main_public = chosen.get(main_spec.id) or (main_matches[0] if main_matches else None)
+        if main_public is None:
+            continue
+        if not inputs_entry:
+            inputs_entry = [
+                {
+                    "id": main_spec.id,
+                    "label": main_spec.label,
+                    "role": main_spec.role,
+                    "required": True,
+                    "optional": False,
+                    "selected_path": main_public["path"],
+                    "matches": main_matches,
+                }
+            ]
+        already_installed = installed_entry is not None
+        easy_install = bool(manifest_known_local and supported and scoped.easy_setup())
+        outputs.append(
+            {
+                "id": app_id,
+                "uid": f"{app_id}--{full_game_id}",
+                "name": str(app.get("name") or app_id),
+                "game": chosen_game.name,
+                "game_id": full_game_id,
+                "game_name": chosen_game.name,
+                "game_entry_id": chosen_game.id,
+                "full_id": f"{app_id}--{full_game_id}",
+                "is_multi_game": True,
+                "game_count": len(groups),
+                "release_game": str(app.get("game") or ""),
+                "origin": origin,
+                "repo": str(app.get("repo") or ""),
+                "author": str(app.get("author") or ""),
+                "tag": str(app.get("tag") or ""),
+                "version": str(app.get("version") or ""),
+                "blurb": str(app.get("blurb") or ""),
+                "needs": str(app.get("needs") or ""),
+                "systems": app.get("systems") if isinstance(app.get("systems"), list) else [],
+                "supported": supported,
+                "unsupported_reason": reason,
+                "manifest_known": manifest_known_local,
+                "dump_mismatch": dump_mismatch,
+                "easy_install": easy_install,
+                "already_installed": already_installed,
+                "add_game": already_installed,
+                "input_id": main_spec.id,
+                "input_label": main_spec.label,
+                "input_hint": main_spec.formats_text(),
+                "selected_path": str(main_public.get("path") or ""),
+                "matches": main_matches,
+                "inputs": inputs_entry,
+                "prepare_options": prepare_options_public(profile),
+                **stats,
+            }
+        )
+    return outputs
+
+
 def find_candidates(
     catalog: dict,
     roms_list: list[dict],
@@ -236,6 +529,7 @@ def find_candidates(
     *,
     aux_files: Optional[list[dict]] = None,
     play_scores: Optional[dict] = None,
+    installed_entries: Optional[dict] = None,
 ) -> list[dict]:
     aux_files = aux_files or []
     out: list[dict] = []
@@ -243,7 +537,9 @@ def find_candidates(
         if not isinstance(app, dict):
             continue
         app_id = app.get("id")
-        if not isinstance(app_id, str) or not app_id or app_id in installed_ids:
+        if not isinstance(app_id, str) or not app_id:
+            continue
+        if app_id in installed_ids and not isinstance(installed_entries, dict):
             continue
         stats = _candidate_stats(app, play_scores)
         game = app.get("game")
@@ -256,9 +552,6 @@ def find_candidates(
             continue
         assets = app.get("assets")
         if isinstance(assets, dict) and assets and not assets.get("linux"):
-            continue
-        found = roms.files_of(app, roms_list)
-        if not found:
             continue
         manifest = manifest_from_catalog(app, str(app.get("tag") or ""))
         profile = None
@@ -278,6 +571,38 @@ def find_candidates(
                 supported = False
                 reason = str(exc)
                 profile = None
+
+        installed_entry = (
+            installed_entries.get(app_id)
+            if isinstance(installed_entries, dict)
+            else None
+        )
+        configured_games = _configured_game_ids(installed_entry)
+        if profile is not None and profile.games and profile.is_pack():
+            if installed_entry is not None and not configurable_pack_candidate(
+                profile, configured_games
+            ):
+                continue
+            out.extend(
+                _pack_candidates(
+                    app,
+                    roms_list,
+                    aux_files,
+                    profile,
+                    stats=stats,
+                    manifest_known=manifest_known,
+                    initial_supported=supported,
+                    initial_reason=reason,
+                    installed_entry=installed_entry,
+                    configured_games=configured_games,
+                )
+            )
+            continue
+        if app_id in installed_ids:
+            continue
+        found = roms.files_of(app, roms_list)
+        if not found:
+            continue
 
         main_spec: Optional[InputSpec] = None
         if profile is not None:

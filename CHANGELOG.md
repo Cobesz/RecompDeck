@@ -1,5 +1,25 @@
 # Changelog
 
+## v0.7.0 — Multi-game recomps and GSRecomp support
+
+- Add full multi-game pack support using RecompLauncher's `games` list: parse
+  and validate per-game inputs, arguments, saves, setup state and full IDs
+  (`<recomp>--<game>`), merge catalog `games`, match each pack game to its own
+  ROM, and show the game name in the Install tab.
+- Install one game of a pack first and add another game later to the same
+  installed release without downloading it again; add per-game Steam shortcuts,
+  refresh missing shortcuts, include pack games in Installed recomps, remove all
+  pack shortcuts on delete, and update/rebuild every configured game's setup.
+- Support per-game save locations in Recomp saves and RomM snapshots, and
+  support manifest `destination` input placement (including safely unpacking the
+  single matching ROM from a `.zip`).
+- Add a built-in compatibility profile for GSRecomp (Golden Sun: The Broken Seal
+  and The Lost Age) so both GBA ROMs (or single-ROM `.zip` files) are recognised
+  as Easy Install, copied into the release's `ROMs/` folder, saved in `Saves/`
+  and tracked as separate library games and Steam shortcuts.
+- Update documentation, tests and release metadata for multi-game profiles and
+  GSRecomp.
+
 ## v0.6.6 — Harden Dusklight / Twilight Princess profile discovery
 
 - Ignore empty or unusable `launcher` / `launcher_for.linux` objects when
