@@ -101,6 +101,42 @@ class DumpCheckTests(unittest.TestCase):
         profile = manifest.parse_profile(raw)
         self.assertTrue(profile.easy_setup())
         self.assertIsNone(profile.install_blocker())
+        # Empty or unusable launcher fields must not shadow ours.profile.
+        entry_with_empty_launcher = {
+            **entry,
+            "launcher": {},
+            "launcher_for": {"linux": {}},
+        }
+        raw_again = manifest.manifest_from_catalog(entry_with_empty_launcher, "v2.0.3")
+        self.assertIsInstance(raw_again, dict)
+        self.assertTrue(manifest.parse_profile(raw_again).easy_setup())
+        app = {
+            "id": "dusklight",
+            "name": "Dusklight",
+            "game": "The Legend of Zelda: Twilight Princess",
+            "origin": "gc",
+            "repo": "TwilightRealm/dusklight",
+            "systems": ["linux"],
+            "assets": {"linux": "Dusklight-*-linux-x86_64.AppImage"},
+            "tag": "v2.0.3",
+            "ours": entry["ours"],
+            "launcher": {},
+            "launcher_for": {"linux": {}},
+        }
+        rom = {
+            "path": "romm://1/The Legend of Zelda - Twilight Princess.iso",
+            "name": "The Legend of Zelda - Twilight Princess.iso",
+            "title": "The Legend of Zelda: Twilight Princess",
+            "system": "gc",
+            "size": 100,
+            "source": "romm",
+            "romm_id": 1,
+        }
+        found = candidates.find_candidates({"apps": [app]}, [rom], set())
+        self.assertEqual(len(found), 1)
+        self.assertTrue(found[0]["supported"])
+        self.assertTrue(found[0]["easy_install"])
+        self.assertFalse(found[0]["dump_mismatch"])
 
     def test_candidate_includes_downloads_and_playability_stats(self):
         app = {

@@ -370,21 +370,37 @@ def parse_profile(raw: Any) -> Profile:
     )
 
 
+def _usable_manifest(value: object) -> Optional[dict]:
+    if not isinstance(value, dict) or not value:
+        return None
+    if value.get("format") not in (None, 1):
+        return None
+    # Empty launcher objects sometimes appear in the catalog next to a valid
+    # ``ours.profile``. Treat a manifest as usable when it carries any real
+    # setting beyond the schema marker and format number.
+    if not any(
+        key not in ("$schema", "format") and item not in (None, "", [], {})
+        for key, item in value.items()
+    ):
+        return None
+    return value
+
+
 def manifest_from_catalog(entry: dict, tag: str = "") -> Optional[dict]:
     entry_tag = str(entry.get("tag") or "")
-    launcher = entry.get("launcher")
-    if isinstance(launcher, dict):
+    launcher = _usable_manifest(entry.get("launcher"))
+    if launcher is not None:
         if not tag or not entry_tag or same_tag(tag, entry_tag) or not entry.get("launcher_from"):
             return launcher
     per_os = entry.get("launcher_for")
     if isinstance(per_os, dict):
-        linux = per_os.get("linux")
-        if isinstance(linux, dict):
+        linux = _usable_manifest(per_os.get("linux"))
+        if linux is not None:
             return linux
     ours = entry.get("ours")
     if isinstance(ours, dict):
-        profile = ours.get("profile")
-        if isinstance(profile, dict):
+        profile = _usable_manifest(ours.get("profile"))
+        if profile is not None:
             ours_tag = str(ours.get("tag") or "")
             if not tag or not ours_tag or same_tag(tag, ours_tag) or same_tag(tag, entry_tag):
                 return profile

@@ -1,5 +1,14 @@
 # Changelog
 
+## v0.6.6 — Harden Dusklight / Twilight Princess profile discovery
+
+- Ignore empty or unusable `launcher` / `launcher_for.linux` objects when
+  selecting a catalog profile, so `ours.profile` is still used and Dusklight
+  (The Legend of Zelda: Twilight Princess) appears as Easy Install instead of
+  being hidden.
+- Treat `ours.profile` as the fallback for all catalog entries whose primary
+  launcher fields are missing or empty.
+
 ## v0.6.5 — Show all recomp options, checkbox filters and community stats
 
 - Fix hidden recomp options: read RecompLauncher profiles from `ours.profile`
