@@ -6,33 +6,33 @@ RecompDeck is a Decky Loader plugin for Steam Game Mode with a first-run setup w
 
 ## Screenshots
 
-| Updates and installed recomps | Install filters and game list |
+| Updates and installed recomps | Installed recomp actions menu |
 | --- | --- |
-| ![RecompDeck Updates tab with an available update and installed recomps showing In Steam, actions menu and Delete](docs/images/updates.png) | ![RecompDeck Install tab with Easy Install and other filter checkboxes, search and game rows](docs/images/install-list.png) |
+| ![RecompDeck Updates tab with an available update and clean installed recomp cards with kebab menus](docs/images/updates.png) | ![Installed recomp kebab menu with Update Steam shortcut, Rebuild game, red Delete and Close](docs/images/actions-menu.png) |
 
-| Expanded multi-ROM recomp and install button | First-run setup wizard |
+| Install filters and game list | Expanded multi-ROM recomp and install button |
 | --- | --- |
-| ![Golden Sun expanded with GSRecomp, its community stats, both ROM inputs and Install recomp and add to Steam](docs/images/install.png) | ![RecompDeck setup wizard step 1 of 5 with Welcome text and Get started button](docs/images/launcher-setup.png) |
+| ![RecompDeck Install tab with Easy Install and other filter checkboxes, search and game rows](docs/images/install-list.png) | ![Golden Sun expanded with GSRecomp, its community stats, latest update age, both ROM inputs and Install recomp and add to Steam](docs/images/install.png) |
 
-| Settings overview | Advanced and library with cleanup leftovers |
+| First-run setup wizard | Settings overview |
 | --- | --- |
-| ![RecompDeck Settings overview with RomM connection, Save Sync, Firmware and BIOS, RetroDECK, RecompLauncher and Advanced and library](docs/images/settings.png) | ![Advanced and library showing local ROM folders, library path, whitelist and scanned cleanup leftovers](docs/images/settings-advanced.png) |
+| ![RecompDeck setup wizard step 1 of 5 with Welcome text and Get started button](docs/images/launcher-setup.png) | ![RecompDeck Settings overview with RomM connection, Save Sync, Firmware and BIOS, RetroDECK, RecompLauncher and Advanced and library](docs/images/settings.png) |
 
-| Save Sync | |
+| Advanced and library with cleanup leftovers | Save Sync |
 | --- | --- |
-| ![Save Sync with RetroDECK save download option, recomp save auto-sync and a synced GSRecomp entry](docs/images/save-sync.png) | |
+| ![Advanced and library showing local ROM folders, library path, whitelist and scanned cleanup leftovers](docs/images/settings-advanced.png) | ![Save Sync with RetroDECK save download option, recomp save auto-sync and a synced GSRecomp entry](docs/images/save-sync.png) |
 
 ## Highlights
 
 - **Guided setup wizard**: installs or opens RecompLauncher (required), optionally sets up RetroDECK, connects RomM and finishes with a checklist. Optional steps can be skipped and changed later in Settings.
 - **Local and RomM games**: scans RecompLauncher's ROM folder (ES-DE per-system layout recommended) and optional extra folders, lists RomM games, and downloads selected RomM ROMs into the local ES-DE folder with checksum verification. RomM `.zip` entries whose hash describes the inner ROM are verified safely.
-- **Install filters and details**: compact checkbox grid for **Easy Install recomps**, **Non-Easy recomps**, **Emulated games** and **Show all**, with hidden counts. Recomp options show download counts, RecompLauncher playability ratings and latest update age, validate known `dumps` before install and support multiple inputs (discs, DLC, updates, keys and other files).
+- **Install filters and details**: compact checkbox grid for **Easy Install recomps**, **Non-Easy recomps**, **Emulated games** and **Show all**, with hidden counts. Recomp options are sorted in a recommended order, show download counts, RecompLauncher playability ratings and latest update age (amber from one month, red after a year), validate known `dumps` before install and support multiple inputs (discs, DLC, updates, keys and other files).
 - **Multi-ROM and multi-game support**: multi-disc/multi-ROM games stay **one game with one Steam shortcut** (for example Lost Odyssey's four discs). RecompLauncher `games` packs with several distinct games get one shortcut per game (`<recomp>--<game>`) and can add another game later without redownloading the release. GSRecomp works out of the box with a built-in profile for The Broken Seal and The Lost Age ROMs (`.gba` or single-ROM `.zip`); it installs as one game and one shortcut.
 - **Updates and installed recomps**: checks for new releases, shows collapsed release notes, updates safely while keeping user files and saves, and separates **Installed recomps** from **Emulated games**. Installed cards show **In Steam** or **Add to Steam**, with a kebab menu for **Update Steam shortcut**, **Add missing shortcuts**, **Rebuild game** and **Delete**; multi-game packs list their configured games.
 - **Steam shortcuts and cleanup**: creates non-Steam shortcuts with catalog artwork, asks **Restart Steam now** or later, and removes shortcuts on deletion. Deletion cleans up RomM-downloaded ROM inputs when unused and not whitelisted; local ROMs and user files are kept.
 - **Save Sync**: per-shortcut RetroDECK save upload/download with backups, plus automatic **Recomps** save snapshots to RomM before and after play. Shared and per-game save locations of multi-game packs are included. Firmware/BIOS files can be listed and downloaded to RetroDECK's BIOS folder with checksum checks.
 - **Emulation fallback**: sees RetroDECK and its ES-DE systems, offers RetroDECK only when that system's emulator is installed, and can install RetroDECK from Flathub when missing.
-- **Controller-friendly QAM**: switch tabs with **LB/RB** (**L1/R1** on PlayStation) using Steam Input glyphs, with clear focus rings and D-pad navigation. **Active job** shows progress and cancellation; **Activity** keeps recent results.
+- **Controller-friendly QAM**: switch tabs with **LB/RB** (**L1/R1** on PlayStation) using Steam Input glyphs, with clear focus rings and D-pad navigation. **Active job** shows download speed/size, progress and cancellation; **Activity** keeps recent results.
 
 See [compatibility and limitations](docs/compatibility.md) and the [user guide](docs/user-guide.md) for details.
 

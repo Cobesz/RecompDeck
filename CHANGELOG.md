@@ -1,5 +1,15 @@
 # Changelog
 
+## v0.7.12 — Refresh README and screenshots for the current QAM
+
+- Update all documentation screenshots to the current UI, including clean
+  installed recomp cards with kebab menus, the actions menu with **Update Steam
+  shortcut**, **Rebuild game**, red **Delete** and **Close**, latest-update age
+  labels and the current Settings overview.
+- Add the actions-menu screenshot to the README, align screenshot alt text with
+  what is actually shown, mention recommended recomp sorting and update labels,
+  and document download speed/size in Active job.
+
 ## v0.7.11 — Move Delete into the installed recomp kebab menu
 
 - Move **Delete** into the installed recomp kebab menu as the separated red last

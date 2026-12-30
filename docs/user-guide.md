@@ -98,7 +98,7 @@ between the action button and **Cancel**.
 
 ### Updates
 
-The Updates tab is unchanged by the redesign:
+The Updates tab checks for new releases and manages installed recomps:
 
 - **Check for updates** fetches the current catalog and release information using
   caching.

@@ -1,8 +1,8 @@
-RecompDeck now keeps installed recomp cards even cleaner by moving Delete into the kebab menu.
+RecompDeck's README and screenshots are refreshed to match the current Quick Access Menu.
 
 ## What's changed
 
-- **Delete** is now the red last item in the vertical three-dot actions menu, below a divider and after **Update Steam shortcut**, **Add missing shortcuts** and **Rebuild game**.
-- Installed cards only show the primary **In Steam** or **Add to Steam** action directly. The existing delete confirmation and cleanup behavior are unchanged.
+- Every screenshot now shows the current UI, including clean installed recomp cards with kebab menus, the actions menu, latest-update labels and the current Settings overview.
+- The README now documents the actions menu, recommended recomp sorting, update-age labels and Active job download speed plus size.
 
 Install or update the plugin ZIP from **Assets** (not **Source code**), through Decky Loader. RecompLauncher remains required; existing library data is unchanged.

@@ -50,7 +50,7 @@ class DocumentationTests(unittest.TestCase):
 
     def test_readme_has_feature_screenshots(self):
         readme = (ROOT / 'README.md').read_text(encoding='utf-8')
-        for name in ('updates.png', 'install-list.png', 'install.png', 'launcher-setup.png'):
+        for name in ('updates.png', 'actions-menu.png', 'install-list.png', 'install.png', 'launcher-setup.png'):
             path = ROOT / 'docs' / 'images' / name
             with self.subTest(image=name):
                 self.assertIn(f'docs/images/{name}', readme)
