@@ -2,7 +2,7 @@
 
 Keep this list deliberately tiny: the release's own recomplauncher.json and the
 catalog's launcher/ours profiles always win. These entries only describe how a
-known multi-game release can be installed and kept separate per game.
+known multi-ROM release can be installed as one game.
 """
 
 from __future__ import annotations
@@ -29,18 +29,6 @@ BUILTIN_PROFILES: dict[str, dict] = {
                 "role": "game",
                 "formats": [{"type": "file", "extensions": ["gba", "zip"]}],
                 "destination": "ROMs/The Lost Age.gba",
-            },
-        ],
-        "games": [
-            {
-                "id": "brokenseal",
-                "name": "Golden Sun: The Broken Seal",
-                "inputs": ["brokenseal"],
-            },
-            {
-                "id": "lostage",
-                "name": "Golden Sun: The Lost Age",
-                "inputs": ["lostage"],
             },
         ],
         "start": {"program": ["GoldenSunLauncher", "GoldenSunLauncher.exe"]},

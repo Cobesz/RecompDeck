@@ -1,5 +1,20 @@
 # Changelog
 
+## v0.7.1 — Keep multi-ROM single games to one Steam entry
+
+- Fix GSRecomp's built-in compatibility profile: model it as one game with two
+  required ROM inputs (The Broken Seal and The Lost Age), not as two separate
+  `games`. Installation now creates one library entry and one Steam shortcut
+  (`--play gsrecomp`).
+- Add title-aware matching for named game inputs with the same file format so
+  Golden Sun (The Broken Seal) and The Lost Age are placed into the correct
+  destinations even when several `.gba`/`.zip` files are present.
+- Add regression tests proving multi-disc single games such as Lost Odyssey
+  install as one game with one shortcut, while only explicit RecompLauncher
+  `games` packs create per-game shortcuts.
+- Update documentation to explain the difference between multi-ROM single games
+  and multi-game packs.
+
 ## v0.7.0 — Multi-game recomps and GSRecomp support
 
 - Add full multi-game pack support using RecompLauncher's `games` list: parse

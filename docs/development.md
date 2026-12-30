@@ -186,7 +186,8 @@ candidate per pack game; `build_install_games()` attaches each candidate to the
 ROM row matching that game's input. Installed packs keep one release entry with
 `games` state and can gain another game later through the same install flow.
 `builtin_profiles.py` holds the small GSRecomp compatibility profile used when
-the catalog/release has no manifest. `emulation.build_install_games()`
+the catalog/release has no manifest; it models GSRecomp as one game with two
+required ROM inputs, not a `games` pack, so it produces one shortcut. `emulation.build_install_games()`
 groups all local and RomM entries by canonical system and normalized title,
 prefers local matches for the default selection, matches recomp candidates by
 any local path or RomM id, reports `sources`/`has_local`/`has_romm`, and keeps
@@ -445,8 +446,8 @@ The default suite uses synthetic data only:
   shortcut tracking and safe deletion;
 - `tests/test_multi_input.py` covers multiple discs, keys, DLC and `requires`;
 - `tests/test_manifest.py` and `tests/test_integration.py` cover multi-game
-  packs, per-game inputs/args/saves/setup, adding a second pack game and the
-  GSRecomp compatibility profile;
+  packs, per-game inputs/args/saves/setup, adding a second pack game, multi-disc
+  single-game installs (one shortcut) and the GSRecomp compatibility profile;
 - `tests/test_disc_extract.py` covers XDVDFS and builds a synthetic ISO9660 image
   for real `7z` extraction when `7z` is installed;
 - `tests/test_plugin.py` covers the Decky callables, `prepare_opts` forwarding,

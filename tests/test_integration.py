@@ -1524,7 +1524,7 @@ print('progress 0.5 Building', flush=True)
         self.assertIsNone(service.get_job("nope"))
 
 
-    def test_gsrecomp_multi_rom_pack_install_add_second_and_delete(self):
+    def test_gsrecomp_two_roms_is_one_game_and_one_steam_entry(self):
         gs1 = self.roms_dir / "Golden Sun (USA).gba"
         gs2 = self.roms_dir / "Golden Sun - The Lost Age (USA).zip"
         gs1.write_bytes(b"golden-sun-1")
@@ -1565,8 +1565,8 @@ print('progress 0.5 Building', flush=True)
         lib = json.loads(lib_path.read_text())
         lib["roms"].extend(
             [
-                {"path": str(gs1), "system": "gba", "title": "Golden Sun", "region": "US", "size": gs1.stat().st_size},
                 {"path": str(gs2), "system": "gba", "title": "Golden Sun: The Lost Age", "region": "US", "size": gs2.stat().st_size},
+                {"path": str(gs1), "system": "gba", "title": "Golden Sun", "region": "US", "size": gs1.stat().st_size},
             ]
         )
         lib_path.write_text(json.dumps(lib))
@@ -1574,13 +1574,18 @@ print('progress 0.5 Building', flush=True)
         service = self.make_service()
         snap = service.refresh()
         gs_candidates = [c for c in snap["candidates"] if c["id"] == "gsrecomp"]
-        self.assertEqual(len(gs_candidates), 2, gs_candidates)
-        by_game = {c["game_id"]: c for c in gs_candidates}
-        self.assertEqual(set(by_game), {"brokenseal", "lostage"})
-        self.assertEqual(by_game["brokenseal"]["selected_path"], str(gs1))
-        self.assertEqual(by_game["lostage"]["selected_path"], str(gs2))
-        self.assertTrue(by_game["brokenseal"]["easy_install"])
-        self.assertTrue(by_game["lostage"]["easy_install"])
+        self.assertEqual(len(gs_candidates), 1, gs_candidates)
+        candidate = gs_candidates[0]
+        self.assertNotIn("game_id", candidate)
+        self.assertEqual(candidate["selected_path"], str(gs1))
+        self.assertTrue(candidate["supported"], candidate.get("unsupported_reason"))
+        self.assertTrue(candidate["easy_install"])
+        inputs = {i["id"]: i for i in candidate["inputs"]}
+        self.assertEqual(set(inputs), {"brokenseal", "lostage"})
+        self.assertEqual(inputs["brokenseal"]["selected_path"], str(gs1))
+        self.assertEqual(inputs["lostage"]["selected_path"], str(gs2))
+        self.assertTrue(inputs["brokenseal"]["required"])
+        self.assertTrue(inputs["lostage"]["required"])
 
         steam_calls = []
 
@@ -1588,9 +1593,9 @@ print('progress 0.5 Building', flush=True)
             steam_calls.append((recomp_id, kwargs))
             return {
                 "accounts": 1,
-                "app_id": 100 + len(steam_calls),
-                "shortcut_id": kwargs.get("shortcut_id"),
-                "name": kwargs.get("game_name") or entry.get("name"),
+                "app_id": 100,
+                "shortcut_id": recomp_id,
+                "name": entry.get("name"),
                 "restarted": False,
             }
 
@@ -1598,70 +1603,152 @@ print('progress 0.5 Building', flush=True)
             job = service.start_install(
                 "gsrecomp",
                 str(gs1),
-                input_paths={"brokenseal": str(gs1)},
+                input_paths={
+                    "brokenseal": str(gs1),
+                    "lostage": str(gs2),
+                },
                 add_to_steam=True,
-                game_id="brokenseal",
             )
             done = self.wait_job(service, job["id"])
         self.assertEqual(done["state"], "done", done)
+        self.assertEqual(len(steam_calls), 1)
         self.assertEqual(steam_calls[0][0], "gsrecomp")
-        self.assertEqual(steam_calls[0][1]["shortcut_id"], "gsrecomp--brokenseal")
-        self.assertEqual(steam_calls[0][1]["game_name"], "Golden Sun: The Broken Seal")
+        self.assertIsNone(steam_calls[0][1].get("shortcut_id"))
+        self.assertIsNone(steam_calls[0][1].get("game_name"))
         entry = json.loads(lib_path.read_text())["installed"]["gsrecomp"]
         target = Path(entry["path"])
         self.assertEqual(entry["setup_inputs"]["brokenseal"], str(target / "ROMs" / "The Broken Seal.gba"))
+        self.assertEqual(entry["setup_inputs"]["lostage"], str(target / "ROMs" / "The Lost Age.gba"))
         self.assertEqual((target / "ROMs" / "The Broken Seal.gba").read_bytes(), b"golden-sun-1")
-        self.assertIn("brokenseal", entry["games"])
-        self.assertEqual(entry["games"]["brokenseal"]["set_up"], "0.9.7")
-        self.assertFalse(entry["games"]["brokenseal"]["build_cut"])
+        self.assertEqual((target / "ROMs" / "The Lost Age.gba").read_bytes(), b"golden-sun-2")
+        self.assertNotIn("games", entry)
         installed = {x["id"]: x for x in service.get_snapshot()["installed"]}
-        self.assertEqual(
-            [g["name"] for g in installed["gsrecomp"]["games"]],
-            ["Golden Sun: The Broken Seal"],
-        )
-
+        self.assertEqual(installed["gsrecomp"]["games"], [])
         service.refresh()
-        second = next(
-            c for c in service.get_snapshot()["candidates"]
-            if c["id"] == "gsrecomp" and c.get("game_id") == "lostage"
-        )
-        self.assertTrue(second["add_game"])
-        with mock.patch("recompdeck.service.add_game_to_steam", side_effect=fake_add):
-            job2 = service.start_install(
-                "gsrecomp",
-                str(gs2),
-                input_paths={"lostage": str(gs2)},
-                add_to_steam=True,
-                game_id="lostage",
-            )
-            done2 = self.wait_job(service, job2["id"])
-        self.assertEqual(done2["state"], "done", done2)
-        self.assertEqual(steam_calls[1][1]["shortcut_id"], "gsrecomp--lostage")
-        self.assertEqual(steam_calls[1][1]["game_name"], "Golden Sun: The Lost Age")
-        lib = json.loads(lib_path.read_text())
-        entry = lib["installed"]["gsrecomp"]
-        self.assertEqual(set(entry["games"]), {"brokenseal", "lostage"})
-        self.assertEqual(
-            (target / "ROMs" / "The Lost Age.gba").read_bytes(), b"golden-sun-2"
-        )
-        installed = {x["id"]: x for x in service.get_snapshot()["installed"]}
-        self.assertEqual(len(installed["gsrecomp"]["games"]), 2)
+        self.assertFalse(any(c["id"] == "gsrecomp" for c in service.get_snapshot()["candidates"]))
 
         captured = {}
 
         def fake_remove(recomp_id, **kwargs):
             captured["extra_ids"] = kwargs.get("extra_ids")
-            return {"accounts": 1, "removed": 2, "errors": []}
+            return {"accounts": 1, "removed": 1, "errors": []}
 
         with mock.patch("recompdeck.service.remove_game_from_steam", side_effect=fake_remove):
-            job3 = service.delete_installed("gsrecomp")
-            done3 = self.wait_job(service, job3["id"])
-        self.assertEqual(done3["state"], "done", done3)
-        self.assertEqual(
-            captured["extra_ids"],
-            {"gsrecomp--brokenseal", "gsrecomp--lostage"},
-        )
+            job2 = service.delete_installed("gsrecomp")
+            done2 = self.wait_job(service, job2["id"])
+        self.assertEqual(done2["state"], "done", done2)
+        self.assertIsNone(captured["extra_ids"])
 
+    def test_multi_disc_single_game_installs_one_entry_and_one_shortcut(self):
+        discs_manifest = {
+            "format": 1,
+            "inputs": [
+                {
+                    "id": f"disc{n}",
+                    "label": f"Disc {n}",
+                    "role": "disc",
+                    "formats": [{"type": "file", "extensions": ["iso"]}],
+                }
+                for n in range(1, 5)
+            ],
+            "start": {
+                "program": ["game"],
+                "args": [f"--disc{n}={{input:disc{n}}}" for n in range(1, 5)],
+            },
+        }
+        buf = io.BytesIO()
+        with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as zf:
+            def add(name, data, mode=0o644):
+                info = zipfile.ZipInfo(name)
+                info.external_attr = (stat.S_IFREG | mode) << 16
+                zf.writestr(info, data)
+            add("recomplauncher.json", json.dumps(discs_manifest))
+            add("game", "#!/bin/sh\necho game\n", 0o755)
+        asset = self.server.asset("LostOdyssey-v1.0.0-linux-x64.zip", buf.getvalue())
+        self.server.catalog["apps"].append(
+            {
+                "id": "lostodyssey",
+                "name": "Lost Odyssey Recomp",
+                "game": "Lost Odyssey",
+                "origin": "x360",
+                "repo": "acme/lostodyssey",
+                "author": "Acme",
+                "systems": ["linux"],
+                "assets": {"linux": "LostOdyssey-*-linux-x64.zip"},
+                "tag": "v1.0.0",
+                "version": "1.0.0",
+                "launcher": discs_manifest,
+                "launcher_from": "release",
+            }
+        )
+        self.server.releases["acme/lostodyssey"] = [
+            {
+                "tag_name": "v1.0.0",
+                "name": "Lost Odyssey 1.0.0",
+                "published_at": "2026-12-30T10:00:00Z",
+                "prerelease": False,
+                "draft": False,
+                "body": "",
+                "assets": [asset],
+            }
+        ]
+        disc_paths = []
+        lib_path = self.data_dir / "library.json"
+        lib = json.loads(lib_path.read_text())
+        for n in range(1, 5):
+            path = self.roms_dir / f"Lost Odyssey (Disc {n}).iso"
+            path.write_bytes(f"disc-{n}".encode())
+            disc_paths.append(path)
+            lib["roms"].append(
+                {
+                    "path": str(path),
+                    "system": "x360",
+                    "title": f"Lost Odyssey (Disc {n})",
+                    "region": "US",
+                    "size": path.stat().st_size,
+                }
+            )
+        lib_path.write_text(json.dumps(lib))
+
+        service = self.make_service()
+        snap = service.refresh()
+        candidates = [c for c in snap["candidates"] if c["id"] == "lostodyssey"]
+        self.assertEqual(len(candidates), 1, candidates)
+        candidate = candidates[0]
+        self.assertTrue(candidate["supported"], candidate.get("unsupported_reason"))
+        self.assertTrue(candidate["easy_install"])
+        self.assertNotIn("game_id", candidate)
+        inputs = {i["id"]: i for i in candidate["inputs"]}
+        self.assertEqual(set(inputs), {"disc1", "disc2", "disc3", "disc4"})
+        for n, path in enumerate(disc_paths, 1):
+            self.assertEqual(inputs[f"disc{n}"]["selected_path"], str(path))
+
+        steam_calls = []
+
+        def fake_add(recomp_id, entry, **kwargs):
+            steam_calls.append((recomp_id, kwargs))
+            return {"accounts": 1, "app_id": 200, "name": entry.get("name"), "restarted": False}
+
+        with mock.patch("recompdeck.service.add_game_to_steam", side_effect=fake_add):
+            job = service.start_install(
+                "lostodyssey",
+                str(disc_paths[0]),
+                input_paths={f"disc{n}": str(path) for n, path in enumerate(disc_paths, 1)},
+                add_to_steam=True,
+            )
+            done = self.wait_job(service, job["id"])
+        self.assertEqual(done["state"], "done", done)
+        self.assertEqual(len(steam_calls), 1)
+        self.assertEqual(steam_calls[0][0], "lostodyssey")
+        self.assertIsNone(steam_calls[0][1].get("shortcut_id"))
+        entry = json.loads(lib_path.read_text())["installed"]["lostodyssey"]
+        self.assertNotIn("games", entry)
+        self.assertEqual(
+            entry["setup_inputs"],
+            {f"disc{n}": str(path) for n, path in enumerate(disc_paths, 1)},
+        )
+        installed = {x["id"]: x for x in service.get_snapshot()["installed"]}
+        self.assertEqual(installed["lostodyssey"]["games"], [])
 
     def test_multi_game_pack_prepare_update_and_saves(self):
         pack_manifest = {

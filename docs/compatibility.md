@@ -74,10 +74,14 @@ RecompDeck reads the open `recomplauncher.json` format and supports:
 - A `game` or `disc` main input, including cartridge files, disc images and
   folders where the profile permits them.
 - Multiple discs and additional inputs such as updates, DLC and other files.
-- Multi-game packs via `games`: each game has its own ROM inputs, arguments,
-  saves, library setup state and Steam shortcut (`<recomp>--<game>`). Shared
-  inputs and shared saves work as RecompLauncher defines them; another pack game
-  can be added later to the same installed release without downloading it again.
+- Multi-ROM single games: several disc/game inputs (for example Lost Odyssey's
+  four discs or GSRecomp's two Golden Sun ROMs) stay one library entry and one
+  Steam shortcut.
+- Multi-game packs via `games`: each distinct game has its own ROM inputs,
+  arguments, saves, library setup state and Steam shortcut (`<recomp>--<game>`).
+  Shared inputs and shared saves work as RecompLauncher defines them; another
+  pack game can be added later to the same installed release without downloading
+  it again.
 - Input placement with `destination` (including safely unpacking the single
   matching ROM from a `.zip` when the destination is a ROM file).
 - Key inputs discovered in RecompLauncher's configured ROM folders
@@ -109,24 +113,30 @@ by its `<command>` is actually installed (from ES-DE `es_find_rules.xml`,
 RetroDECK components, external components or RetroArch cores); otherwise the game
 shows **Emulator not installed** and the backend refuses that emulation request.
 
-### Multi-game packs and GSRecomp
+### Multi-ROM games, multi-game packs and GSRecomp
 
-RecompLauncher profiles can list several games in `games`. RecompDeck matches
-each game's ROM input separately (for example Golden Sun and Golden Sun: The
-Lost Age), shows each game in the matching Install row, installs the release
-once, and adds a separate Steam shortcut using RecompLauncher's full game id
-(`gsrecomp--brokenseal`, `gsrecomp--lostage`). RecompLauncher owns play time,
-game setup state and per-game saves in `library.json`; RecompDeck tracks the
-configured games in each installed entry. Adding another game later merges its
-inputs into the same installation and runs only that game's setup/update step.
-Uninstalling removes the release and all its pack-game shortcuts.
+RecompLauncher distinguishes a single game with several files from a release
+holding several games:
+
+- A game that needs several discs or ROMs has multiple `inputs` and **no**
+  `games` list. It is one game, one library entry and one Steam shortcut. Lost
+  Odyssey's catalog profile (four `disc` inputs) and RecompDeck's built-in
+  GSRecomp profile (The Broken Seal and The Lost Age ROMs) follow this shape.
+- A release that contains genuinely separate games lists them in `games` (for
+  example a Pokemon Red/Blue pack). RecompLauncher gives each entry its own tile
+  and shortcut, and RecompDeck mirrors that with `<recomp>--<game>` shortcuts.
+  Installing, updating and removing the release stay one operation; another game
+  from the pack can be added later without downloading the release again.
+  Entries joined with `edition_of` are one game with several console editions,
+  not a pack.
 
 GSRecomp's releases do not include a `recomplauncher.json` yet. RecompDeck
 therefore ships a small built-in compatibility profile for the `gsrecomp`
-catalog entry: it accepts The Broken Seal and The Lost Age as `.gba` files or a
-`.zip` holding one `.gba`, copies them to `ROMs/The Broken Seal.gba` and
-`ROMs/The Lost Age.gba` in the GSRecomp folder, uses `Saves/` for saves, and
-marks both games as Easy Install. GSRecomp's own launcher still handles its
+catalog entry: it treats GSRecomp as one game with two required inputs, accepts
+The Broken Seal and The Lost Age as `.gba` files or a `.zip` holding one `.gba`,
+copies them to `ROMs/The Broken Seal.gba` and `ROMs/The Lost Age.gba`, uses
+`Saves/` for saves, and marks the recomp as Easy Install. Installing it creates
+one Steam shortcut (`--play gsrecomp`). GSRecomp's own launcher still handles its
 first-time game build and cartridge selection.
 
 ## Known limitations

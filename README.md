@@ -55,13 +55,13 @@ to **Restart Steam now** or restart later yourself.
   labels; already installed games or existing Steam shortcuts are hidden. Expand
   a game to choose a **Recomp**, with **RetroDECK emulation** as an optional
   fallback when no recomp is available.
-- Multi-game packs (RecompLauncher `games`: one release with several games and
-  separate ROM inputs) are supported. Each game is matched to its own ROM and
-  gets its own Steam shortcut (`<recomp>--<game>`); add another game from the
-  pack later without redownloading the release. Per-game saves, updates and
-  setup are tracked separately. GSRecomp (Golden Sun: The Broken Seal and The
-  Lost Age) works out of the box with a small built-in compatibility profile,
-  including `.gba` and single-ROM `.zip` inputs.
+- Multi-ROM games stay one game with one Steam shortcut: for example Lost
+  Odyssey's four disc inputs and GSRecomp's The Broken Seal + The Lost Age ROMs
+  install as one library entry. RecompLauncher `games` packs that really contain
+  several games additionally get one Steam shortcut per game
+  (`<recomp>--<game>`) and can add another game later without redownloading the
+  release. GSRecomp works out of the box with a small built-in compatibility
+  profile, accepting `.gba` and single-ROM `.zip` inputs.
 - RetroDECK emulation is only offered when that system's emulator is actually
   installed in RetroDECK. Otherwise the game shows **Emulator not installed**.
 - Check for updates and install new versions from the **Updates** tab. Long
@@ -170,10 +170,11 @@ release ZIP:
    **Unsupported**) and select **Install recomp & add to Steam**, or choose
    **Add to Steam with RetroDECK** when that system's emulator is installed.
    Confirm the action; afterwards RecompDeck asks whether to **Restart Steam
-   now** or later yourself, and the game appears in **Non-Steam Games**. For a
-   multi-game pack, install one game first; another game from the same release
-   then shows **Add game & add to Steam** without downloading the release again.
-   Turn on
+   now** or later yourself, and the game appears in **Non-Steam Games**. A
+   multi-ROM game such as Lost Odyssey or GSRecomp installs as one entry and one
+   shortcut. Only a RecompLauncher pack with several distinct games in `games`
+   adds one shortcut per game and offers **Add game & add to Steam** later
+   without downloading the release again. Turn on
    the **Non-Easy recomps** checkbox to include manual and unsupported recomp
    options, **Emulated games** for RetroDECK emulation, or **Show all**; the
    checkboxes show hidden counts. RomM downloads are saved into the local ES-DE system folder under

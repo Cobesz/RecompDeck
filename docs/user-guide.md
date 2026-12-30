@@ -214,17 +214,21 @@ Select a game to expand it. The expanded view has two sections:
   the Activity panel reports the error.
 - A recomp installed through RecompDeck or RecompLauncher disappears from the
   Install list and appears under **Updates → Installed recomps**.
-- Multi-game packs such as GSRecomp show one option per pack game under the
-  matching ROM row, with the game name on the card. Install one game first;
-  each game gets its own parameters, save locations and Steam shortcut
-  (`<recomp>--<game>`). After that, another game from the same release appears
-  as **Add game & add to Steam** and is added to the existing installation
-  without downloading the release again. Updating or removing the release
-  applies to all its games. Profiles can use `destination` inputs; RecompDeck
+- Multi-ROM games with several inputs but no RecompLauncher `games` list remain
+  one game with one library entry and one Steam shortcut (for example Lost
+  Odyssey's four discs). Profiles can use `destination` inputs; RecompDeck
   places the selected file in the install folder and can unpack the single
   matching ROM from a `.zip` into that destination. GSRecomp has a built-in
-  compatibility profile for The Broken Seal and The Lost Age (`.gba` or a
-  `.zip` containing one `.gba`), copying them into its `ROMs/` folder.
+  compatibility profile that treats it as one game requiring The Broken Seal
+  and The Lost Age ROMs (`.gba` or a `.zip` containing one `.gba`), copying them
+  into its `ROMs/` folder and creating one shortcut.
+- RecompLauncher `games` packs with several distinct games show one option per
+  pack game under the matching ROM row, with the game name on the card. Install
+  one game first; each game gets its own parameters, save locations and Steam
+  shortcut (`<recomp>--<game>`). After that, another game from the same release
+  appears as **Add game & add to Steam** and is added to the existing
+  installation without downloading the release again. Updating or removing the
+  release applies to all its games.
 - When the selected ROM match is from RomM, RecompDeck downloads it first into
   the **ES-DE system subfolder of your local ROM library** (your RecompLauncher
   ROM folder, or the primary extra folder in Settings, or a configured

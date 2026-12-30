@@ -111,6 +111,46 @@ def _hint_score(spec: InputSpec, name: str) -> int:
     return score
 
 
+_LABEL_NOISE = {
+    "a", "an", "and", "backup", "bin", "cd", "copy", "disc", "disk", "dvd",
+    "english", "europe", "file", "files", "for", "from", "game", "games",
+    "gba", "gb", "gbc", "image", "images", "in", "iso", "japan", "jp", "n64",
+    "nintendo", "of", "on", "or", "optional", "pal", "playstation", "region",
+    "release", "required", "rom", "sfc", "snes", "switch", "the", "to", "usa",
+    "version", "with", "xbox", "your", "zip", "7z",
+}
+
+
+def _input_label_words(spec: InputSpec) -> set[str]:
+    text = f"{spec.id.replace('-', ' ').replace('_', ' ')} {spec.label}".lower()
+    return {
+        token
+        for token in re.findall(r"[a-z0-9]+", text)
+        if token and token not in _LABEL_NOISE
+    }
+
+
+def _input_title_score(spec: InputSpec, rom: dict) -> float:
+    """How well a ROM title fits the label/id of one named input."""
+    target = _input_label_words(spec)
+    if not target:
+        return 0.0
+    best = 0.0
+    for have in _rom_word_sets(rom):
+        if have == target:
+            return 2.0
+        if have and have <= target:
+            score = 1.0 + len(have) / len(target)
+        elif target <= have:
+            score = 1.0 + len(target) / len(have)
+        else:
+            shared = len(target & have)
+            score = (shared / len(target | have)) if shared else 0.0
+        if score > best:
+            best = score
+    return best
+
+
 def _dump_result_for_item(spec: InputSpec, item: dict) -> Optional[dumpcheck.DumpResult]:
     if not spec.dumps or not isinstance(item, dict):
         return None
@@ -221,8 +261,14 @@ def _matches_for_input(
                         copies = [picked] + [r for r in ordered if r is not picked]
                 elif main and target_disc == 1:
                     pass
-        copies.sort(key=_sort_key, reverse=True)
-        if not main and role == "game":
+        if main or not spec.optional:
+            copies.sort(
+                key=lambda r: (_input_title_score(spec, r), _sort_key(r)),
+                reverse=True,
+            )
+        else:
+            copies.sort(key=_sort_key, reverse=True)
+        if not main and role == "game" and spec.optional:
             # Optional alternates/languages are not auto-selected; they remain available for manual choice.
             copies.sort(key=lambda r: str(r.get("path") or "").lower())
         return [_rom_public(r) for r in copies]
