@@ -1,9 +1,8 @@
-RecompDeck now shows cleaner game titles and can notify you about updates and background jobs through Steam.
+RecompDeck v0.8.1 fixes the v0.8.0 build so the Notifications settings and Steam toasts are included.
 
 ## What's changed
 
-- ROM filename tags like `(U)`, `(USA)`, `(V1.1)`, `(Rev 1)` and `[!]` are hidden from game titles; filenames remain visible in details.
-- Steam notifications report batched recomp updates once per new set, finished or failed jobs while the menu is closed, and Save Sync failures.
-- Settings → Notifications has toggles for recomp updates, finished jobs and Save Sync problems.
+- Add the missing frontend source for Settings → Notifications and the background polling that displays update, job and Save Sync toasts.
+- Keep the clean ROM titles and backend notification logic from v0.8.0.
 
 Install or update the plugin ZIP from **Assets** (not **Source code**), through Decky Loader. RecompLauncher remains required; existing library data is unchanged.

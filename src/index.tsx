@@ -1,4 +1,4 @@
-import { callable, definePlugin } from "@decky/api";
+import { callable, definePlugin, toaster, useQuickAccessVisible } from "@decky/api";
 import {
   ButtonItem,
   ConfirmModal,
@@ -58,6 +58,13 @@ type Job = {
     total: number;
     bytes_per_second: number;
   } | null;
+};
+
+type NotificationItem = {
+  category: string;
+  title: string;
+  body: string;
+  critical?: boolean;
 };
 
 type Installed = {
@@ -484,6 +491,9 @@ type Snapshot = {
     romm_download_dir?: string;
     romm_saves_auto_download?: boolean;
     recomp_saves_auto_sync?: boolean;
+    notify_updates?: boolean;
+    notify_jobs?: boolean;
+    notify_save_errors?: boolean;
     local_rom_dirs?: string[];
     cleanup_whitelist?: string[];
     setup_wizard_completed?: boolean;
@@ -540,6 +550,9 @@ type SettingsPatch = {
   romm_download_dir?: string;
   romm_saves_auto_download?: boolean;
   recomp_saves_auto_sync?: boolean;
+  notify_updates?: boolean;
+  notify_jobs?: boolean;
+  notify_save_errors?: boolean;
   local_rom_dirs?: string[];
   cleanup_whitelist?: string[];
   setup_wizard_completed?: boolean;
@@ -564,6 +577,7 @@ const openRetrodeck = callable<
   { launched: boolean; kind: string; app_id: string; command: string[] }
 >("open_retrodeck");
 const getJob = callable<[string, boolean], Job | null>("get_job");
+const pollNotifications = callable<[], NotificationItem[]>("poll_notifications");
 const clearJobs = callable<[], { cleared: number }>("clear_jobs");
 const scanCleanup = callable<[], CleanupScan>("scan_cleanup");
 const startCleanup = callable<[], Job>("start_cleanup");
@@ -595,6 +609,7 @@ type SettingsSectionId =
   | "firmware"
   | "retrodeck"
   | "launcher"
+  | "notifications"
   | "advanced";
 const INSTALL_PAGE_SIZE = 100;
 const PLATFORM_LABELS: Record<string, string> = {
@@ -3390,6 +3405,7 @@ function initialSettingsSection(): SettingsSectionId | null {
       value === "firmware" ||
       value === "retrodeck" ||
       value === "launcher" ||
+      value === "notifications" ||
       value === "advanced"
     ) {
       return value;
@@ -5283,6 +5299,14 @@ function Content() {
       : launcher?.installed
         ? "Installed · finish setup"
         : "Not installed";
+    const notificationLabels = [
+      settings.notify_updates !== false ? "Updates" : "",
+      settings.notify_jobs !== false ? "Jobs" : "",
+      settings.notify_save_errors !== false ? "Save errors" : "",
+    ].filter(Boolean);
+    const notificationsSummary = notificationLabels.length
+      ? notificationLabels.join(" · ")
+      : "Off";
     const advancedSummary = `Version ${snapshot?.version ?? ""} · ${
       launcher?.roms_count ?? 0
     } ROMs`;
@@ -5298,6 +5322,7 @@ function Content() {
         {settingsNavRow("firmware", "Firmware & BIOS", firmwareSummary)}
         {settingsNavRow("retrodeck", "RetroDECK", retrodeckSummary)}
         {settingsNavRow("launcher", "RecompLauncher", launcherSummary)}
+        {settingsNavRow("notifications", "Notifications", notificationsSummary)}
         {settingsNavRow("advanced", "Advanced & library", advancedSummary)}
       </PanelSection>
     );
@@ -5811,6 +5836,53 @@ function Content() {
         </PanelSection>
       </Focusable>
     );
+  } else if (settingsSection === "notifications") {
+    settingsContent = (
+      <PanelSection title="Notifications">
+        {sectionBackRow}
+        <PanelSectionRow>
+          <div style={muted}>
+            Steam notifications for background changes and finished jobs.
+          </div>
+        </PanelSectionRow>
+        <PanelSectionRow>
+          <ToggleField
+            label="Recomp updates"
+            description="Notify once when installed recomps have a new release."
+            checked={settings.notify_updates !== false}
+            onChange={(value) =>
+              void withAction(async () => {
+                await saveSettings({ notify_updates: value });
+              })
+            }
+          />
+        </PanelSectionRow>
+        <PanelSectionRow>
+          <ToggleField
+            label="Finished jobs"
+            description="Notify when an install, update, rebuild or download finishes or fails while the menu is closed."
+            checked={settings.notify_jobs !== false}
+            onChange={(value) =>
+              void withAction(async () => {
+                await saveSettings({ notify_jobs: value });
+              })
+            }
+          />
+        </PanelSectionRow>
+        <PanelSectionRow>
+          <ToggleField
+            label="Save Sync problems"
+            description="Notify when automatic save upload or download fails."
+            checked={settings.notify_save_errors !== false}
+            onChange={(value) =>
+              void withAction(async () => {
+                await saveSettings({ notify_save_errors: value });
+              })
+            }
+          />
+        </PanelSectionRow>
+      </PanelSection>
+    );
   } else {
     const localInfo = snapshot?.local_roms;
     const dirs = localInfo?.dirs ?? snapshot?.settings.local_rom_dirs ?? [];
@@ -6168,9 +6240,69 @@ function Content() {
   );
 }
 
-export default definePlugin(() => ({
-  name: "RecompDeck",
-  titleView: <>RecompDeck</>,
-  content: <Content />,
-  icon: <FaSyncAlt />,
-}));
+let qamVisible = false;
+
+function QuickAccessVisibility() {
+  const visible = useQuickAccessVisible();
+  useEffect(() => {
+    qamVisible = Boolean(visible);
+    return () => {
+      qamVisible = false;
+    };
+  }, [visible]);
+  return null;
+}
+
+function AppContent() {
+  return (
+    <>
+      <QuickAccessVisibility />
+      <Content />
+    </>
+  );
+}
+
+export default definePlugin(() => {
+  let stopped = false;
+  let polling = false;
+  const showNotifications = async () => {
+    if (stopped || polling) return;
+    polling = true;
+    try {
+      const items = await pollNotifications();
+      if (!stopped && Array.isArray(items) && toaster && typeof toaster.toast === "function") {
+        for (const item of items) {
+          if (!item || !item.title) continue;
+          if (item.category === "job" && qamVisible) continue;
+          try {
+            toaster.toast({
+              title: item.title,
+              body: item.body || "",
+              critical: Boolean(item.critical),
+              duration: item.critical ? 10000 : 6000,
+            });
+          } catch {
+            /* ignore toast failures */
+          }
+        }
+      }
+    } catch {
+      /* next poll retries */
+    } finally {
+      polling = false;
+    }
+  };
+  const initialTimer = window.setTimeout(() => void showNotifications(), 2500);
+  const interval = window.setInterval(() => void showNotifications(), 10000);
+  return {
+    name: "RecompDeck",
+    titleView: <>RecompDeck</>,
+    content: <AppContent />,
+    icon: <FaSyncAlt />,
+    onDismount() {
+      stopped = true;
+      window.clearTimeout(initialTimer);
+      window.clearInterval(interval);
+    },
+  };
+});

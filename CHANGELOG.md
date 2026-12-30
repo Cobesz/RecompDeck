@@ -1,5 +1,11 @@
 # Changelog
 
+## v0.8.1 — Include Notifications UI and toast polling in the build
+
+- Include the Notifications settings section and frontend toast polling that
+  were accidentally left out of the v0.8.0 source commit, while keeping the
+  backend notification logic, clean ROM titles and deduplication unchanged.
+
 ## v0.8.0 — Cleaner ROM titles and Steam notifications
 
 - Hide common ROM filename tags such as `(U)`, `(USA)`, `(V1.1)`, `(Rev 1)` and
