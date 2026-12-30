@@ -14,7 +14,7 @@ from pathlib import Path
 from typing import Any, Callable, Optional
 
 from . import __version__
-from . import dumpcheck, roms
+from . import checksums, dumpcheck, roms
 from .archives import extract_release_archive
 from .disc_extract import extract_disc
 from .errors import (
@@ -272,6 +272,106 @@ def _merge_prepare_opts(
     return out
 
 
+def _validate_required_prepare_options(profile: Optional[Profile], prepare_opts: Optional[dict[str, bool]]) -> None:
+    if profile is None:
+        return
+    missing = profile.missing_required_options(prepare_opts or {}, os_name="linux")
+    if missing:
+        labels = ", ".join(f'"{option.label}"' for option in missing)
+        verb = "is" if len(missing) == 1 else "are"
+        raise SetupError(f"Turn on {labels} to set this game up; required setup option(s) {verb} not enabled.")
+
+
+def _copy_missing_entry(source: Path, dest: Path) -> None:
+    if source.is_dir():
+        if dest.exists() and not dest.is_dir():
+            raise SetupError(f"Could not place '{source.name}': a file is in the way.")
+        dest.mkdir(parents=True, exist_ok=True)
+        for child in source.iterdir():
+            _copy_missing_entry(child, dest / child.name)
+        return
+    if dest.exists() or dest.is_symlink():
+        return
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        os.link(source, dest)
+    except OSError:
+        shutil.copy2(source, dest, follow_symlinks=False)
+
+
+def _place_into_input(source: Path, install_dir: Path, spec, ctx) -> None:
+    """Place an input in ``into`` like RecompLauncher does before setup/play."""
+    into = spec.into.strip().replace("\\", "/").strip("/")
+    if into.startswith("/") or ":" in into or ".." in Path(into).parts:
+        raise SetupError(f"Invalid into folder for '{spec.label}' in recomplauncher.json.")
+    dest_dir = install_dir if not into or into == "." else install_dir / into
+    if not inside(dest_dir, install_dir):
+        raise SetupError(f"Invalid into folder for '{spec.label}' in recomplauncher.json.")
+    try:
+        if source.resolve() == dest_dir.resolve():
+            return
+    except OSError:
+        pass
+    if source.is_dir():
+        if dest_dir.exists() and not dest_dir.is_dir():
+            raise SetupError(f"Could not place '{spec.label}': the destination is not a folder.")
+        _copy_missing_entry(source, dest_dir)
+        return
+    if not source.is_file():
+        raise SetupError(f"The file for '{spec.label}' no longer exists.")
+    name = spec.name.strip() or source.name
+    if "/" in name or "\\" in name or name in (".", ".."):
+        raise SetupError(f"Invalid file name for '{spec.label}' in recomplauncher.json.")
+    dest_dir.mkdir(parents=True, exist_ok=True)
+    target = dest_dir / name
+    try:
+        if source.resolve() == target.resolve():
+            return
+    except OSError:
+        pass
+    if target.exists() or target.is_symlink():
+        if target.is_dir() and not target.is_symlink():
+            raise SetupError(f"Could not place '{spec.label}': a folder is in the way.")
+        return
+    try:
+        os.link(source, target)
+    except OSError:
+        shutil.copy2(source, target, follow_symlinks=False)
+
+
+def _store_shared_key(library_path: Optional[Path], spec, source: Path, ctx) -> None:
+    if spec.shared_key != "wiiu.common-key" or library_path is None:
+        return
+    try:
+        raw = source.read_bytes()
+    except OSError as exc:
+        raise SetupError(f"Could not read '{spec.label}': {exc}") from exc
+    if len(raw) > 1024 * 1024:
+        raise SetupError("The Wii U common key file is too large.")
+    ok = len(raw) == 16
+    if not ok:
+        try:
+            text = raw.decode("utf-8").strip()
+        except UnicodeDecodeError:
+            text = ""
+        ok = len(text) == 32 and all(ch in "0123456789abcdefABCDEF" for ch in text)
+    if not ok:
+        raise SetupError("The Wii U common key must be 16 bytes or 32 hexadecimal digits.")
+    target_dir = library_path.parent / "shared-keys" / "wiiu.common-key"
+    try:
+        target_dir.mkdir(parents=True, exist_ok=True)
+        os.chmod(target_dir, 0o700)
+        target = target_dir / "common.key"
+        tmp = target_dir / ".common.key.recompdeck-part"
+        tmp.write_bytes(raw)
+        os.chmod(tmp, 0o600)
+        os.replace(tmp, target)
+        if ctx is not None:
+            ctx.log("Stored the Wii U common key for RecompLauncher.")
+    except OSError as exc:
+        raise SetupError(f"Could not store the Wii U common key: {exc}") from exc
+
+
 def _validate_input(spec, path: Path, ctx) -> None:
     if not path.exists() and not path.is_symlink():
         raise SetupError(f"Input file '{spec.label}' no longer exists: {path}")
@@ -287,6 +387,12 @@ def _validate_input(spec, path: Path, ctx) -> None:
             raise SetupError(dump_result.error or f"Could not verify the ROM dump '{path.name}'.")
         if dump_result.matched is not None:
             ctx.log(f"Verified ROM dump: {dump_result.matched.name}.")
+    expected_sha256 = clean_sha256(spec.sha256)
+    if expected_sha256:
+        if not path.is_file():
+            raise SetupError(f"'{path.name}' is not the file this recomp expects.")
+        if checksums.sha256_file(path, cancel=getattr(ctx, "cancel_event", None)) != expected_sha256:
+            raise SetupError(f"'{path.name}' is not the update this recomp needs.")
     check = spec.check or {}
     ids = check.get("ids")
     if ids is not None:
@@ -949,6 +1055,7 @@ class InstallEngine:
         job_id: str,
         unpacked_from: Optional[dict[str, str]] = None,
     ) -> tuple[dict[str, str], dict[str, str]]:
+        _validate_required_prepare_options(profile, prepare_opts)
         main = profile.main_input()
         unpacked = {str(k): str(v) for k, v in (unpacked_from or {}).items()}
         paths_map = {k: Path(v) for k, v in setup_inputs.items() if isinstance(k, str) and isinstance(v, str)}
@@ -1033,6 +1140,20 @@ class InstallEngine:
                 unpacked[spec.id] = str(source)
                 input_paths[spec.id] = dest
                 ctx.check_cancel()
+        for spec in profile.inputs:
+            if spec.id not in active or spec.role == "runtime" or spec.shared:
+                continue
+            source = input_paths.get(spec.id)
+            if source is None:
+                selected = setup_inputs.get(spec.id)
+                if selected:
+                    source = Path(selected)
+            if source is None or not source.exists():
+                continue
+            if spec.shared_key == "wiiu.common-key":
+                _store_shared_key(self.library_path, spec, source, ctx)
+            if spec.into.strip() and not spec.extract and not spec.destination.strip():
+                _place_into_input(source, install_dir, spec, ctx)
         game_path: Optional[Path] = None
         if main is not None:
             game_path = input_paths.get(main.id)
@@ -1193,6 +1314,8 @@ class InstallEngine:
                 will_setup = any(setup_by_game.values())
             else:
                 will_setup = self._needs_setup_for_update(prev, profile, tag, setup_inputs)
+            if will_setup:
+                _validate_required_prepare_options(profile, prepare_opts)
             rec = self._entry_for_install(
                 recomp_id=recomp_id,
                 prev=prev,
@@ -1373,6 +1496,8 @@ class InstallEngine:
         merged_inputs.update(new_inputs)
         prepare_opts_value = _merge_prepare_opts(profile, prev.get("prepare_opts"), prepare_opts)
         will_setup = bool(scoped.needs_setup())
+        if will_setup:
+            _validate_required_prepare_options(profile, prepare_opts_value)
         tag = str(prev.get("tag") or "")
         rec = copy.deepcopy(prev)
         rec["setup_inputs"] = merged_inputs
@@ -1562,6 +1687,8 @@ class InstallEngine:
             if exe is None and profile is not None and profile.start is not None:
                 raise ReleaseError("The start program from recomplauncher.json was not found in the release.")
             will_setup = bool(active_profile is not None and active_profile.needs_setup())
+            if will_setup:
+                _validate_required_prepare_options(active_profile, prepare_opts_value)
             rec = self._entry_for_install(
                 recomp_id=app_id,
                 prev=None,

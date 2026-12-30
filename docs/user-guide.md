@@ -204,10 +204,13 @@ Select a game to expand it. The expanded view has two sections:
   against the downloaded file afterwards. A newly downloaded wrong ROM is not
   left behind.
 - Select a recomp to see its details, author/version, matched inputs and
-  `prepare.options` toggles. If several ROM matches exist, use **Change ROM**.
+  `prepare.options` toggles. Required setup options such as a compiler download
+  or accepted license are marked and must be enabled before the install button
+  unlocks. If several ROM matches exist, use **Change ROM**.
 - Missing required inputs are clearly marked. Key files (`prod.keys`,
   `title.keys`, `*.keys`, `*.key`, `keys.txt`) are found automatically in the
-  configured RecompLauncher ROM folders and RetroDECK's BIOS folder.
+  configured RecompLauncher ROM folders and RetroDECK's BIOS folder. The Wii U
+  common key is imported into RecompLauncher's shared key store as well.
 - **Install recomp & add to Steam** opens a confirmation dialog explaining that
   the recomp will be installed and added to Steam's **Non-Steam Games** tab.
   Choose **Cancel** to stop, or **Install** to continue.
@@ -222,10 +225,12 @@ Select a game to expand it. The expanded view has two sections:
   one game with one library entry and one Steam shortcut (for example Lost
   Odyssey's four discs). Profiles can use `destination` inputs; RecompDeck
   places the selected file in the install folder and can unpack the single
-  matching ROM from a `.zip` into that destination. GSRecomp has a built-in
-  compatibility profile that treats it as one game requiring The Broken Seal
-  and The Lost Age ROMs (`.gba` or a `.zip` containing one `.gba`), copying them
-  into its `ROMs/` folder and creating one shortcut.
+  matching ROM from a `.zip` into that destination. Profiles using
+  `into`/`name` also have their selected files or folders placed inside the
+  install folder before setup and play, matching RecompLauncher. GSRecomp has a
+  built-in compatibility profile that treats it as one game requiring The Broken
+  Seal and The Lost Age ROMs (`.gba` or a `.zip` containing one `.gba`), copying
+  them into its `ROMs/` folder and creating one shortcut.
 - RecompLauncher `games` packs with several distinct games show one option per
   pack game under the matching ROM row, with the game name on the card. Install
   one game first; each game gets its own parameters, save locations and Steam
@@ -240,8 +245,9 @@ Select a game to expand it. The expanded view has two sections:
   with progress and cancellation in **Activity**. After download the file is
   scanned as a local ROM, so it appears as a local match and does not need to be
   downloaded again. Size and available hashes (SHA-1, MD5 or CRC32) are checked,
-  including the ROM inside a `.zip` archive when RomM lists the inner ROM hash;
-  a matching existing file is reused, and a different existing file stops the
+  including the ROM inside a `.zip` archive when RomM lists the inner ROM hash
+  and RomM `archive_members` hashes for multi-member archive composites; a
+  matching existing file is reused, and a different existing file stops the
   install instead of being overwritten. Multi-file RomM entries, folders and
   disc descriptor sets (`.cue`/`.gdi`/`.m3u` that need sibling files) are marked
   as not downloadable yet.

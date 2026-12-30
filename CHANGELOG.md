@@ -1,5 +1,21 @@
 # Changelog
 
+## v0.7.4 — Support RecompLauncher Easy Install profiles and RomM archives
+
+- Support required `prepare.options` (including defaults, license acceptance,
+  OS/GPU filters and option arguments) instead of marking those recomps
+  Unsupported. Required options are marked in the QAM and must be enabled before
+  installation; Aionious Native, Forza Horizon Re:Imagined and other Easy
+  Install recomps now show as Easy Install.
+- Support `into`/`name` input placement before setup and play, legacy
+  `game.update` inputs, old per-game `switch.prod-keys`/`switch.title-keys`
+  shared fields and the shared Wii U common key (validated and imported into
+  RecompLauncher's `shared-keys` store). Unknown `games` input references in
+  catalog metadata no longer block profiles.
+- Verify RomM zip downloads against RomM's per-member `archive_members` hashes
+  when RomM stores a composite archive hash, fixing the GSRecomp SHA-1 mismatch
+  for zipped ROMs; existing verified downloads are still reused safely.
+
 ## v0.7.3 — Make RecompLauncher first-time setup open in Game Mode
 
 - Fix opening RecompLauncher from Decky in Steam Game Mode before onboarding:

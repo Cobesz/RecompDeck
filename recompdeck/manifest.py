@@ -53,6 +53,7 @@ class InputSpec:
     role: str = "game"
     optional: bool = False
     shared: str = ""
+    shared_key: str = ""
     formats: list[InputFormat] = field(default_factory=list)
     check: dict = field(default_factory=dict)
     dumps: list[dict] = field(default_factory=list)
@@ -276,7 +277,7 @@ class Profile:
     def needs_setup(self) -> bool:
         return (
             self.prepare is not None
-            or any(i.picked and (i.extract or i.destination) for i in self.inputs)
+            or any(i.picked and (i.extract or i.destination or i.into) for i in self.inputs)
         )
 
     def easy_setup(self) -> bool:
@@ -289,6 +290,24 @@ class Profile:
             and item.role in ("game", "disc")
             for item in self.inputs
         )
+
+    def missing_required_options(
+        self,
+        picked: Optional[dict[str, bool]] = None,
+        *,
+        os_name: str = "linux",
+        brands: Optional[set[str]] = None,
+    ) -> list[PrepareOption]:
+        """Required prepare.options on this system that are switched off."""
+        if self.prepare is None:
+            return []
+        brands = gpu_brands() if brands is None else brands
+        picked = picked if isinstance(picked, dict) else {}
+        return [
+            option
+            for option in self.prepare.options
+            if option.applies(os_name, brands) and option.required and not option.on(picked)
+        ]
 
     def install_blocker(self) -> Optional[str]:
         """Return why an install/profile is not supported by this version, or None."""
@@ -315,37 +334,18 @@ class Profile:
                 dest = item.destination.strip().replace("\\", "/")
                 if dest.startswith("/") or ".." in Path(dest).parts or not dest.strip("/"):
                     return f"Input '{item.id}' has an unsafe destination path."
-            if item is main:
-                if item.into.strip() and not item.extract:
-                    return "This recomp expects its file inside the install folder (into); this is not supported yet."
+            if item.into.strip():
+                into = item.into.strip().replace("\\", "/").strip("/")
+                if into.startswith("/") or ":" in into or ".." in Path(into).parts:
+                    return f"Input '{item.id}' has an unsafe into folder."
+            if item.name.strip():
+                name = item.name.strip()
+                if "/" in name or "\\" in name or name in (".", ".."):
+                    return f"Input '{item.id}' has an unsafe file name."
         if self.inputs and main is None:
             return "The profile has no main input (game or disc)."
-        if self.games:
-            known_inputs = {item.id for item in self.inputs}
-            for game in self.games:
-                for input_id in game.inputs:
-                    if input_id not in known_inputs:
-                        return f"Game '{game.name}' names unknown setup input '{input_id}'."
-                for arg in game.args:
-                    for placeholder in PLACEHOLDER_INPUT.findall(arg):
-                        if placeholder not in known_inputs:
-                            return f"Game '{game.name}' uses unknown setup input '{placeholder}'."
-                if not self.inputs and not game.args and self.start is None:
-                    return f"Game '{game.name}' has nothing to start."
-            if self.is_pack():
-                for group in self.game_groups():
-                    for game in group:
-                        scoped = self.scoped_for_game(game.id)
-                        game_main = scoped.main_input() if scoped is not None else None
-                        if game_main is not None:
-                            if game_main.into.strip() and not game_main.extract:
-                                return "This recomp expects its file inside the install folder (into); this is not supported yet."
-        if self.prepare is not None:
-            if not self.prepare.program:
-                return "The setup step does not name a program."
-            for option in self.prepare.options:
-                if option.required:
-                    return f"Setup option '{option.id}' is required; this is not supported yet."
+        if self.prepare is not None and not self.prepare.program:
+            return "The setup step does not name a program."
         return None
 
 
@@ -372,7 +372,7 @@ def _parse_formats(value: Any) -> list[InputFormat]:
 
 
 def _parse_input(raw: dict) -> InputSpec:
-    return InputSpec(
+    spec = InputSpec(
         id=str(raw.get("id") or ""),
         label=str(raw.get("label") or ""),
         role=str(raw.get("role") or "game"),
@@ -388,6 +388,33 @@ def _parse_input(raw: dict) -> InputSpec:
         sha256=str(raw.get("sha256") or ""),
         destination=str(raw.get("destination") or ""),
     )
+    return _normalize_shared_input(spec)
+
+
+SWITCH_SHARED_KEYS = ("switch.prod-keys", "switch.title-keys")
+WIIU_SHARED_KEY = "wiiu.common-key"
+
+
+def _normalize_shared_input(spec: InputSpec) -> InputSpec:
+    """Mirror RecompLauncher's handling of the legacy shared key values.
+
+    Switch keys stopped being shared: old manifests are read as a plain .keys
+    file picked for that game. The Wii U common key stays shared in
+    RecompLauncher; RecompDeck asks for that file per game and writes the
+    launcher's shared-keys copy so both launchers can rebuild the game.
+    """
+    if spec.role != "key":
+        return spec
+    if spec.shared in SWITCH_SHARED_KEYS:
+        spec.shared = ""
+        if not spec.formats:
+            spec.formats = [InputFormat(kind="file", extensions=["keys"])]
+    elif spec.shared == WIIU_SHARED_KEY:
+        spec.shared_key = WIIU_SHARED_KEY
+        spec.shared = ""
+        if not spec.formats:
+            spec.formats = [InputFormat(kind="file", extensions=["key", "keys", "txt"])]
+    return spec
 
 
 def _parse_prepare(raw: Any) -> Optional[PrepareSpec]:
@@ -541,8 +568,6 @@ def parse_profile(raw: Any) -> Profile:
             formats = [InputFormat(kind="file"), InputFormat(kind="folder")]
         else:
             formats = [InputFormat(kind="file")]
-        if isinstance(game.get("update"), dict):
-            raise UnsupportedProfile("The legacy game.update input is not supported.")
         inputs.append(
             InputSpec(
                 id="game",
@@ -557,6 +582,28 @@ def parse_profile(raw: Any) -> Profile:
                 extract=str(game.get("extract") or ""),
             )
         )
+        update = game.get("update")
+        if isinstance(update, dict) and not any(i.id == "update" for i in inputs):
+            accepts = str(update.get("accepts") or "").lower()
+            wants_file = not accepts or "file" in accepts
+            wants_folder = "folder" in accepts
+            update_formats: list[InputFormat] = []
+            if wants_file:
+                update_formats.append(InputFormat(kind="file"))
+            if wants_folder:
+                update_formats.append(InputFormat(kind="folder"))
+            inputs.append(
+                InputSpec(
+                    id="update",
+                    label=str(update.get("label") or "Your game update"),
+                    role="update",
+                    optional=bool(update.get("optional", False)),
+                    formats=update_formats,
+                    into=str(update.get("into") or ""),
+                    name=str(update.get("name") or ""),
+                    sha256=str(update.get("sha256") or ""),
+                )
+            )
     seen: set[str] = set()
     for item in inputs:
         if not item.id or item.id in seen:

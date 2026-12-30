@@ -875,6 +875,131 @@ print('progress 0.5 Building', flush=True)
         self.assertIn(str(target / "assets"), recorded)
         self.assertIn("prepare_opts", service.get_snapshot()["installed"][-1])
 
+    def test_install_required_prepare_option_and_into_input_placement(self):
+        script = """#!/usr/bin/env python3
+import os, sys
+with open(os.path.join(os.path.dirname(__file__), 'args.txt'), 'w') as f:
+    f.write('|'.join(sys.argv[1:]))
+with open(os.path.join(os.path.dirname(__file__), 'ran.ok'), 'w') as f:
+    f.write('ok')
+print('progress 0.5 Building', flush=True)
+"""
+        manifest = {
+            "format": 1,
+            "inputs": [
+                {
+                    "id": "game",
+                    "label": "Your ROM (.sfc)",
+                    "role": "game",
+                    "formats": [{"type": "file", "extensions": ["sfc"]}],
+                    "into": "assets",
+                    "name": "game.sfc",
+                }
+            ],
+            "prepare": {
+                "program": ["build.py"],
+                "args": ["--game={input:game}"],
+                "done": ["{install}/ran.ok"],
+                "options": [
+                    {"id": "zig", "label": "Zig compiler", "args": ["--fetch-zig"], "required": True},
+                    {
+                        "id": "vendor",
+                        "label": "Vendor SDK",
+                        "args": ["--accept-license"],
+                        "license": {"name": "Vendor license", "url": "https://example.invalid/license"},
+                        "required": True,
+                    },
+                    {"id": "windows_only", "label": "Windows tools", "os": ["windows"], "required": True},
+                ],
+            },
+            "start": {"program": ["game"]},
+        }
+        buf = io.BytesIO()
+        with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as zf:
+            def add(name, data, mode=0o644):
+                info = zipfile.ZipInfo(name)
+                info.external_attr = (stat.S_IFREG | mode) << 16
+                zf.writestr(info, data)
+            add("recomplauncher.json", json.dumps(manifest))
+            add("build.py", script, 0o755)
+            add("game", "#!/bin/sh\necho game\n", 0o755)
+        data = buf.getvalue()
+        asset = self.server.asset("RequiredOption-v1.0.0-linux-x64.zip", data)
+        self.server.catalog["apps"].append(
+            {
+                "id": "requiredoption",
+                "name": "Required Option",
+                "game": "Required Option",
+                "origin": "snes",
+                "repo": "acme/requiredoption",
+                "author": "Acme",
+                "systems": ["linux"],
+                "assets": {"linux": "RequiredOption-*-linux-x64.zip"},
+                "tag": "v1.0.0",
+                "version": "1.0.0",
+                "launcher": manifest,
+                "launcher_from": "release",
+            }
+        )
+        self.server.releases["acme/requiredoption"] = [
+            {
+                "tag_name": "v1.0.0",
+                "name": "Required Option 1.0.0",
+                "published_at": "2026-12-20T10:00:00Z",
+                "prerelease": False,
+                "draft": False,
+                "body": "",
+                "assets": [asset],
+            }
+        ]
+        rom = self.roms_dir / "Required Option (USA).sfc"
+        rom.write_bytes(b"REQUIRED-OPTION-ROM")
+        lib = json.loads((self.data_dir / "library.json").read_text())
+        lib["roms"].append(
+            {"path": str(rom), "system": "snes", "title": "Required Option (USA)", "region": "US", "size": rom.stat().st_size}
+        )
+        (self.data_dir / "library.json").write_text(json.dumps(lib))
+        service = self.make_service()
+        snap = service.refresh()
+        cand = next(c for c in snap["candidates"] if c["id"] == "requiredoption")
+        self.assertTrue(cand["supported"], cand.get("unsupported_reason"))
+        self.assertTrue(cand["easy_install"])
+        options = {o["id"]: o for o in cand["prepare_options"]}
+        self.assertEqual(set(options), {"zig", "vendor"})
+        self.assertTrue(options["zig"]["required"])
+        self.assertTrue(options["zig"]["default"])
+        self.assertTrue(options["vendor"]["required"])
+        self.assertFalse(options["vendor"]["default"])
+        # Required options must be on before setup starts.
+        job = service.start_install(
+            "requiredoption",
+            str(rom),
+            prepare_opts={"zig": True, "vendor": False},
+        )
+        failed = self.wait_job(service, job["id"])
+        self.assertEqual(failed["state"], "error", failed)
+        self.assertIn("Turn on", failed["error"])
+        self.assertIn("Vendor SDK", failed["error"])
+        self.assertFalse((self.lib_dir / "requiredoption").exists())
+        # With the required option enabled, setup runs with the option args and places the input.
+        job = service.start_install(
+            "requiredoption",
+            str(rom),
+            prepare_opts={"zig": True, "vendor": True},
+        )
+        done = self.wait_job(service, job["id"])
+        self.assertEqual(done["state"], "done", done)
+        lib = json.loads((self.data_dir / "library.json").read_text())
+        entry = lib["installed"]["requiredoption"]
+        target = Path(entry["path"])
+        self.assertEqual(entry["prepare_opts"], {"zig": True, "vendor": True})
+        self.assertEqual((target / "assets" / "game.sfc").read_bytes(), b"REQUIRED-OPTION-ROM")
+        args = (target / "args.txt").read_text().split("|")
+        self.assertIn("--fetch-zig", args)
+        self.assertIn("--accept-license", args)
+        self.assertNotIn("--windows", args)
+        self.assertEqual(entry["set_up"], "v1.0.0")
+
     def test_add_existing_installed_recomp_to_steam(self):
         service = self.make_service()
         service.refresh()

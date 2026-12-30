@@ -67,6 +67,28 @@ def _detail_hashes(rom: dict[str, Any], file_name: str) -> dict[str, str]:
     return out
 
 
+def _detail_files(rom: dict[str, Any], file_name: str) -> list[dict[str, Any]]:
+    files = rom.get("files")
+    if isinstance(files, dict):
+        files = [files]
+    if not isinstance(files, list):
+        return []
+    matching = [
+        item for item in files if isinstance(item, dict) and item.get("file_name") == file_name
+    ]
+    return matching or [item for item in files if isinstance(item, dict)]
+
+
+def _detail_archive_members(rom: dict[str, Any], file_name: str) -> list[dict[str, Any]]:
+    for item in _detail_files(rom, file_name):
+        if item.get("file_name") not in (None, file_name):
+            continue
+        members = item.get("archive_members")
+        if isinstance(members, list):
+            return [member for member in members if isinstance(member, dict)]
+    return []
+
+
 def _detail_size(rom: dict[str, Any], file_name: str, default: int = 0) -> int:
     files = rom.get("files")
     if isinstance(files, list):
@@ -154,19 +176,126 @@ def _zip_matches_expected(
     return False
 
 
-def _file_matches_expected(local: Path, expected: dict[str, str], cancel=None) -> bool:
-    if not expected:
-        return True
-    got = _file_hashes(local, cancel=cancel)
-    if _hashes_match(got, expected):
-        return True
-    return _zip_matches_expected(local, expected, cancel=cancel)
+def _zip_name(value: str) -> str:
+    parts = [part for part in str(value).replace("\\", "/").split("/") if part not in ("", ".")]
+    return "/".join(parts)
 
 
-def _check_hashes(local: Path, expected: dict[str, str], cancel=None) -> None:
+def _member_hashes(member: dict[str, Any]) -> dict[str, str]:
+    out: dict[str, str] = {}
+    for key, fields in (
+        ("crc32", ("crc_hash", "crc32")),
+        ("md5", ("md5_hash", "md5")),
+        ("sha1", ("sha1_hash", "sha1")),
+    ):
+        for field in fields:
+            value = member.get(field)
+            if isinstance(value, str) and value.strip():
+                out[key] = value.strip().lower()
+                break
+    return out
+
+
+def _zip_matches_members(
+    local: Path,
+    members: list[dict[str, Any]],
+    cancel=None,
+) -> bool:
+    """Verify a zip against RomM's per-member hashes (archives are hashed as a composite)."""
+    name_low = local.name.lower()
+    if not (name_low.endswith(".zip") or ".zip." in name_low):
+        return False
+    expected: list[tuple[str, int, dict[str, str]]] = []
+    for member in members:
+        name = _zip_name(str(member.get("name") or member.get("file_name") or ""))
+        hashes = _member_hashes(member)
+        if not name or not hashes:
+            continue
+        try:
+            size = max(0, int(member.get("size") or member.get("file_size_bytes") or 0))
+        except (TypeError, ValueError):
+            size = 0
+        expected.append((name, size, hashes))
     if not expected:
+        return False
+    max_entries = 512
+    max_uncompressed = 8 * 1024 * 1024 * 1024
+    try:
+        with zipfile.ZipFile(local, "r") as archive:
+            infos = [info for info in archive.infolist() if not info.is_dir()]
+            if len(infos) > max_entries:
+                return False
+            by_name: dict[str, list[zipfile.ZipInfo]] = {}
+            for info in infos:
+                by_name.setdefault(_zip_name(info.filename).lower(), []).append(info)
+            used: set[int] = set()
+            total = 0
+            for name, size, hashes in expected:
+                candidates = [info for info in by_name.get(name.lower(), []) if id(info) not in used]
+                if not candidates:
+                    return False
+                info = candidates[0]
+                used.add(id(info))
+                if size and int(info.file_size or 0) != size:
+                    return False
+                if info.flag_bits & 0x1:  # encrypted
+                    return False
+                total += max(0, int(info.file_size or 0))
+                if total > max_uncompressed:
+                    return False
+                sha1 = hashlib.sha1()
+                md5 = hashlib.md5()
+                crc = 0
+                with archive.open(info, "r") as handle:
+                    while True:
+                        if cancel is not None and cancel.is_set():
+                            raise Cancelled("Download cancelled.")
+                        chunk = handle.read(1024 * 1024)
+                        if not chunk:
+                            break
+                        sha1.update(chunk)
+                        md5.update(chunk)
+                        crc = zlib.crc32(chunk, crc)
+                got = {
+                    "sha1": sha1.hexdigest().lower(),
+                    "md5": md5.hexdigest().lower(),
+                    "crc32": f"{crc & 0xFFFFFFFF:08x}",
+                }
+                if not _hashes_match(got, hashes):
+                    return False
+            return True
+    except (OSError, zipfile.BadZipFile, RuntimeError):
+        return False
+
+
+def _file_matches_expected(
+    local: Path,
+    expected: dict[str, str],
+    cancel=None,
+    archive_members: Optional[list[dict[str, Any]]] = None,
+) -> bool:
+    if expected:
+        got = _file_hashes(local, cancel=cancel)
+        if _hashes_match(got, expected):
+            return True
+        if _zip_matches_expected(local, expected, cancel=cancel):
+            return True
+    if archive_members and _zip_matches_members(local, archive_members, cancel=cancel):
+        return True
+    return not expected and not archive_members
+
+
+def _check_hashes(
+    local: Path,
+    expected: dict[str, str],
+    cancel=None,
+    archive_members: Optional[list[dict[str, Any]]] = None,
+) -> None:
+    if not expected and not archive_members:
         return
-    if _file_matches_expected(local, expected, cancel=cancel):
+    if _file_matches_expected(
+        local, expected, cancel=cancel, archive_members=archive_members
+    ):
         return
     for algo in ("sha1", "md5", "crc32"):
         want = expected.get(algo)
@@ -235,6 +364,7 @@ def download_rom_path(
     target = dest_dir / file_name
     expected_size = _detail_size(detail, file_name)
     expected_hashes = _detail_hashes(detail, file_name)
+    archive_members = _detail_archive_members(detail, file_name)
     if target.exists() or target.is_symlink():
         if target.is_symlink() or not target.is_file():
             raise RommDownloadError(
@@ -243,8 +373,10 @@ def download_rom_path(
         try:
             same_size = not expected_size or target.stat().st_size == expected_size
             verified = False
-            if same_size and expected_hashes:
-                verified = _file_matches_expected(target, expected_hashes)
+            if same_size and (expected_hashes or archive_members):
+                verified = _file_matches_expected(
+                    target, expected_hashes, archive_members=archive_members
+                )
             elif same_size and expected_size:
                 verified = True
             if verified:
@@ -282,7 +414,9 @@ def download_rom_path(
                 f"The downloaded ROM is incomplete ({got_size} of {expected_size} bytes). "
                 "The file was not kept."
             )
-        _check_hashes(part, expected_hashes, cancel=cancel)
+        _check_hashes(
+            part, expected_hashes, cancel=cancel, archive_members=archive_members
+        )
         try:
             os.replace(part, target)
         except OSError as exc:

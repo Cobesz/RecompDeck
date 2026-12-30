@@ -77,7 +77,10 @@ heading agree; add `--tag <tag>` to verify a release tag as well.
 5. Release files are replaced through `FileTransaction`, with rollback if any
    step fails. User files such as saves and `recompdata/` are preserved.
 6. `library.json` is updated atomically with a backup, preserving unknown fields.
-7. If the profile needs setup, `run_prepare` runs the release's program with
+7. If the profile needs setup, RecompDeck places active `into`/`name` and
+   `destination` inputs, imports the Wii U common key into RecompLauncher's
+   `shared-keys` store when applicable, rejects unticked required
+   `prepare.options`, then `run_prepare` runs the release's program with
    controlled arguments/environment, progress parsing, `done` checks and process
    group cancellation. `prepare.options` and input matches are persisted as
    `prepare_opts` and `setup_inputs`.
@@ -161,8 +164,9 @@ again by the install engine.
 During `RecompService.start_install`, any `romm://` input is downloaded before
 `InstallEngine.install` runs. `romm_downloads.download_rom_path` fetches the ROM
 detail, rejects multi-file/folder/disc-descriptor entries and unsafe names,
-writes to a `.recompdeck-part` file, verifies expected size and available hashes,
-and renames atomically into place; it reuses an already matching file and
+writes to a `.recompdeck-part` file, verifies expected size and available hashes
+(including single-member inner hashes and RomM `archive_members` per-member
+hashes for composite archive hashes), and renames atomically into place; it reuses an already matching file and
 refuses to overwrite a different one. The existing serial `JobManager` reports
 the `download` phase and cancellation; downloaded file paths replace virtual
 paths before the existing validation and setup steps.

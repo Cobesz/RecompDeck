@@ -4485,6 +4485,9 @@ function Content() {
                               for (const option of prepareOptions) {
                                 prepareOpts[option.id] = prepareValue(option);
                               }
+                              const missingRequiredOptions = prepareOptions.filter(
+                                (option) => option.required && !prepareValue(option),
+                              );
                               const mainInput = candidateInputs[0];
                               const mainPath = mainInput
                                 ? chosenFor(mainInput)
@@ -4497,6 +4500,7 @@ function Content() {
                                 busy ||
                                 !candidate.supported ||
                                 missingRequired ||
+                                missingRequiredOptions.length > 0 ||
                                 !launcherReady ||
                                 launcherBlocked ||
                                 activeJobs.length > 0;
@@ -4654,6 +4658,13 @@ function Content() {
                                       />
                                     );
                                   })}
+                                  {candidate.supported && missingRequiredOptions.length > 0 && (
+                                    <div style={{ ...warningStyle, marginTop: 6 }}>
+                                      Turn on{" "}
+                                      {missingRequiredOptions.map((option) => option.label).join(", ")} to
+                                      set this game up.
+                                    </div>
+                                  )}
                                   {candidate.supported && !candidate.easy_install && (
                                     <div style={{ ...warningStyle, marginTop: 6 }}>
                                       Manual install: its launcher may ask for files afterwards.

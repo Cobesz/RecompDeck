@@ -83,13 +83,22 @@ RecompDeck reads the open `recomplauncher.json` format and supports:
   pack game can be added later to the same installed release without downloading
   it again.
 - Input placement with `destination` (including safely unpacking the single
-  matching ROM from a `.zip` when the destination is a ROM file).
+  matching ROM from a `.zip` when the destination is a ROM file) and with
+  `into`/`name` (placing files or folders inside the install folder before setup
+  and play, as RecompLauncher does, including legacy `game.update` inputs).
 - Key inputs discovered in RecompLauncher's configured ROM folders
-  (`prod.keys`, `title.keys`, `*.keys`, `*.key`, `keys.txt`).
+  (`prod.keys`, `title.keys`, `*.keys`, `*.key`, `keys.txt`). Legacy
+  `shared: "switch.prod-keys"` / `"switch.title-keys"` inputs are read as
+  per-game `.keys` files like RecompLauncher now does; the shared Wii U common
+  key is validated and copied into RecompLauncher's `shared-keys` store so both
+  launchers can rebuild the game.
 - `requires` dependencies and profile validation checks such as IDs, file names,
-  N64 codes and `.nup` build IDs where provided.
+  N64 codes, update SHA-256 and `.nup` build IDs where provided.
 - An optional `prepare` step with placeholders, environment variables, progress
-  output, cancellation, `done` checks and `prepare.options` toggles.
+  output, cancellation, `done` checks and `prepare.options` toggles, including
+  required options, defaults, OS/GPU filters and license acceptance. The QAM
+  disables installation until applicable required options are enabled, and the
+  chosen option arguments are passed to the setup step.
 - `extract: "xdvdfs"` and `extract: "iso9660"` inputs, including an optional
   `into` folder and `check.file` verification.
 - Start program detection from `start`, an existing `exe`, `AppRun`, or common
@@ -150,11 +159,8 @@ first-time game build and cartridge selection.
   the one-time setup in Desktop Mode and return to Game Mode.
 - Windows/Proton builds are not updated.
 - Local builds and pinned recomps are not updated.
-- Profiles with a shared Wii U common key are not supported.
 - Profiles with a required runtime download (for example NVIDIA DLSS) are not
   supported.
-- Main input placement using `into` without `extract` is not supported.
-- Required `prepare.options` (`required: true`) are not supported.
 - `library.json` formats other than 4 are shown in read-only mode.
 - RecompLauncher onboarding cannot be completed headlessly; its welcome screens
   must be completed once in the RecompLauncher window. RetroDECK's first-run
@@ -243,7 +249,8 @@ first-time game build and cartridge selection.
   a given filename; it does not create a missing BIOS root whose parent drive is
   absent.
 - DLC, update and multi-disc inputs work through RecompLauncher profiles from
-  local files and single-file RomM ROM matches. Multi-file RomM packages/folders
+  local files and single-file RomM ROM matches, including `.zip` archives whose
+  RomM hashes are composite/per-member hashes. Multi-file RomM packages/folders
   and disc descriptor sets are still not downloaded. Key inputs are discovered in
   RecompLauncher's configured ROM folders and RetroDECK's BIOS folder; RomM
   firmware files downloaded there can be used as key inputs.

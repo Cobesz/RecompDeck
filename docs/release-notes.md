@@ -1,9 +1,10 @@
-RecompLauncher's first-time setup can now open directly in Steam Game Mode.
+Recomps that RecompLauncher marks Easy Install no longer show as Unsupported in RecompDeck.
 
 ## What's changed
 
-- Fixed opening RecompLauncher from Decky before its welcome setup: in Game Mode it is launched through XWayland with its safe renderer, with Decky runtime library variables stripped, and its window is raised over Steam with `xdotool` (or `wmctrl`). After the one-time setup, opening it from Decky in Game Mode requests RecompLauncher's Big Picture mode.
-- Game Mode detection now prefers the active gamescope socket, reads SteamOS's `gamescope-environment` display/auth values, and exports the gamescope environment RecompLauncher expects.
-- Added a clear note in setup and Settings with the Desktop Mode fallback if a Game Mode session still hides the setup window.
+- Required `prepare.options` now work with their defaults, license toggles and OS/GPU filters; the QAM requires them before installing.
+- `into`/`name` input placement, legacy `game.update`, old per-game Switch key fields and the shared Wii U common key are supported.
+- RomM zip downloads verify composite archive hashes using RomM's member metadata, fixing the GSRecomp SHA-1 checksum error for zipped ROMs.
+- Easy Install detection now matches RecompLauncher more closely while preserving each game's files and library.
 
-Install or update the plugin ZIP from **Assets** (not **Source code**), through Decky Loader. See the [user guide](user-guide.md) for setup and usage.
+Install or update the plugin ZIP from **Assets** (not **Source code**), through Decky Loader. See the [user guide](user-guide.md) for setup and usage. RecompLauncher remains required and existing library data is unchanged.

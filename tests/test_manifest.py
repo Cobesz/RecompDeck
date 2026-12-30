@@ -2,8 +2,8 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from recompdeck import manifest
-from recompdeck.errors import UnsupportedProfile
+from recompdeck import install_engine, manifest
+from recompdeck.errors import SetupError, UnsupportedProfile
 
 
 class ManifestTests(unittest.TestCase):
@@ -177,7 +177,22 @@ class ManifestTests(unittest.TestCase):
                 {"id": "key", "label": "Common key", "role": "key", "shared": "wiiu.common-key"},
             ],
         }
-        self.assertIn("shared key", manifest.parse_profile(shared_raw).install_blocker())
+        shared_profile = manifest.parse_profile(shared_raw)
+        self.assertIsNone(shared_profile.install_blocker())
+        key_spec = shared_profile.input("key")
+        self.assertTrue(key_spec.picked)
+        self.assertEqual(key_spec.shared_key, "wiiu.common-key")
+        self.assertEqual(key_spec.formats[0].extensions, ["key", "keys", "txt"])
+        unknown_shared = manifest.parse_profile(
+            {
+                "format": 1,
+                "inputs": [
+                    {"id": "game", "label": "Game", "role": "game", "formats": [{"type": "file", "extensions": ["iso"]}]},
+                    {"id": "key", "label": "Key", "role": "key", "shared": "unknown.keys"},
+                ],
+            }
+        )
+        self.assertIn("shared key", unknown_shared.install_blocker())
 
     def test_options_default_and_license(self):
         raw = {
@@ -261,7 +276,8 @@ class ManifestTests(unittest.TestCase):
             ],
             "start": {"program": ["game"]},
         }
-        self.assertIn("unknown setup input", manifest.parse_profile(bad).install_blocker())
+        # Unknown game input references in catalog metadata do not block the profile.
+        self.assertIsNone(manifest.parse_profile(bad).install_blocker())
 
     def test_destination_input_is_supported(self):
         p = manifest.parse_profile(
@@ -295,6 +311,174 @@ class ManifestTests(unittest.TestCase):
             }
         )
         self.assertIn("unsafe destination", unsafe.install_blocker())
+
+    def test_required_prepare_options_are_supported_and_validated(self):
+        raw = {
+            "format": 1,
+            "inputs": [
+                {"id": "game", "label": "Game", "role": "game", "formats": [{"type": "file", "extensions": ["nup"]}]}
+            ],
+            "prepare": {
+                "program": ["build.sh"],
+                "options": [
+                    {"id": "zig", "label": "Zig compiler", "args": ["--fetch-zig"], "required": True},
+                    {
+                        "id": "sdk",
+                        "label": "Vendor SDK",
+                        "args": ["--accept-license"],
+                        "license": {"name": "Vendor license", "url": "https://example.invalid"},
+                        "required": True,
+                    },
+                    {"id": "windows_only", "label": "Windows tools", "os": ["windows"], "required": True},
+                ],
+            },
+            "start": {"program": ["game"]},
+        }
+        p = manifest.parse_profile(raw)
+        self.assertIsNone(p.install_blocker())
+        self.assertTrue(p.easy_setup())
+        self.assertEqual([o.id for o in p.missing_required_options({})], ["sdk"])
+        self.assertEqual(
+            [o.id for o in p.missing_required_options({"zig": True, "sdk": True})], []
+        )
+        self.assertEqual([o.id for o in p.missing_required_options({"zig": False, "sdk": True})], ["zig"])
+        public = {o["id"]: o for o in manifest.prepare_options_public(p, os_name="linux", brands=set())}
+        self.assertEqual(set(public), {"zig", "sdk"})
+        self.assertTrue(public["zig"]["default"])
+        self.assertTrue(public["zig"]["required"])
+        self.assertFalse(public["sdk"]["default"])
+        self.assertTrue(public["sdk"]["required"])
+        self.assertEqual(
+            manifest.option_args(p.prepare, {}, os_name="linux", brands=set()), ["--fetch-zig"]
+        )
+
+    def test_into_input_is_supported_and_validated(self):
+        p = manifest.parse_profile(
+            {
+                "format": 1,
+                "inputs": [
+                    {
+                        "id": "game",
+                        "label": "Game",
+                        "role": "game",
+                        "formats": [{"type": "file", "extensions": ["z64"]}],
+                        "into": "assets",
+                        "name": "game.z64",
+                    }
+                ],
+                "start": {"program": ["game"]},
+            }
+        )
+        self.assertIsNone(p.install_blocker())
+        self.assertTrue(p.needs_setup())
+        self.assertTrue(p.easy_setup())
+        unsafe_into = manifest.parse_profile(
+            {
+                "format": 1,
+                "inputs": [
+                    {
+                        "id": "game",
+                        "label": "Game",
+                        "role": "game",
+                        "formats": [{"type": "file", "extensions": ["z64"]}],
+                        "into": "../escape",
+                    }
+                ],
+                "start": {"program": ["game"]},
+            }
+        )
+        self.assertIn("unsafe into", unsafe_into.install_blocker())
+        unsafe_name = manifest.parse_profile(
+            {
+                "format": 1,
+                "inputs": [
+                    {
+                        "id": "game",
+                        "label": "Game",
+                        "role": "game",
+                        "formats": [{"type": "file", "extensions": ["z64"]}],
+                        "name": "a/b.z64",
+                    }
+                ],
+                "start": {"program": ["game"]},
+            }
+        )
+        self.assertIn("unsafe file name", unsafe_name.install_blocker())
+
+    def test_legacy_shared_switch_keys_and_game_update_are_supported(self):
+        p = manifest.parse_profile(
+            {
+                "format": 1,
+                "inputs": [
+                    {"id": "game", "label": "Game", "role": "game", "formats": [{"type": "file", "extensions": ["nsp"]}]},
+                    {"id": "keys", "label": "Your prod.keys", "role": "key", "shared": "switch.prod-keys"},
+                ],
+                "start": {"program": ["game"]},
+            }
+        )
+        self.assertIsNone(p.install_blocker())
+        self.assertTrue(p.easy_setup())
+        key = p.input("keys")
+        self.assertTrue(key.picked)
+        self.assertEqual(key.shared, "")
+        self.assertEqual(key.formats[0].extensions, ["keys"])
+
+        legacy = manifest.parse_profile(
+            {
+                "format": 1,
+                "game": {
+                    "kind": "iso",
+                    "label": "Your disc",
+                    "update": {
+                        "into": "update",
+                        "label": "Your update",
+                        "accepts": "file",
+                        "optional": True,
+                        "name": "update.bin",
+                        "sha256": "a" * 64,
+                    },
+                },
+                "start": {"program": ["game"]},
+            }
+        )
+        self.assertIsNone(legacy.install_blocker())
+        self.assertTrue(legacy.easy_setup())
+        update = legacy.input("update")
+        self.assertIsNotNone(update)
+        self.assertEqual(update.role, "update")
+        self.assertTrue(update.optional)
+        self.assertEqual(update.into, "update")
+        self.assertEqual(update.name, "update.bin")
+        self.assertEqual(update.sha256, "a" * 64)
+
+    def test_wiiu_common_key_is_validated_and_stored_for_recomp_launcher(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            library = root / "data" / "library.json"
+            library.parent.mkdir(parents=True)
+            spec = manifest.parse_profile(
+                {
+                    "format": 1,
+                    "inputs": [
+                        {"id": "common", "label": "Wii U common key", "role": "key", "shared": "wiiu.common-key"}
+                    ],
+                }
+            ).input("common")
+            assert spec is not None
+            good = root / "common.key"
+            good.write_bytes(bytes(range(16)))
+            install_engine._store_shared_key(library, spec, good, None)
+            stored = library.parent / "shared-keys" / "wiiu.common-key" / "common.key"
+            self.assertEqual(stored.read_bytes(), bytes(range(16)))
+            hex_key = root / "common.txt"
+            hex_key.write_text("00112233445566778899aabbccddeeff\n", encoding="utf-8")
+            install_engine._store_shared_key(library, spec, hex_key, None)
+            self.assertEqual(stored.read_bytes(), hex_key.read_bytes())
+            bad = root / "bad.key"
+            bad.write_text("not a key", encoding="utf-8")
+            with self.assertRaises(SetupError) as ctx:
+                install_engine._store_shared_key(library, spec, bad, None)
+            self.assertIn("16 bytes or 32 hexadecimal", str(ctx.exception))
 
     def test_invalid_format_rejected(self):
         with self.assertRaises(UnsupportedProfile):

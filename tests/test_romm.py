@@ -476,6 +476,103 @@ class DownloadTests(unittest.TestCase):
         self.assertEqual(len(self.content_requests()), downloads_before)
         self.assertTrue(any("Using existing" in line for line in logs))
 
+    def test_zip_download_verifies_romm_archive_members_and_reuses_existing_zip(self):
+        inner = b"multi-member-gba-rom" * 500
+        readme = b"readme text" * 20
+        buf = io.BytesIO()
+        with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as archive:
+            archive.writestr("Game (USA).gba", inner)
+            archive.writestr("readme.txt", readme)
+        archive_bytes = buf.getvalue()
+        rom = self.server.add_rom(
+            10,
+            name="Game",
+            fs_name="Game (USA).zip",
+            platform_id=1,
+            data=archive_bytes,
+        )
+        # RomM stores a composite archive hash plus per-member hashes. The composite
+        # does not match any single member or the raw archive.
+        composite = hashlib.sha1(inner + readme).hexdigest()
+        members = [
+            {
+                "name": "Game (USA).gba",
+                "size": len(inner),
+                **{
+                    "crc_hash": rom_hashes(inner)["crc_hash"],
+                    "md5_hash": rom_hashes(inner)["md5_hash"],
+                    "sha1_hash": rom_hashes(inner)["sha1_hash"],
+                },
+            },
+            {
+                "name": "readme.txt",
+                "size": len(readme),
+                **{
+                    "crc_hash": rom_hashes(readme)["crc_hash"],
+                    "md5_hash": rom_hashes(readme)["md5_hash"],
+                    "sha1_hash": rom_hashes(readme)["sha1_hash"],
+                },
+            },
+        ]
+        rom["sha1_hash"] = composite
+        rom["md5_hash"] = "0" * 32
+        rom["crc_hash"] = "0" * 8
+        rom["files"] = [
+            {
+                "file_name": "Game (USA).zip",
+                "file_size_bytes": len(archive_bytes),
+                "crc_hash": "0" * 8,
+                "md5_hash": "0" * 32,
+                "sha1_hash": composite,
+                "archive_members": members,
+            }
+        ]
+        path = romm_downloads.download_rom_path(
+            self.client, "romm://10/Game (USA).zip", self.dest
+        )
+        self.assertEqual(path, self.dest / "Game (USA).zip")
+        self.assertEqual(path.read_bytes(), archive_bytes)
+        downloads_before = len(self.content_requests())
+        logs = []
+        reused = romm_downloads.download_rom_path(
+            self.client, "romm://10/Game (USA).zip", self.dest, log=logs.append
+        )
+        self.assertEqual(reused, path)
+        self.assertEqual(len(self.content_requests()), downloads_before)
+        self.assertTrue(any("Using existing" in line for line in logs))
+
+    def test_zip_archive_member_hash_mismatch_is_rejected(self):
+        inner = b"member-data" * 100
+        buf = io.BytesIO()
+        with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as archive:
+            archive.writestr("Game (USA).gba", inner)
+        archive_bytes = buf.getvalue()
+        rom = self.server.add_rom(
+            10, name="Game", fs_name="Game (USA).zip", platform_id=1, data=archive_bytes
+        )
+        rom["sha1_hash"] = "0" * 40
+        rom["md5_hash"] = "0" * 32
+        rom["crc_hash"] = "0" * 8
+        rom["files"] = [
+            {
+                "file_name": "Game (USA).zip",
+                "file_size_bytes": len(archive_bytes),
+                "sha1_hash": "0" * 40,
+                "archive_members": [
+                    {
+                        "name": "Game (USA).gba",
+                        "size": len(inner),
+                        "sha1_hash": "f" * 40,
+                    }
+                ],
+            }
+        ]
+        with self.assertRaises(RommDownloadError) as ctx:
+            romm_downloads.download_rom_path(self.client, "romm://10/Game (USA).zip", self.dest)
+        self.assertIn("SHA1", str(ctx.exception))
+        self.assertFalse((self.dest / "Game (USA).zip").exists())
+        self.assertEqual(list(self.dest.glob(".*recompdeck-part")), [])
+
     def test_hash_mismatch_removes_partial_and_no_target(self):
         rom = self.server.add_rom(
             10, name="New Game", fs_name="New Game (USA).sfc", platform_id=1, data=b"rom-data-new"
