@@ -44,6 +44,42 @@ The output is `release/recompdeck-v<version>.zip`. Install and smoke-test that
 local ZIP before pushing the release tag; use `--output /tmp/recompdeck-local.zip`
 to avoid touching `release/`.
 
+## Automated dependency releases
+
+Dependabot opens grouped version-update pull requests for npm minor/patch
+production and development dependencies and for GitHub Actions. Production npm
+pull requests get the `release-pending` label once they pass through the
+Dependabot automation workflow. Critical production security updates (CVSS 9.0
+or higher, patch/minor, package files only, no maintainer changes) are also
+labeled `security-release` and have GitHub auto-merge enabled after the required
+CI checks. Development-only and GitHub Actions updates never trigger a plugin
+release.
+
+The Release train workflow runs every Monday, Wednesday and Friday, plus on
+pushes to `main` and manual dispatches. Scheduled runs bundle all merged
+`release-pending` pull requests into one patch release and do nothing when the
+queue is empty. A push to `main` only releases immediately when a merged
+`security-release` pull request is waiting, so critical production fixes do not
+wait for the next scheduled run. The script bumps the version once, updates all
+version markers, `CHANGELOG.md` and `docs/release-notes.md`, commits and pushes
+the new tag, and the normal Release workflow publishes the ZIP and checksum.
+
+This automation requires one repository secret named `AUTOMATION_TOKEN` stored
+in **both** Settings → Secrets and variables → **Actions** and **Dependabot**.
+Use a fine-grained personal access token (or GitHub App token) limited to this
+repository with these permissions:
+
+- Contents: Read and write (push the release commit and tag)
+- Pull requests: Read and write (labels and auto-merge)
+- Issues: Read and write (pull request labels)
+- Dependabot alerts: Read-only (CVSS lookup via `dependabot/fetch-metadata`)
+
+Also enable Dependabot security updates and Allow auto-merge in the repository
+settings, and protect `main` with CI as required status checks so auto-merge
+waits for green tests. Without `AUTOMATION_TOKEN`, Dependabot pull requests are
+still tested by CI but labeling, auto-merge and the release train skip with a
+warning and a manual tag/release still works.
+
 ## DeckyHub readiness
 
 DeckyHub reads the plugin ZIP attached to the latest public GitHub release. Keep

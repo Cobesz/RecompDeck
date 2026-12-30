@@ -63,6 +63,7 @@ heading agree; add `--tag <tag>` to verify a release tag as well.
 | `tests/` | `unittest` suite with synthetic fixtures and a local HTTP server |
 | `scripts/package_plugin.py` | Builds the Decky-installable ZIP |
 | `scripts/check_version.py` | Verifies that release version markers and tags agree |
+| `scripts/release_train.py` | Bundles pending Dependabot updates into one patch release |
 
 ### Data and update flow
 
@@ -538,7 +539,26 @@ assets.
 
 The CodeQL workflow scans Python and TypeScript/JavaScript on pushes to `main`,
 pull requests and a weekly schedule; findings appear under the repository's
-Security → Code scanning alerts.
+Security → Code scanning alerts. Dependabot pull requests skip CodeQL because
+they cannot run untrusted scans with a write token; CI still tests their built
+plugin.
+
+`.github/dependabot.yml` groups minor/patch npm version updates by production
+and development dependencies and groups GitHub Actions updates. Major updates
+and security updates stay as individual pull requests. The Dependabot
+automation workflow labels production npm updates `release-pending`; critical
+production security updates (CVSS 9.0 or higher, patch/minor, no maintainer
+changes, package files only) also get `security-release` and auto-merge after
+required checks.
+
+The Release train workflow runs on Monday/Wednesday/Friday and on pushes to
+`main`. Scheduled and manual runs release all merged `release-pending` pull
+requests as one patch release; a push only releases immediately when a merged
+`security-release` pull request is pending. Runs with nothing pending do
+nothing. The release script bumps the version once, updates the changelog and
+release notes, commits and pushes the tag, which triggers the Release workflow.
+Automation requires an `AUTOMATION_TOKEN` secret in both Actions and Dependabot
+secrets; see [releasing](releasing.md#automated-dependency-releases).
 
 For CLI debugging:
 
