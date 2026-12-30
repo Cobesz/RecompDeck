@@ -183,8 +183,11 @@ Local matches are preferred by default.
   card. Install loads 100 games per page so all options stay visible;
   **Show more** continues for very large libraries.
 - Recomp options and their details show community stats when available: the
-  download count and the RecompLauncher playability score with its number of
-  ratings.
+  download count, the RecompLauncher playability score with its number of
+  ratings, and when the latest release was published (with a soft warning after
+  12 months without an update). Within a game, options are sorted Easy
+  Install/supported first, then playability, downloads, most recent update and
+  name.
 
 Select a game to expand it. The expanded view has two sections:
 

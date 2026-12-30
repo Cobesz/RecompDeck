@@ -679,6 +679,67 @@ class EmulationBuildTests(unittest.TestCase):
         switch2 = next(g for g in groups2 if g["name"] == "Switch Game (USA)")
         self.assertFalse(switch2["installed_recomp"])
 
+    def test_build_install_games_uses_recommended_recomp_order(self):
+        path = "/roms/Sort Game.sfc"
+        combined = [
+            {
+                "path": path,
+                "name": "Sort Game.sfc",
+                "title": "Sort Game",
+                "system": "snes",
+                "region": "US",
+                "size": 10,
+                "source": "local",
+            }
+        ]
+
+        def candidate(
+            cid,
+            *,
+            easy=True,
+            supported=True,
+            score=90,
+            downloads=100,
+            released_at="2026-12-29T12:00:00Z",
+        ):
+            return {
+                "id": cid,
+                "name": cid,
+                "supported": supported,
+                "easy_install": easy,
+                "play_score": score,
+                "play_score_count": 10,
+                "downloads": downloads,
+                "released_at": released_at,
+                "matches": [{"path": path}],
+            }
+
+        candidates = [
+            candidate("unsupported", easy=False, supported=False, score=100, downloads=999999),
+            candidate("manual", easy=False, score=100, downloads=999999),
+            candidate("easy_no_score", score=None, downloads=9999, released_at="2026-12-30T00:00:00Z"),
+            candidate("easy_low_score", score=70, downloads=9999),
+            candidate("easy_old", score=90, downloads=100, released_at="2024-01-01T00:00:00Z"),
+            candidate("easy_recent_low", score=90, downloads=100, released_at="2026-12-29T12:00:00Z"),
+            candidate("easy_recent_popular", score=90, downloads=500, released_at="2026-12-30T12:00:00Z"),
+            candidate("easy_bad_date", score=90, downloads=100, released_at="not-a-date"),
+        ]
+        groups = emulation.build_install_games([], combined, self.info, candidates, {})
+        self.assertEqual(len(groups), 1)
+        self.assertEqual(
+            [item["id"] for item in groups[0]["recomps_all"]],
+            [
+                "easy_recent_popular",
+                "easy_recent_low",
+                "easy_old",
+                "easy_bad_date",
+                "easy_low_score",
+                "easy_no_score",
+                "manual",
+                "unsupported",
+            ],
+        )
+
     def test_shortcut_store_persistence_and_validation(self):
         store = emulation.EmulationShortcutStore(self.root / "settings")
         entry = {

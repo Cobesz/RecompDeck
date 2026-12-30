@@ -148,6 +148,7 @@ class DumpCheckTests(unittest.TestCase):
             "systems": ["linux"],
             "assets": {"linux": "Stats-*-linux.zip"},
             "downloads": 1699088,
+            "released_at": "2026-12-26T15:55:49Z",
             "launcher": {
                 "format": 1,
                 "game": {"kind": "iso", "label": "ROM"},
@@ -173,6 +174,35 @@ class DumpCheckTests(unittest.TestCase):
         self.assertEqual(found[0]["downloads"], 1699088)
         self.assertEqual(found[0]["play_score"], 99)
         self.assertEqual(found[0]["play_score_count"], 1334)
+        self.assertEqual(found[0]["released_at"], "2026-12-26T15:55:49Z")
+
+    def test_candidate_update_date_falls_back_to_released_date(self):
+        app = {
+            "id": "datestats",
+            "name": "Date Stats",
+            "game": "Aladdin",
+            "origin": "snes",
+            "repo": "acme/datestats",
+            "systems": ["linux"],
+            "assets": {"linux": "DateStats-*-linux.zip"},
+            "released": "2025-03-04",
+            "launcher": {
+                "format": 1,
+                "game": {"kind": "iso", "label": "ROM"},
+                "start": {"program": ["game"]},
+            },
+        }
+        rom = {
+            "path": "romm://1/Aladdin (U) [!].smc",
+            "name": "Aladdin (U) [!].smc",
+            "title": "Disney's Aladdin",
+            "system": "snes",
+            "size": 12,
+            "source": "romm",
+            "romm_id": 1,
+        }
+        found = candidates.find_candidates({"apps": [app]}, [rom], set())
+        self.assertEqual(found[0]["released_at"], "2025-03-04")
 
     def test_candidates_select_matching_dump_and_explain_mismatch(self):
         expected = f"{zlib.crc32(self.data) & 0xFFFFFFFF:08x}"

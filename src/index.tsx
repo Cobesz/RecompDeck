@@ -23,6 +23,7 @@ import {
   useState,
   type ComponentProps,
   type ComponentType,
+  type CSSProperties,
   type ReactNode,
   type RefObject,
 } from "react";
@@ -268,6 +269,7 @@ type Candidate = {
   downloads?: number;
   play_score?: number | null;
   play_score_count?: number;
+  released_at?: string | null;
 };
 
 type LauncherInfo = {
@@ -735,6 +737,59 @@ function recompStatsLine(recomp: {
     );
   }
   return parts.join(" · ");
+}
+
+function updatedLabel(releasedAt: string | null | undefined): {
+  text: string;
+  stale: boolean;
+} | null {
+  if (!releasedAt) return null;
+  const timestamp = Date.parse(releasedAt);
+  if (!Number.isFinite(timestamp)) return null;
+  const days = Math.floor(Math.max(0, Date.now() - timestamp) / 86_400_000);
+  if (days < 1) return { text: "Updated today", stale: false };
+  if (days === 1) return { text: "Updated 1 day ago", stale: false };
+  if (days < 30) return { text: `Updated ${days} days ago`, stale: false };
+  const months = Math.floor(days / 30);
+  if (months >= 12) {
+    const years = Math.max(1, Math.floor(months / 12));
+    return {
+      text: `Last update ${years} year${years === 1 ? "" : "s"} ago`,
+      stale: true,
+    };
+  }
+  return {
+    text: `Updated ${months} month${months === 1 ? "" : "s"} ago`,
+    stale: false,
+  };
+}
+
+function RecompStats({
+  recomp,
+  style,
+}: {
+  recomp: {
+    downloads?: number;
+    play_score?: number | null;
+    play_score_count?: number;
+    released_at?: string | null;
+  };
+  style?: CSSProperties;
+}) {
+  const stats = recompStatsLine(recomp);
+  const updated = updatedLabel(recomp.released_at);
+  if (!stats && !updated) return null;
+  return (
+    <div style={style}>
+      {stats}
+      {stats && updated ? " · " : ""}
+      {updated && (
+        <span style={updated.stale ? { color: "#ffd27f" } : undefined}>
+          {updated.text}
+        </span>
+      )}
+    </div>
+  );
 }
 
 function timeText(ts: number | null): string {
@@ -4494,18 +4549,15 @@ function Content() {
                                         .filter(Boolean)
                                         .join(" · ") || recomp.id}
                                     </div>
-                                    {recompStatsLine(recomp) && (
-                                      <div
-                                        style={{
-                                          ...muted,
-                                          fontSize: 10,
-                                          marginTop: 1,
-                                          overflowWrap: "anywhere",
-                                        }}
-                                      >
-                                        {recompStatsLine(recomp)}
-                                      </div>
-                                    )}
+                                    <RecompStats
+                                      recomp={recomp}
+                                      style={{
+                                        ...muted,
+                                        fontSize: 10,
+                                        marginTop: 1,
+                                        overflowWrap: "anywhere",
+                                      }}
+                                    />
                                   </Focusable>
                                 );
                               })}
@@ -4611,11 +4663,10 @@ function Content() {
                                       {truncate(candidate.blurb, 220)}
                                     </div>
                                   )}
-                                  {recompStatsLine(candidate) && (
-                                    <div style={{ ...muted, marginBottom: 5 }}>
-                                      {recompStatsLine(candidate)}
-                                    </div>
-                                  )}
+                                  <RecompStats
+                                    recomp={candidate}
+                                    style={{ ...muted, marginBottom: 5 }}
+                                  />
                                   {candidate.is_multi_game && candidate.game_name && (
                                     <div style={{ ...muted, marginBottom: 4 }}>
                                       Game: <b style={{ color: "#dce6ef" }}>{candidate.game_name}</b>

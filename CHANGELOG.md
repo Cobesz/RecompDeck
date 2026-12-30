@@ -1,5 +1,16 @@
 # Changelog
 
+## v0.7.6 — Show last update and use recommended recomp sorting
+
+- Show the latest release age on downloadable recomp options in the existing
+  stats line (`Updated 4 days ago`), with a soft warning (`Last update 1 year
+  ago`) once a project has not released for 12 months. Missing or invalid dates
+  are omitted.
+- Sort recomp options per game in a recommended order: Easy Install/supported
+  first, then supported, higher playability score, more downloads, most recent
+  update and name. Popularity stays above recency, while the update label still
+  makes quiet or potentially stale projects visible.
+
 ## v0.7.5 — Fix unrelated recomp options, show Longshot and download speed
 
 - Merge RecompLauncher's versioned `apps_min` catalog entries (while skipping

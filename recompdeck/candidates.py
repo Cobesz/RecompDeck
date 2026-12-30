@@ -88,10 +88,14 @@ def _candidate_stats(app: dict, play_scores: Optional[dict]) -> dict[str, Any]:
         count = _int_value(raw.get("score_n")) or _int_value(raw.get("n"))
         if score is None:
             count = 0
+    released_at = app.get("released_at") or app.get("released") or ""
+    if not isinstance(released_at, str):
+        released_at = ""
     return {
         "downloads": downloads,
         "play_score": score,
         "play_score_count": count,
+        "released_at": released_at.strip(),
     }
 
 

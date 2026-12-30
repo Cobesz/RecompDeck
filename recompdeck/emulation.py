@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import copy
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Iterable, Optional
 
@@ -319,6 +320,44 @@ def _install_match_sort_key(match: dict[str, Any]) -> tuple:
     )
 
 
+def _release_timestamp(value: Any) -> float:
+    text = str(value or "").strip()
+    if not text:
+        return 0.0
+    normalised = text[:-1] + "+00:00" if text.endswith("Z") else text
+    try:
+        moment = datetime.fromisoformat(normalised)
+    except ValueError:
+        try:
+            moment = datetime.strptime(text[:10], "%Y-%m-%d")
+        except ValueError:
+            return 0.0
+    if moment.tzinfo is None:
+        moment = moment.replace(tzinfo=timezone.utc)
+    return moment.timestamp()
+
+
+def _recommended_recomp_key(item: dict[str, Any]) -> tuple:
+    supported = bool(item.get("supported", True))
+    easy = supported and bool(item.get("easy_install"))
+    score = item.get("play_score")
+    has_score = isinstance(score, (int, float)) and not isinstance(score, bool)
+    raw_downloads = item.get("downloads")
+    try:
+        downloads = max(0, int(raw_downloads)) if not isinstance(raw_downloads, bool) else 0
+    except (TypeError, ValueError):
+        downloads = 0
+    released = _release_timestamp(item.get("released_at"))
+    return (
+        0 if easy else 1,
+        0 if supported else 1,
+        (0, -float(score)) if has_score else (1, 0.0),
+        -downloads,
+        -released,
+        str(item.get("name") or "").casefold(),
+    )
+
+
 def _candidate_paths_all(candidate: dict[str, Any]) -> set[str]:
     paths: set[str] = set()
     inputs = candidate.get("inputs")
@@ -468,13 +507,7 @@ def build_install_games(
         for candidate, candidate_romm_ids, candidate_paths in candidate_info:
             if candidate_romm_ids & set(romm_ids) or candidate_paths & match_paths:
                 matching_recomps.append(copy.deepcopy(candidate))
-        matching_recomps.sort(
-            key=lambda item: (
-                0 if item.get("supported", True) and item.get("easy_install") else 1,
-                0 if item.get("supported", True) else 1,
-                str(item.get("name") or "").casefold(),
-            )
-        )
+        matching_recomps.sort(key=_recommended_recomp_key)
         easy_count = sum(
             1 for item in matching_recomps if item.get("supported", True) and item.get("easy_install")
         )
