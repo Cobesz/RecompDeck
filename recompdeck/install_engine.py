@@ -617,19 +617,138 @@ class InstallEngine:
         target: Path,
         *,
         game_id: Optional[str] = None,
+        clear_set_up: bool = False,
         ctx=None,
     ) -> None:
         rec["build_cut"] = True
+        if clear_set_up:
+            rec["set_up"] = ""
         if game_id is not None:
             games_map = self._package_games_map(rec)
             played = games_map.setdefault(game_id, {})
             played["build_cut"] = True
+            if clear_set_up:
+                played["set_up"] = ""
             rec["games"] = games_map
         try:
             self._save_entry(recomp_id, rec, target=target, ctx=ctx)
         except Exception as exc:
             if ctx is not None:
                 ctx.log(f"Could not save unfinished setup state: {exc}")
+
+    def rebuild(
+        self,
+        recomp_id: str,
+        *,
+        profile: Profile,
+        ctx,
+        job_id: str,
+    ) -> dict:
+        """Re-run the local setup/build for an installed recomp without downloading it."""
+        self._check_launcher_closed()
+        lib = self._require_library()
+        if lib.read_only_reason:
+            raise LibraryError(lib.read_only_reason)
+        prev = lib.installed.get(recomp_id)
+        if not isinstance(prev, dict):
+            raise RecompDeckError("This recomp is not installed.")
+        if prev.get("local"):
+            raise RecompDeckError("Local builds cannot be rebuilt from RecompLauncher's setup.")
+        if prev.get("proton"):
+            raise RecompDeckError("Proton builds cannot be rebuilt in this version.")
+        target_value = prev.get("path")
+        if not isinstance(target_value, str) or not Path(target_value).is_dir():
+            raise RecompDeckError("The install folder for this recomp no longer exists.")
+        target = Path(target_value)
+        if self.path_in_use_check(target):
+            raise BusyError("This recomp is still running. Close the game before rebuilding.")
+        if not profile.needs_setup():
+            raise RecompDeckError("This recomp has no local setup/build to rebuild.")
+        rec = copy.deepcopy(prev)
+        tag = str(prev.get("tag") or "")
+        setup_inputs = {
+            str(k): str(v)
+            for k, v in (prev.get("setup_inputs") or {}).items()
+            if isinstance(k, str) and isinstance(v, str)
+        }
+        prepare_opts = _merge_prepare_opts(profile, prev.get("prepare_opts"))
+        configured_games = self._configured_games(prev, profile)
+        if configured_games:
+            games_map = self._package_games_map(rec)
+            unpacked_base = (
+                rec.get("unpacked_from") if isinstance(rec.get("unpacked_from"), dict) else {}
+            )
+            for gid in configured_games:
+                scoped = profile.scoped_for_game(gid)
+                if scoped is None:
+                    continue
+                if not scoped.needs_setup():
+                    played = games_map.setdefault(gid, {})
+                    played["set_up"] = tag
+                    played["build_cut"] = False
+                    rec["games"] = games_map
+                    continue
+                current_inputs = rec.get("setup_inputs") if isinstance(rec.get("setup_inputs"), dict) else setup_inputs
+                try:
+                    updated_inputs, unpacked = self._run_setup(
+                        profile=scoped,
+                        install_dir=target,
+                        setup_inputs=dict(current_inputs),
+                        prepare_opts=prepare_opts,
+                        ctx=ctx,
+                        job_id=job_id,
+                        unpacked_from=unpacked_base,
+                    )
+                except Exception:
+                    self._mark_setup_unfinished(
+                        recomp_id,
+                        rec,
+                        target,
+                        game_id=gid,
+                        clear_set_up=True,
+                        ctx=ctx,
+                    )
+                    raise
+                rec["setup_inputs"] = updated_inputs
+                if unpacked:
+                    unpacked_base = unpacked
+                    rec["unpacked_from"] = unpacked
+                games_map = self._package_games_map(rec)
+                played = games_map.setdefault(gid, {})
+                played["set_up"] = tag
+                played["build_cut"] = False
+                rec["games"] = games_map
+                self._save_entry(recomp_id, rec, target=target, ctx=ctx)
+                ctx.log(f"Rebuild complete ({gid}).")
+            rec["set_up"] = tag
+            rec["build_cut"] = False
+            self._save_entry(recomp_id, rec, target=target, ctx=ctx)
+        else:
+            try:
+                updated_inputs, unpacked = self._run_setup(
+                    profile=profile,
+                    install_dir=target,
+                    setup_inputs=dict(setup_inputs),
+                    prepare_opts=prepare_opts,
+                    ctx=ctx,
+                    job_id=job_id,
+                    unpacked_from=prev.get("unpacked_from") if isinstance(prev.get("unpacked_from"), dict) else None,
+                )
+            except Exception:
+                self._mark_setup_unfinished(
+                    recomp_id, rec, target, clear_set_up=True, ctx=ctx
+                )
+                raise
+            rec["setup_inputs"] = updated_inputs
+            if unpacked:
+                rec["unpacked_from"] = unpacked
+            rec["set_up"] = tag
+            rec["build_cut"] = False
+            self._save_entry(recomp_id, rec, target=target, ctx=ctx)
+            ctx.log("Rebuild complete.")
+        ctx.phase("done", "Rebuild complete.")
+        ctx.progress(1.0, "Rebuild complete.")
+        return {"id": recomp_id, "tag": tag}
 
     def _remove_entry(self, recomp_id: str, *, ctx=None) -> None:
         if self.library_path is None:

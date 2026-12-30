@@ -1524,6 +1524,16 @@ class RecompService:
                 unfinished_setup = bool(prev.get("build_cut")) and not (
                     set_up_value and tag_value and same_tag(set_up_value, tag_value)
                 )
+                entry_path = prev.get("path")
+                can_rebuild = bool(
+                    not prev.get("local")
+                    and not prev.get("proton")
+                    and not lib.read_only_reason
+                    and installed_profile is not None
+                    and installed_profile.needs_setup()
+                    and isinstance(entry_path, str)
+                    and Path(entry_path).is_dir()
+                )
                 installed_out.append(
                     {
                         "id": recomp_id,
@@ -1539,6 +1549,7 @@ class RecompService:
                         "proton": bool(prev.get("proton")),
                         "set_up": set_up_value,
                         "build_cut": unfinished_setup,
+                        "can_rebuild": can_rebuild,
                         "setup_inputs": len(prev.get("setup_inputs") or {}) if isinstance(prev.get("setup_inputs"), dict) else 0,
                         "prepare_opts": {
                             str(k): bool(v)
@@ -4170,6 +4181,46 @@ class RecompService:
             return result
 
         return self.jobs.start("install", app_id, name, work)
+
+    def start_rebuild(self, recomp_id: str) -> dict:
+        self._configure_launcher()
+        if self._library is None:
+            raise LibraryError(self._library_error or "No RecompLauncher data folder found.")
+        if self._library.read_only_reason:
+            raise LibraryError(self._library.read_only_reason)
+        entry = self._library.installed.get(recomp_id)
+        if not isinstance(entry, dict):
+            raise RecompDeckError("This recomp is not installed.")
+        if entry.get("local"):
+            raise RecompDeckError("Local builds cannot be rebuilt from RecompLauncher's setup.")
+        if entry.get("proton"):
+            raise RecompDeckError("Proton builds cannot be rebuilt in this version.")
+        if self.running_check():
+            raise BusyError("Close RecompLauncher before rebuilding recomps and try again.")
+        if any(
+            j.get("target_id") == recomp_id and j.get("state") in ("queued", "running")
+            for j in self.jobs.list()
+        ):
+            raise BusyError("A job is already running for this recomp.")
+        profile = self._profile_for_installed(recomp_id, copy.deepcopy(entry))
+        if profile is None or not profile.needs_setup():
+            raise RecompDeckError("This recomp has no local setup/build to rebuild.")
+        name = str(entry.get("name") or recomp_id)
+
+        def work(ctx):
+            ctx.phase("setup", "Rebuilding game...")
+            ctx.progress(0.0, "Rebuilding game...")
+            result = self.engine.rebuild(
+                recomp_id,
+                profile=profile,
+                ctx=ctx,
+                job_id=ctx.job.id,
+            )
+            with self._lock:
+                self._last_refresh = None
+            return result
+
+        return self.jobs.start("rebuild", recomp_id, name, work)
 
     def add_installed_to_steam(self, recomp_id: str) -> dict:
         self._configure_launcher()

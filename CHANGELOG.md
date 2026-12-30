@@ -1,5 +1,17 @@
 # Changelog
 
+## v0.7.10 — Add kebab actions menu and manual game rebuild
+
+- Add a vertical three-dot (kebab) actions menu to installed recomp cards and
+  move secondary actions into it: **Update Steam shortcut**, **Add missing
+  shortcuts** (multi-game packs) and **Rebuild game**. The cards keep only
+  **In Steam** / **Add to Steam** and **Delete** as direct actions.
+- Add **Rebuild game**: reruns the local setup/build for an installed recomp
+  with its stored inputs and options, without downloading the release again.
+  It asks for confirmation, runs as a cancellable Activity job with progress and
+  logs, keeps saves/user files, and updates `set_up`/`build_cut`. Failed rebuilds
+  clear `set_up` and mark the game for a rebuild on next launch.
+
 ## v0.7.9 — Prevent stale "Setup unfinished" warnings after updates
 
 - Stop writing the transient `build_cut` warning before setup starts. It is now

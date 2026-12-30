@@ -432,6 +432,7 @@ class IntegrationTests(unittest.TestCase):
         self.assertTrue(installed["mygame"]["update_available"])
         self.assertEqual(installed["mygame"]["target_tag"], "v2.0.0")
         self.assertTrue(installed["mygame"]["can_update"])
+        self.assertTrue(installed["mygame"]["can_rebuild"])
         candidates = {c["id"]: c for c in snap["candidates"]}
         self.assertIn("newgame", candidates)
         self.assertTrue(candidates["newgame"]["supported"])
@@ -531,6 +532,45 @@ class IntegrationTests(unittest.TestCase):
         self.assertTrue(entry["build_cut"])
         self.assertEqual(entry["set_up"], "")
         self.assertTrue((Path(entry["path"]) / "version.txt").exists())
+
+    def test_rebuild_installed_recomp_runs_setup_and_clears_warning(self):
+        lib_path = self.data_dir / "library.json"
+        lib = json.loads(lib_path.read_text())
+        lib["installed"]["mygame"]["set_up"] = "v0.9.0"
+        lib["installed"]["mygame"]["build_cut"] = True
+        lib_path.write_text(json.dumps(lib))
+        built = self.target / "built.txt"
+        if built.exists():
+            built.unlink()
+        service = self.make_service()
+        snap = service.refresh()
+        item = {x["id"]: x for x in snap["installed"]}["mygame"]
+        self.assertTrue(item["can_rebuild"])
+        self.assertTrue(item["build_cut"])
+        job = service.start_rebuild("mygame")
+        self.assertEqual(job["kind"], "rebuild")
+        done = self.wait_job(service, job["id"])
+        self.assertEqual(done["state"], "done", done)
+        entry = json.loads(lib_path.read_text())["installed"]["mygame"]
+        self.assertEqual(entry["set_up"], "v1.0.0")
+        self.assertFalse(entry["build_cut"])
+        self.assertEqual(entry["tag"], "v1.0.0")
+        self.assertEqual(built.read_bytes(), self.rom_old.read_bytes())
+
+    def test_rebuild_failure_clears_set_up_and_marks_build_cut(self):
+        service = self.make_service()
+        snap = service.refresh()
+        self.assertTrue({x["id"]: x for x in snap["installed"]}["mygame"]["can_rebuild"])
+        self.rom_old.unlink()
+        job = service.start_rebuild("mygame")
+        done = self.wait_job(service, job["id"])
+        self.assertEqual(done["state"], "error")
+        entry = json.loads((self.data_dir / "library.json").read_text())["installed"]["mygame"]
+        self.assertEqual(entry["set_up"], "")
+        self.assertTrue(entry["build_cut"])
+        service.refresh()
+        item = {x["id"]: x for x in service.get_snapshot()["installed"]}["mygame"]
+        self.assertTrue(item["build_cut"])
 
     def test_snapshot_hides_stale_build_cut_when_tag_is_set_up(self):
         lib_path = self.data_dir / "library.json"

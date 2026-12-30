@@ -124,6 +124,10 @@ class Plugin:
             **kwargs,
         )
 
+    async def start_rebuild(self, recomp_id: str) -> dict:
+        service = await self._call(self._ensure_service)
+        return await self._call(service.start_rebuild, recomp_id)
+
     async def add_installed_to_steam(self, recomp_id: str) -> dict:
         service = await self._call(self._ensure_service)
         return await self._call(service.add_installed_to_steam, recomp_id)

@@ -34,6 +34,7 @@ import {
   FaChevronRight,
   FaChevronUp,
   FaDownload,
+  FaEllipsisV,
   FaSyncAlt,
   FaTrashAlt,
 } from "react-icons/fa";
@@ -73,6 +74,7 @@ type Installed = {
   proton: boolean;
   set_up: string;
   build_cut: boolean;
+  can_rebuild?: boolean;
   prepare_opts?: Record<string, boolean>;
   update_available: boolean;
   update_status: string;
@@ -521,6 +523,7 @@ const startInstall = callable<
 >("start_install");
 const cancelJob = callable<[string], Job | null>("cancel_job");
 const addInstalledToSteam = callable<[string], Job>("add_installed_to_steam");
+const startRebuild = callable<[string], Job>("start_rebuild");
 const restartSteam = callable<[], Job>("restart_steam");
 const deleteInstalled = callable<[string], Job>("delete_installed");
 const installRecompLauncher = callable<[], Job>("install_recomp_launcher");
@@ -944,6 +947,21 @@ const inSteamStyle = {
   background: "rgba(40,120,76,0.22)",
   color: "#9be6bb",
 };
+const kebabButtonStyle = {
+  display: "inline-flex",
+  alignItems: "center",
+  justifyContent: "center",
+  width: 32,
+  height: 32,
+  padding: 0,
+  flexShrink: 0,
+  border: "1px solid rgba(255,255,255,0.14)",
+  borderRadius: 6,
+  background: "rgba(255,255,255,0.05)",
+  color: "#dce6ef",
+  cursor: "pointer",
+  boxSizing: "border-box" as const,
+};
 const keyboardFocusCss = `
 .recompdeck-focus-ring:focus,
 .recompdeck-focus-ring:focus-visible,
@@ -1145,6 +1163,43 @@ function confirmAddToSteam(name: string, update = false): Promise<boolean> {
           </div>
         }
         strOKButtonText={update ? "Update shortcut" : "Add to Steam"}
+        strCancelButtonText="Cancel"
+        onOK={() => finish(true)}
+        onCancel={() => finish(false)}
+        onEscKeypress={() => finish(false)}
+      />,
+      undefined,
+      { bNeverPopOut: true },
+    );
+    modal.ClosedPromise.then(() => finish(false));
+  });
+}
+
+function confirmRebuildGame(name: string): Promise<boolean> {
+  return new Promise((resolve) => {
+    let settled = false;
+    const finish = (value: boolean) => {
+      if (!settled) {
+        settled = true;
+        resolve(value);
+      }
+    };
+    const modal = showModal(
+      <ConfirmModal
+        strTitle={`Rebuild ${name}?`}
+        strDescription={
+          <div style={{ textAlign: "left" }}>
+            <p style={{ marginTop: 0 }}>
+              RecompDeck reruns the local setup/build for <b>{name}</b> using your
+              existing inputs and options. The release is not downloaded again.
+            </p>
+            <p style={{ marginBottom: 0 }}>
+              Saves and user files are kept. This can take a while, and progress can
+              be followed in Activity.
+            </p>
+          </div>
+        }
+        strOKButtonText="Rebuild game"
         strCancelButtonText="Cancel"
         onOK={() => finish(true)}
         onCancel={() => finish(false)}
@@ -1376,6 +1431,56 @@ function ModalShell({
         </Focusable>
       </div>
     </ModalRoot>
+  );
+}
+
+function InstalledActionsModal({
+  item,
+  onUpdateShortcut,
+  onAddMissing,
+  onRebuild,
+  closeModal,
+}: {
+  item: Installed;
+  onUpdateShortcut?: () => void;
+  onAddMissing?: () => void;
+  onRebuild?: () => void;
+  closeModal?: () => void;
+}) {
+  const run = (action?: () => void) => {
+    if (!action) return;
+    closeModal?.();
+    action();
+  };
+  return (
+    <ModalShell title={item.name} closeModal={closeModal}>
+      <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
+        {item.in_steam && (
+          <DialogButton
+            style={{ width: "100%", minWidth: 0 }}
+            onClick={() => run(onUpdateShortcut)}
+          >
+            Update Steam shortcut
+          </DialogButton>
+        )}
+        {item.steam_games_pending && (
+          <DialogButton
+            style={{ width: "100%", minWidth: 0 }}
+            onClick={() => run(onAddMissing)}
+          >
+            Add missing shortcuts
+          </DialogButton>
+        )}
+        {item.can_rebuild && (
+          <DialogButton
+            style={{ width: "100%", minWidth: 0 }}
+            onClick={() => run(onRebuild)}
+          >
+            Rebuild game
+          </DialogButton>
+        )}
+      </div>
+    </ModalShell>
   );
 }
 
@@ -3195,6 +3300,8 @@ function JobView({
                       ? "Remove emulated game"
                       : job.kind === "steam-restart"
                         ? "Restart Steam"
+                        : job.kind === "rebuild"
+                          ? "Rebuild game"
                         : job.kind === "cleanup"
                           ? "Cleanup leftovers"
                           : job.kind === "retrodeck-install"
@@ -3980,6 +4087,25 @@ function Content() {
               }
             });
           };
+          const requestRebuild = () => {
+            if (actionsDisabled) return;
+            void confirmRebuildGame(item.name).then((ok) => {
+              if (!ok) return;
+              void (async () => {
+                const job = await withAction(() => startRebuild(item.id));
+                if (!job || !job.id) return;
+                const done = await waitForJobDone(job.id);
+                if (!done) return;
+                if (done.state === "done") {
+                  setActionNotice(`${item.name} was rebuilt.`);
+                  const next = await getSnapshot();
+                  installSnapshot(next);
+                } else if (done.state === "error" && done.error) {
+                  setActionError(done.error);
+                }
+              })();
+            });
+          };
           const requestDelete = () => {
             if (actionsDisabled) return;
             void confirmDelete(item.name, item.in_steam, item.local).then((ok) => {
@@ -3991,12 +4117,53 @@ function Content() {
               }
             });
           };
+          const hasMenuActions =
+            item.in_steam || Boolean(item.steam_games_pending) || Boolean(item.can_rebuild);
+          const openItemActions = () => {
+            if (actionsDisabled || !hasMenuActions) return;
+            showModal(
+              <InstalledActionsModal
+                item={item}
+                onUpdateShortcut={item.in_steam ? requestAddToSteam : undefined}
+                onAddMissing={item.steam_games_pending ? requestAddToSteam : undefined}
+                onRebuild={item.can_rebuild ? requestRebuild : undefined}
+              />,
+              undefined,
+              { bNeverPopOut: true },
+            );
+          };
           return (
             <Focusable key={item.id} flow-children="down" style={cardStyle}>
-              <div>
-                <b>{item.name}</b> <span style={muted}>{item.tag}</span>
+              <div
+                style={{
+                  display: "flex",
+                  alignItems: "flex-start",
+                  justifyContent: "space-between",
+                  gap: 8,
+                }}
+              >
+                <div style={{ minWidth: 0 }}>
+                  <div>
+                    <b>{item.name}</b> <span style={muted}>{item.tag}</span>
+                  </div>
+                  <div style={muted}>{note}</div>
+                </div>
+                {hasMenuActions && (
+                  <Focusable
+                    role="button"
+                    aria-label={`More actions for ${item.name}`}
+                    className="recompdeck-focus-ring"
+                    onClick={openItemActions}
+                    onActivate={openItemActions}
+                    style={{
+                      ...kebabButtonStyle,
+                      opacity: actionsDisabled ? 0.45 : 1,
+                    }}
+                  >
+                    <FaEllipsisV size={14} aria-hidden="true" />
+                  </Focusable>
+                )}
               </div>
-              <div style={muted}>{note}</div>
               {item.games && item.games.length > 0 && (
                 <div style={{ ...muted, overflowWrap: "anywhere" }}>
                   {item.games.length} game{item.games.length === 1 ? "" : "s"}:{" "}
@@ -4017,29 +4184,10 @@ function Content() {
                 style={actionRowStyle}
               >
                 {item.in_steam ? (
-                  <>
-                    <span style={inSteamStyle}>
-                      <FaCheck size={10} aria-hidden="true" /> In Steam
-                    </span>
-                    <Focusable
-                      role="button"
-                      aria-label={`Update ${item.name} Steam shortcut`}
-                      className="recompdeck-focus-ring"
-                      onClick={requestAddToSteam}
-                      onActivate={requestAddToSteam}
-                      style={{
-                        ...inlineButtonStyle,
-                        opacity: actionsDisabled ? 0.45 : 1,
-                      }}
-                    >
-                      {addingSteam
-                        ? "Updating..."
-                        : (item.games?.length ?? 0) > 1
-                          ? "Update shortcuts"
-                          : "Update shortcut"}
-                    </Focusable>
-                  </>
-                ) : (
+                  <span style={inSteamStyle}>
+                    <FaCheck size={10} aria-hidden="true" /> In Steam
+                  </span>
+                ) : !item.steam_games_pending ? (
                   <Focusable
                     role="button"
                     aria-label={`Add ${item.name} to Steam`}
@@ -4051,13 +4199,9 @@ function Content() {
                       opacity: actionsDisabled ? 0.45 : 1,
                     }}
                   >
-                    {addingSteam
-                      ? "Adding to Steam..."
-                      : item.steam_games_pending
-                        ? "Add missing to Steam"
-                        : "Add to Steam"}
+                    {addingSteam ? "Adding to Steam..." : "Add to Steam"}
                   </Focusable>
-                )}
+                ) : null}
                 <Focusable
                   role="button"
                   aria-label={`Delete ${item.name}`}

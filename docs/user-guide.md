@@ -109,15 +109,17 @@ The Updates tab is unchanged by the redesign:
   it safely, replaces release files and keeps your own files such as saves,
   settings, mods and `recompdata/`.
 - **Installed recomps** lists each installed recomp. When a Steam shortcut
-  already exists for it, RecompDeck shows **In Steam** plus an **Update
-  shortcut** button instead of **Add to Steam**. **Add to Steam** and **Update
-  shortcut** ask for confirmation, add or refresh the entry in Steam's
-  **Non-Steam Games** tab, then ask whether to restart Steam now or later. A
-  multi-game pack lists its configured games on the card; if some pack games
-  still lack a shortcut, **Add missing to Steam** creates them, and **Update
-  shortcuts** refreshes all configured games. If
-  the installed recomp's ROM no longer matches the profile's known `dumps`, a
-  warning like **not a supported ROM dump** appears on the card.
+  already exists for it, RecompDeck shows **In Steam** instead of **Add to
+  Steam**. Secondary actions live behind the kebab (vertical three-dot) button
+  on the card: **Update Steam shortcut**, **Add missing shortcuts** for
+  multi-game packs, and **Rebuild game** for recomps with a local setup/build.
+  Shortcut actions ask for confirmation, add or refresh entries in Steam's
+  **Non-Steam Games** tab, then ask whether to restart Steam now or later.
+  **Rebuild game** asks for confirmation and reruns the existing local build
+  with the stored inputs and options, without downloading the release again;
+  progress and cancel are available in **Activity**, and saves/user files are
+  kept. If the installed recomp's ROM no longer matches the profile's known
+  `dumps`, a warning like **not a supported ROM dump** appears on the card.
 - Shortcut names combine the original game with the recomp name, for example
   **The Legend of Zelda: Twilight Princess (Dusklight)**. If the recomp name is
   the same or already contains the original title, it is shown once instead of

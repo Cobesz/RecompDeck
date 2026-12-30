@@ -1,9 +1,9 @@
-RecompDeck no longer shows a stale "Setup unfinished" warning after successful recomp updates.
+RecompDeck now keeps installed recomp cards clean with a kebab actions menu and adds a manual rebuild action.
 
 ## What's changed
 
-- The unfinished-setup warning is only saved when setup truly fails or is cancelled, not while a normal update is still running.
-- A leftover warning is ignored when the installed tag is already marked as set up, including after RecompLauncher finishes a rebuild.
-- Failed or cancelled setups still show the warning so RecompLauncher can rebuild on the next launch.
+- Installed recomp cards show only **In Steam** / **Add to Steam** and **Delete** directly. A vertical three-dot button opens **Update Steam shortcut**, **Add missing shortcuts** and **Rebuild game**.
+- **Rebuild game** reruns the local setup/build using existing inputs and options, without re-downloading the release. It asks for confirmation and shows progress, logs and cancellation in Activity.
+- Failed rebuilds keep the existing files safe and mark setup unfinished so RecompLauncher can rebuild on launch.
 
 Install or update the plugin ZIP from **Assets** (not **Source code**), through Decky Loader. RecompLauncher remains required; existing library data is unchanged.
