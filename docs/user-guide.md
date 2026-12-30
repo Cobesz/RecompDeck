@@ -112,7 +112,9 @@ The Updates tab is unchanged by the redesign:
   the installed recomp's ROM no longer matches the profile's known `dumps`, a
   warning like **not a supported ROM dump** appears on the card.
 - Shortcut names combine the original game with the recomp name, for example
-  **The Legend of Zelda: Twilight Princess (Dusklight)**. RecompDeck also writes
+  **The Legend of Zelda: Twilight Princess (Dusklight)**. If the recomp name is
+  the same or already contains the original title, it is shown once instead of
+  duplicating it (for example **Super Metroid Rebirth**). RecompDeck also writes
   the catalog's portrait cover, landscape grid, hero, logo and icon into Steam's
   non-Steam grid folder so the tile shows artwork instead of a black rectangle.
   If artwork cannot be downloaded, the shortcut is still created and the error
@@ -122,8 +124,10 @@ The Updates tab is unchanged by the redesign:
   its `library.json` entry are removed; user-created files inside its folder are
   moved to `.backups/<recomp>/uninstall-...` beside the library first. If the
   recomp has a Steam shortcut, that shortcut is removed; afterwards RecompDeck
-  asks whether to restart Steam now or later. Local builds are removed from the
-  library while their folder is kept.
+  asks whether to restart Steam now or later. ROM inputs that RecompDeck
+  downloaded from RomM are also deleted when no other installed game uses them
+  and they are not whitelisted; local ROMs are kept. Local builds are removed
+  from the library while their folder is kept.
 - Pinned, local and Proton recomps are not offered for updates.
 
 **Emulated games**
@@ -134,10 +138,12 @@ The Updates tab is unchanged by the redesign:
 - Each card shows the game name, platform, source (**Local** or **RomM**), Steam
   status and a **RetroDECK emulation** badge.
 - **Remove emulated game** asks for confirmation, removes the Steam shortcut,
-  RetroDECK launcher script and RecompDeck registry entry, keeps your ROM and
-  saves, and then asks whether to restart Steam now or later. It also cleans up
-  entries whose Steam shortcut is already missing. The same list is available
-  under **Settings → RetroDECK**.
+  RetroDECK launcher script and RecompDeck registry entry, then asks whether to
+  restart Steam now or later. It also cleans up entries whose Steam shortcut is
+  already missing. For a game added from RomM, the downloaded ROM file is also
+  deleted to free space when no other installed game uses it and it is not
+  whitelisted; download it again from RomM when needed. Local ROMs are kept.
+  Saves stay intact. The same list is available under **Settings → RetroDECK**.
 
 ### Install
 
@@ -162,9 +168,12 @@ Local matches are preferred by default.
 - Search by game, platform, file name or recomp name. **Refresh** reloads the
   catalog, local ROM scan, RomM library and RetroDECK status. **Show more** loads
   the list in small batches.
-- By default only **Easy Install** recomps are offered. Turn on **Show non-Easy
-  recomps** to include manual-setup and unsupported recomps as well. When
-  non-Easy options are hidden, a note on the game says how many are hidden.
+- Three filters at the top control the list: **Easy Install** (default; only
+  games with an Easy Install recomp, showing only Easy Install recomps),
+  **Recomps** (games with any recomp, including Manual and Unsupported options)
+  and **Emulated games** (only games playable through RetroDECK emulation). Each
+  filter shows how many games are shown and how many are hidden by that filter.
+  Hidden non-Easy recomps are counted on the game card in Easy Install mode.
 
 Select a game to expand it. The expanded view has two sections:
 
@@ -405,8 +414,10 @@ RetroDECK is optional and only needed for emulation.
   RecompDeck with their platform, source and Steam status, plus **Remove
   emulated game** (the same list as **Updates → Emulated games**). Removal asks
   for confirmation, deletes the Steam shortcut and launcher script, then asks
-  whether to restart Steam now or later, and keeps your ROM and saves. It only
-  ever removes shortcuts tagged and marked by RecompDeck, never Tender's.
+  whether to restart Steam now or later. Saves stay intact; a ROM downloaded from
+  RomM is also deleted when unused and not whitelisted, while local ROMs are
+  kept. It only ever removes shortcuts tagged and marked by RecompDeck, never
+  Tender's.
 - Detection reads `~/.var/app/net.retrodeck.retrodeck/config/retrodeck/retrodeck.json`.
   Missing `es_systems.xml`, invalid `retrodeck.json`, a missing ROM folder (for
   example an unplugged drive) or a missing `flatpak` command are reported here
@@ -447,6 +458,15 @@ RetroDECK is optional and only needed for emulation.
   and warnings, with **Make primary** and **Remove** actions. The first extra
   folder is the primary download folder.
 - **Library** shows the RecompLauncher library path.
+- **Cleanup leftovers** scans for uninstall backup folders under the library's
+  `.backups/` tree and unused ROM files that RecompDeck downloaded from RomM
+  (tracked in its download registry). It shows the items and total size, and
+  **Clean leftovers** removes all non-protected items in one go. Installed games
+  and files outside those leftovers are not touched. Uninstall backups may
+  contain saves or mods, so whitelist anything you want to keep first.
+- **Whitelist** lets you add file or folder paths (wildcards like `*` are
+  supported) that must never be deleted by cleanup or automatic ROM removal.
+  Remove an entry again to allow cleanup in that location.
 - **Restart setup wizard** reopens the five-step first-run wizard. The wizard
   itself and RecompLauncher remain required; optional RetroDECK and RomM steps
   can be left for later again.
@@ -476,6 +496,12 @@ RetroDECK is optional and only needed for emulation.
   download override), written via a temporary `.part` file and renamed into
   place only after verification. For RetroDECK emulation, downloaded RomM files
   go into the matching ES-DE system folder under RetroDECK's ROM folder instead.
+- A small owner-only `rom_downloads.json` registry in the plugin settings folder
+  tracking ROM files downloaded from RomM, plus `input_sources` in installed
+  `library.json` entries, so removing games and **Cleanup leftovers** can delete
+  downloaded ROMs safely. Local/user ROMs are not added to this registry.
+- Cleanup deletions remove the listed uninstall backup folders and registry ROM
+  files only; whitelisted paths are skipped.
 - Steam non-Steam shortcut entries in `shortcuts.vdf`, plus artwork files in
   each Steam account's `userdata/<account>/config/grid/` folder
   (`<appid>p`, `<appid>`, `_hero`, `_logo`, `_icon`). Downloaded catalog artwork

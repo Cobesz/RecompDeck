@@ -655,6 +655,7 @@ class ServiceRommTests(unittest.TestCase):
                 "romm_saves_auto_download",
                 "recomp_saves_auto_sync",
                 "local_rom_dirs",
+                "cleanup_whitelist",
                 "setup_wizard_completed",
             },
         )

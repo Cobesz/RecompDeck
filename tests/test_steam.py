@@ -261,6 +261,33 @@ class SteamShortcutFileTests(unittest.TestCase):
             ),
             "The Legend of Zelda: Twilight Princess (Dusklight)",
         )
+        self.assertEqual(
+            steam.shortcut_game_name(
+                {"name": "Super Metroid Rebirth", "game": "Super Metroid"}
+            ),
+            "Super Metroid Rebirth",
+        )
+        self.assertEqual(
+            steam.shortcut_game_name(
+                {"name": "Super Metroid: Rebirth", "game": "Super Metroid"}
+            ),
+            "Super Metroid: Rebirth",
+        )
+        self.assertEqual(
+            steam.shortcut_game_name(
+                {"name": "Final Fantasy Mystic Quest", "game": "Final Fantasy Mystic Quest"}
+            ),
+            "Final Fantasy Mystic Quest",
+        )
+        self.assertEqual(
+            steam.shortcut_game_name(
+                {
+                    "name": "Aladdin (SNES): decompilation and native remaster",
+                    "game": "Disney's Aladdin",
+                }
+            ),
+            "Aladdin (SNES): decompilation and native remaster",
+        )
 
     def test_add_game_to_steam_downloads_and_writes_grid_art(self):
         apps = self.home / "Applications"

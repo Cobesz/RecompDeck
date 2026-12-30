@@ -1049,6 +1049,24 @@ class ServiceRetroDeckInstallTests(unittest.TestCase):
         self.assertEqual(all_recomps["items"][0]["hidden_non_easy_recomps"], 0)
         self.assertEqual(service.list_install_games("beta")["total"], 1)
         self.assertEqual(service.list_install_games("super nintendo")["total"], 2)
+        easy = service.list_install_games(mode="easy")
+        self.assertEqual(easy["mode"], "easy")
+        self.assertEqual([item["name"] for item in easy["items"]], ["Alpha Quest"])
+        self.assertEqual([r["id"] for r in easy["items"][0]["recomps"]], ["easy"])
+        self.assertEqual(easy["items"][0]["hidden_non_easy_recomps"], 2)
+        self.assertEqual(easy["filter_counts"]["easy"], {"shown": 1, "hidden": 1})
+        self.assertEqual(easy["filter_counts"]["recomps"], {"shown": 1, "hidden": 1})
+        self.assertEqual(easy["filter_counts"]["emulation"], {"shown": 1, "hidden": 1})
+        recomps = service.list_install_games(mode="recomps")
+        self.assertEqual([item["name"] for item in recomps["items"]], ["Alpha Quest"])
+        self.assertEqual(
+            [r["id"] for r in recomps["items"][0]["recomps"]],
+            ["easy", "manual", "broken"],
+        )
+        emulated = service.list_install_games(mode="emulation")
+        self.assertEqual(emulated["mode"], "emulation")
+        self.assertEqual([item["name"] for item in emulated["items"]], ["Alpha Quest"])
+        self.assertEqual(emulated["items"][0]["recomps"], [])
 
 
 class ServiceEmulationTests(unittest.TestCase):

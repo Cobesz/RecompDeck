@@ -44,10 +44,10 @@ to **Restart Steam now** or restart later yourself.
   **RomM** library. Optional extra local folders can be added in Settings.
   RomM downloads are saved into the ES-DE system subfolder of your local ROM
   library so they become local ROMs too.
-- Start with **Easy Install** recomps in the per-game Recomp section. Every
-  matching recomp is clearly labelled **Easy Install**, **Manual** or
-  **Unsupported**. Turn on **Show non-Easy recomps** to reveal manual-setup and
-  unsupported options too. RecompDeck validates ROM files against the profile's
+- Use the three filters at the top of **Install**: **Easy Install** (default),
+  **Recomps** (all recomp types, including Manual and Unsupported) and
+  **Emulated games** (RetroDECK emulation only). Each filter shows how many games
+  are currently shown and hidden. RecompDeck validates ROM files against the profile's
   known `dumps` (CRC32/size) before installing, so a wrong-region or wrong
   dump is rejected with a clear message and the matching copy is preferred.
 - **Install** lists local, RomM or combined games with source and platform
@@ -60,11 +60,14 @@ to **Restart Steam now** or restart later yourself.
   release notes stay tucked behind **Release notes**, and **Installed recomps**
   is separate from **Emulated games (RetroDECK)**. Each installed recomp
   shows **In Steam** or **Add to Steam** plus **Delete**; emulated games have
-  their own **Remove emulated game** action. Steam shortcuts use
+  their own **Remove emulated game** action. Removing a game also frees the ROM
+  file when RecompDeck downloaded it from RomM and no other installed game uses
+  it; local ROMs are kept. Steam shortcuts use
   the original game name plus the recomp name, for example *The Legend of Zelda:
-  Twilight Princess (Dusklight)*, and catalog artwork is written to Steam's
-  non-Steam grid files. Existing shortcuts can be refreshed with **Update
-  shortcut**.
+  Twilight Princess (Dusklight)*; when the recomp name equals or already contains
+  the original title, one name is shown once (for example *Super Metroid
+  Rebirth*). Catalog artwork is written to Steam's non-Steam grid files.
+  Existing shortcuts can be refreshed with **Update shortcut**.
 - Connect a **RomM** server in Settings with URL editing, optional insecure SSL
   for HTTPS, and a sign-in modal offering pairing code, username/password or API
   token. Games and ROM downloads use the same RomM integration as before, with
@@ -72,7 +75,9 @@ to **Restart Steam now** or restart later yourself.
 - **Settings** uses a clear section overview with drill-down sections and edit
   modals for RomM connection, Save Sync, Firmware & BIOS, RetroDECK,
   RecompLauncher and Advanced & library. Local ROM folders and downloads are
-  managed under **Advanced & library**.
+  managed under **Advanced & library**, including **Cleanup leftovers** for
+  uninstall backups and unused downloaded RomM ROMs, with a whitelist for paths
+  that must never be deleted.
 - Manage RetroDECK saves with RomM from **Settings → Save Sync**: per-shortcut
   save manager for uploading a local save as a new RomM backup version or
   downloading a server save with checksum verification and a local backup first.
@@ -157,8 +162,8 @@ release ZIP:
    **Add to Steam with RetroDECK** when that system's emulator is installed.
    Confirm the action; afterwards RecompDeck asks whether to **Restart Steam
    now** or later yourself, and the game appears in **Non-Steam Games**. Turn on
-   **Show non-Easy recomps** to include manual and unsupported
-   options. RomM downloads are saved into the local ES-DE system folder under
+   **Recomps** to include manual and unsupported recomp options, or **Emulated
+   games** for RetroDECK emulation only; the filters show hidden counts. RomM downloads are saved into the local ES-DE system folder under
    your RecompLauncher ROM folder (or the primary extra folder / override). Use
    **Open local ROMs folder** next to **Connect RomM** to add ROM files.
 3. In **Updates**, select **Check for updates** to find new versions, select
@@ -172,7 +177,8 @@ release ZIP:
    ROM folders, open the local ROMs folder and restart the wizard under
    **Advanced & library**; manage saves for RetroDECK shortcuts and recomps
    under **Save Sync**; manage emulated games from **Updates → Emulated games**
-   or **Settings → RetroDECK**.
+   or **Settings → RetroDECK**; clean up leftover files and manage whitelist
+   paths under **Settings → Advanced & library → Cleanup leftovers**.
 5. While a download or install is running, its progress appears at the top under
    **Active job** with **Cancel** if you change your mind. Finished or failed
    entries stay in **Activity** at the bottom, with **Clear finished** to tidy

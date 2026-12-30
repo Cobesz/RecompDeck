@@ -1298,6 +1298,181 @@ print('progress 0.5 Building', flush=True)
             service._validate_dump_selection(profile, wrong_ref, {"game": wrong_ref})
         self.assertIn("not a supported ROM dump", str(ctx.exception))
 
+    def test_remove_emulated_game_deletes_romm_rom_unless_whitelisted(self):
+        rom = self.roms_dir / "Downloaded Emulated (USA).sfc"
+        rom.write_bytes(b"downloaded-rom")
+        service = self.make_service()
+        service._emulation_store.upsert({
+            "id": "rd-snes-downloaded-12345678",
+            "name": "Downloaded Emulated",
+            "system": "snes",
+            "recomp_system": "snes",
+            "rom_path": str(rom),
+            "source": "romm",
+            "launcher": "retrodeck",
+            "wrapper": str(self.settings_dir / "retrodeck-launcher" / "missing.sh"),
+            "created_at": 1,
+            "updated_at": 1,
+        })
+        with mock.patch(
+            "recompdeck.service.remove_emulation_from_steam",
+            return_value={"accounts": 1, "removed": 1, "errors": []},
+        ):
+            job = service.remove_emulation("rd-snes-downloaded-12345678")
+            done = self.wait_job(service, job["id"])
+        self.assertEqual(done["state"], "done", done)
+        self.assertFalse(rom.exists())
+        self.assertEqual(done["result"]["rom_cleanup"][0]["removed"], True)
+        self.assertGreater(done["result"]["rom_removed_bytes"], 0)
+
+        protected = self.roms_dir / "Protected Emulated (USA).sfc"
+        protected.write_bytes(b"protected-rom")
+        service.save_settings({"cleanup_whitelist": [str(protected)]})
+        service._emulation_store.upsert({
+            "id": "rd-snes-protected-12345678",
+            "name": "Protected Emulated",
+            "system": "snes",
+            "recomp_system": "snes",
+            "rom_path": str(protected),
+            "source": "romm",
+            "launcher": "retrodeck",
+            "wrapper": str(self.settings_dir / "retrodeck-launcher" / "missing2.sh"),
+            "created_at": 1,
+            "updated_at": 1,
+        })
+        with mock.patch(
+            "recompdeck.service.remove_emulation_from_steam",
+            return_value={"accounts": 1, "removed": 1, "errors": []},
+        ):
+            job = service.remove_emulation("rd-snes-protected-12345678")
+            done = self.wait_job(service, job["id"])
+        self.assertEqual(done["state"], "done", done)
+        self.assertTrue(protected.exists())
+        self.assertFalse(done["result"]["rom_cleanup"][0]["removed"])
+        self.assertIn("whitelist", done["result"]["rom_cleanup"][0]["reason"])
+
+    def test_remove_local_emulated_game_keeps_rom(self):
+        rom = self.roms_dir / "Local Emulated (USA).sfc"
+        rom.write_bytes(b"local-rom")
+        service = self.make_service()
+        service._emulation_store.upsert({
+            "id": "rd-snes-local-12345678",
+            "name": "Local Emulated",
+            "system": "snes",
+            "recomp_system": "snes",
+            "rom_path": str(rom),
+            "source": "local",
+            "launcher": "retrodeck",
+            "wrapper": str(self.settings_dir / "retrodeck-launcher" / "missing3.sh"),
+            "created_at": 1,
+            "updated_at": 1,
+        })
+        with mock.patch(
+            "recompdeck.service.remove_emulation_from_steam",
+            return_value={"accounts": 1, "removed": 1, "errors": []},
+        ):
+            job = service.remove_emulation("rd-snes-local-12345678")
+            done = self.wait_job(service, job["id"])
+        self.assertEqual(done["state"], "done", done)
+        self.assertTrue(rom.exists())
+        self.assertFalse(done["result"]["rom_cleanup"][0]["removed"])
+
+    def test_delete_recomp_removes_downloaded_romm_rom(self):
+        downloaded = self.roms_dir / "Downloaded Recomp (USA).sfc"
+        downloaded.write_bytes(b"downloaded-recomp-rom")
+        lib_path = self.data_dir / "library.json"
+        lib = json.loads(lib_path.read_text())
+        lib["installed"]["mygame"]["setup_inputs"]["game"] = str(downloaded)
+        lib["installed"]["mygame"]["input_sources"] = {
+            "game": {"source": "romm", "romm_ref": "romm://99/Downloaded Recomp (USA).sfc"}
+        }
+        lib_path.write_text(json.dumps(lib))
+        service = self.make_service()
+        service.refresh()
+        with mock.patch(
+            "recompdeck.service.remove_game_from_steam",
+            return_value={"accounts": 1, "removed": 1, "errors": []},
+        ):
+            job = service.delete_installed("mygame")
+            done = self.wait_job(service, job["id"])
+        self.assertEqual(done["state"], "done", done)
+        self.assertFalse(downloaded.exists())
+        self.assertEqual(done["result"]["rom_cleanup"][0]["removed"], True)
+        self.assertTrue(self.rom_old.exists())
+
+    def test_delete_legacy_recomp_infers_romm_download_by_hash(self):
+        downloaded = self.roms_dir / "Legacy Download (USA).sfc"
+        downloaded.write_bytes(b"legacy-downloaded-rom")
+        lib_path = self.data_dir / "library.json"
+        lib = json.loads(lib_path.read_text())
+        lib["installed"]["mygame"]["setup_inputs"]["game"] = str(downloaded)
+        lib["installed"]["mygame"].pop("input_sources", None)
+        lib_path.write_text(json.dumps(lib))
+        service = self.make_service()
+        service.refresh()
+        data = downloaded.read_bytes()
+        service._romm_roms = [
+            {
+                "path": "romm://555/Legacy Download (USA).sfc",
+                "name": "Legacy Download (USA).sfc",
+                "romm_file_name": "Legacy Download (USA).sfc",
+                "size": len(data),
+                "romm_hashes": {
+                    "crc32": f"{zlib.crc32(data) & 0xFFFFFFFF:08x}",
+                    "md5": __import__("hashlib").md5(data).hexdigest(),
+                },
+            }
+        ]
+        with mock.patch(
+            "recompdeck.service.remove_game_from_steam",
+            return_value={"accounts": 1, "removed": 1, "errors": []},
+        ):
+            job = service.delete_installed("mygame")
+            done = self.wait_job(service, job["id"])
+        self.assertEqual(done["state"], "done", done)
+        self.assertFalse(downloaded.exists())
+        self.assertEqual(done["result"]["rom_cleanup"][0]["removed"], True)
+
+    def test_cleanup_scan_and_delete_respects_whitelist(self):
+        service = self.make_service()
+        service.refresh()
+        orphan = self.roms_dir / "Orphan Download (USA).sfc"
+        orphan.write_bytes(b"orphan-rom-data")
+        active = self.rom_old
+        service._download_registry.record(
+            orphan, romm_ref="romm://77/Orphan Download (USA).sfc", size=orphan.stat().st_size
+        )
+        service._download_registry.record(
+            active, romm_ref="romm://78/My Game (USA).sfc", size=active.stat().st_size
+        )
+        backup_parent = self.lib_dir / ".backups" / "oldgame"
+        backup_ok = backup_parent / "uninstall-1-aaaaaaaa"
+        backup_keep = backup_parent / "uninstall-2-bbbbbbbb"
+        backup_ok.mkdir(parents=True)
+        backup_keep.mkdir(parents=True)
+        (backup_ok / "user-save.dat").write_bytes(b"save-data")
+        (backup_keep / "keep-me.dat").write_bytes(b"keep-data")
+        service.save_settings({"cleanup_whitelist": [str(backup_keep)]})
+        scan = service.scan_cleanup()
+        paths = {item["path"]: item for item in scan["items"]}
+        self.assertIn(str(orphan), paths)
+        self.assertIn(str(backup_ok), paths)
+        self.assertIn(str(backup_keep), paths)
+        self.assertTrue(paths[str(backup_keep)]["whitelisted"])
+        self.assertNotIn(str(active), paths)
+        job = service.start_cleanup()
+        done = self.wait_job(service, job["id"])
+        self.assertEqual(done["state"], "done", done)
+        self.assertFalse(orphan.exists())
+        self.assertFalse(backup_ok.exists())
+        self.assertTrue(backup_keep.exists())
+        self.assertTrue(active.exists())
+        self.assertGreater(done["result"]["freed_bytes"], 0)
+        self.assertGreaterEqual(done["result"]["skipped"], 1)
+        self.assertNotIn(str(orphan), service._download_registry.paths())
+        self.assertIn(str(active), service._download_registry.paths())
+        self.assertEqual(service.get_snapshot()["settings"]["cleanup_whitelist"], [str(backup_keep)])
+
     def test_delete_refuses_path_outside_library_and_keeps_local_folder(self):
         outside = self.root / "outside" / "mygame"
         outside.mkdir(parents=True)

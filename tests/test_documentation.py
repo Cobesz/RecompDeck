@@ -155,7 +155,7 @@ class DocumentationTests(unittest.TestCase):
         readme = plain('README.md')
         guide = plain('docs/user-guide.md')
         for text, name in ((readme, 'README.md'), (guide, 'user-guide.md')):
-            for phrase in ('Easy Install', 'Show non-Easy recomps', 'In Steam', 'Delete', 'RecompLauncher'):
+            for phrase in ('Easy Install', 'Recomps', 'Emulated games', 'In Steam', 'Delete', 'RecompLauncher'):
                 with self.subTest(document=name, phrase=phrase):
                     self.assertIn(phrase, text)
         self.assertIn('/launcher/version.json', (ROOT / 'docs' / 'development.md').read_text(encoding='utf-8'))

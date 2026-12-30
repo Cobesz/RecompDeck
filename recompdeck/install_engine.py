@@ -1115,6 +1115,7 @@ class InstallEngine:
         ctx,
         job_id: str,
         catalog: Optional[dict] = None,
+        input_sources: Optional[dict[str, dict]] = None,
     ) -> dict:
         self._check_launcher_closed()
         lib = self._require_library()
@@ -1240,6 +1241,13 @@ class InstallEngine:
                 prepare_opts=prepare_opts_value,
                 will_setup=will_setup,
             )
+            if isinstance(input_sources, dict) and input_sources:
+                clean_sources: dict[str, dict] = {}
+                for key, value in input_sources.items():
+                    if isinstance(key, str) and key and isinstance(value, dict):
+                        clean_sources[key] = copy.deepcopy(value)
+                if clean_sources:
+                    rec["input_sources"] = clean_sources
             ctx.check_cancel()
             self._check_launcher_closed()
             ctx.phase("apply", "Installing...")

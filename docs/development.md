@@ -47,6 +47,7 @@ with the required top-level `RecompDeck/` folder in `release/`.
 | `recompdeck/checksums.py` | Streaming MD5/SHA-1/CRC32/SHA-256 helpers used by save and firmware transfers |
 | `recompdeck/manifest.py` | `recomplauncher.json` parser, validation and placeholder expansion |
 | `recompdeck/dumpcheck.py` | CRC32/size/hash validation of local and RomM ROM dumps against profile `dumps`, including SNES/NES header variants and cached signatures |
+| `recompdeck/cleanup.py` | Cleanup whitelist matching, uninstall/download path removal and the owner-only `rom_downloads.json` download registry |
 | `recompdeck/setup.py` | `prepare` step execution with progress, logs and cancellation |
 | `recompdeck/archives.py` | Safe ZIP/tar/7z/AppImage extraction (never runs AppImages) |
 | `recompdeck/disc_extract.py` | XDVDFS parser and ISO9660 extraction via `7z` |
@@ -81,7 +82,8 @@ with the required top-level `RecompDeck/` folder in `release/`.
    marks the job result with `steam_restart_required`. The frontend then asks
    whether to **Restart Steam now** or **Later**; choosing now starts a separate
    `steam-restart` job through `service.restart_steam()`. Restart detection tracks the Steam PIDs that existed before shutdown, tolerates slow shutdowns and detects an already-restarted Steam instead of treating lingering helpers as failure. Steam shortcuts use
-   `shortcut_game_name()` (original game + recomp name) and catalog artwork is
+   `shortcut_game_name()` (original game + recomp name, or one name when the
+   recomp name equals/contains the original title) and catalog artwork is
    cached under `<settings>/steam-art/` and copied to each account's
    `config/grid/` files (`<appid>p`, `<appid>`, `_hero`, `_logo`, `_icon`).
    Existing shortcuts are
@@ -108,7 +110,12 @@ with the required top-level `RecompDeck/` folder in `release/`.
     from `library.json` after an atomic backup, delete only release files listed
     in the entry while keeping user files, and remove matching Steam shortcuts
     (setting `steam_restart_required` when one was removed, so the frontend can
-    offer **Restart Steam now** or **Later**). ROM inputs with profile `dumps`
+    offer **Restart Steam now** or **Later**). Recomp installs store
+    `input_sources` for RomM-downloaded inputs; deleting a recomp or emulated
+    game removes those tracked RomM ROMs when unreferenced and not whitelisted,
+    while local ROMs stay. `scan_cleanup()` lists uninstall backups and unused
+    registry ROMs; `start_cleanup()` removes all non-whitelisted leftovers in a
+    background `cleanup` job. ROM inputs with profile `dumps`
     are checked before starting a job (including cached RomM hashes),
     re-checked after RomM download with cleanup of newly downloaded mismatches,
     and validated again in `InstallEngine._validate_input()`; installed entries
@@ -356,7 +363,9 @@ prompts **Restart Steam now** or **Later** instead of restarting automatically.
 The Updates tab separates **Installed recomps** from **Emulated games**, reusing
 the same emulated-game cards and **Remove emulated game** action as Settings →
 RetroDECK. Active jobs render at the top under **Active job**; finished failures
-remain in the bottom **Activity** section with **Clear finished**. With no local folders
+remain in the bottom **Activity** section with **Clear finished**. Advanced &
+library adds a **Cleanup leftovers** panel with whitelist add/remove, scan
+results and the bulk cleanup action. With no local folders
 and no RomM connection the tab shows Add ROM folder / Connect RomM actions.
 
 The Settings tab uses a section overview and edit-modal pattern: an overview of

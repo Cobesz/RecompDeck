@@ -37,7 +37,7 @@ from .errors import (
     SteamError,
 )
 from .http import HttpClient, JsonCache
-from . import dumpcheck
+from . import checksums, cleanup, dumpcheck
 from . import romm as romm_api
 from . import local_library, recomp_saves, romm_downloads, romm_library
 from . import steam as steam_lib
@@ -78,7 +78,7 @@ class SettingsStore:
         "recomp_saves_auto_sync",
         "setup_wizard_completed",
     )
-    LIST_KEYS = ("local_rom_dirs",)
+    LIST_KEYS = ("local_rom_dirs", "cleanup_whitelist")
 
     def __init__(self, settings_dir: Path):
         self.settings_dir = Path(settings_dir)
@@ -89,12 +89,13 @@ class SettingsStore:
         self.data["recomp_saves_auto_sync"] = True
         self.data["setup_wizard_completed"] = False
         self.data["local_rom_dirs"] = []
+        self.data["cleanup_whitelist"] = []
         self.wizard_flag_explicit = False
         self.file_existed = False
         self.load()
 
     @staticmethod
-    def _clean_dirs(value: object) -> list[str]:
+    def _clean_dirs(value: object, *, limit: int = local_library.MAX_LOCAL_DIRS) -> list[str]:
         if not isinstance(value, list):
             return []
         out: list[str] = []
@@ -110,9 +111,17 @@ class SettingsStore:
                 continue
             if cleaned and cleaned not in out:
                 out.append(cleaned)
-            if len(out) >= local_library.MAX_LOCAL_DIRS:
+            if len(out) >= limit:
                 break
         return out
+
+    @staticmethod
+    def _clean_lock_dirs(value: object) -> list[str]:
+        return SettingsStore._clean_dirs(value, limit=local_library.MAX_LOCAL_DIRS)
+
+    @staticmethod
+    def _clean_cleanup_whitelist(value: object) -> list[str]:
+        return SettingsStore._clean_dirs(value, limit=100)
 
     def load(self) -> None:
         defaults = {key: "" for key in self.STRING_KEYS}
@@ -121,6 +130,7 @@ class SettingsStore:
         defaults["recomp_saves_auto_sync"] = True
         defaults["setup_wizard_completed"] = False
         defaults["local_rom_dirs"] = []
+        defaults["cleanup_whitelist"] = []
         try:
             raw = read_json(self.path)
             if isinstance(raw, dict):
@@ -134,7 +144,10 @@ class SettingsStore:
                         merged[key] = raw[key]
                 for key in self.LIST_KEYS:
                     if isinstance(raw.get(key), list):
-                        merged[key] = self._clean_dirs(raw[key])
+                        if key == "cleanup_whitelist":
+                            merged[key] = self._clean_cleanup_whitelist(raw[key])
+                        else:
+                            merged[key] = self._clean_dirs(raw[key])
                 self.wizard_flag_explicit = isinstance(raw.get("setup_wizard_completed"), bool)
                 self.data = merged
                 return
@@ -153,7 +166,10 @@ class SettingsStore:
                     self.wizard_flag_explicit = True
         for key in self.LIST_KEYS:
             if key in patch and isinstance(patch[key], list):
-                self.data[key] = self._clean_dirs(patch[key])
+                if key == "cleanup_whitelist":
+                    self.data[key] = self._clean_cleanup_whitelist(patch[key])
+                else:
+                    self.data[key] = self._clean_dirs(patch[key])
         self.settings_dir.mkdir(parents=True, exist_ok=True)
         atomic_write_json(self.path, self.data, mode=0o600)
 
@@ -166,6 +182,7 @@ class SettingsStore:
             "romm_saves_auto_download": bool(self.data.get("romm_saves_auto_download", False)),
             "recomp_saves_auto_sync": bool(self.data.get("recomp_saves_auto_sync", True)),
             "local_rom_dirs": list(self.data.get("local_rom_dirs") or []),
+            "cleanup_whitelist": list(self.data.get("cleanup_whitelist") or []),
             "setup_wizard_completed": bool(self.data.get("setup_wizard_completed", False)),
         }
 
@@ -252,6 +269,7 @@ class RecompService:
         self._emulation_games: list[dict] = []
         self._install_groups: list[dict] = []
         self._emulation_store = emulation_lib.EmulationShortcutStore(self.settings_dir)
+        self._download_registry = cleanup.DownloadRegistry(self.settings_dir)
         self._local_roms: list[dict] = []
         self._local_scan: dict = {"dirs": [], "warnings": []}
         self._refresh_local_library()
@@ -434,6 +452,406 @@ class RecompService:
             "scan": stats,
             "warnings": warnings,
         }
+
+    def _cleanup_whitelist(self) -> list[str]:
+        raw = self.settings.data.get("cleanup_whitelist")
+        return [str(x) for x in raw if isinstance(x, str) and x.strip()] if isinstance(raw, list) else []
+
+    def _rom_roots(self) -> list[Path]:
+        roots: list[Path] = []
+        seen: set[str] = set()
+
+        def add(value: Any) -> None:
+            if not isinstance(value, (str, os.PathLike)):
+                return
+            raw = str(value).strip()
+            if not raw:
+                return
+            path = Path(raw).expanduser()
+            try:
+                key = str(path.resolve(strict=False))
+            except OSError:
+                key = str(path)
+            if key and key not in seen:
+                seen.add(key)
+                roots.append(path)
+
+        lib = self._library
+        if lib is not None:
+            raw_dirs = lib.settings.get("rom_dirs")
+            if isinstance(raw_dirs, list):
+                for item in raw_dirs:
+                    if isinstance(item, str):
+                        add(item)
+        for item in self._local_rom_dirs():
+            add(item)
+        add(str(self.settings.data.get("romm_download_dir") or "").strip())
+        if getattr(self, "_retrodeck", None) is not None and self._retrodeck.roms_dir is not None:
+            add(self._retrodeck.roms_dir)
+        try:
+            add(self._resolve_romm_download_dir(None))
+        except Exception:
+            pass
+        return roots
+
+    def _within_rom_roots(self, path: Path) -> bool:
+        if path.is_symlink():
+            return False
+        try:
+            resolved = path.resolve(strict=False)
+        except OSError:
+            return False
+        for root in self._rom_roots():
+            try:
+                root_resolved = root.resolve(strict=False)
+            except OSError:
+                continue
+            if resolved == root_resolved or root_resolved in resolved.parents:
+                return True
+        return False
+
+    def _referenced_rom_paths(
+        self,
+        *,
+        exclude_recomp: Optional[str] = None,
+        exclude_emulation: Optional[str] = None,
+    ) -> set[str]:
+        refs: set[str] = set()
+        lib = self._library
+        if lib is not None:
+            for recomp_id, entry in lib.installed.items():
+                if recomp_id == exclude_recomp or not isinstance(entry, dict):
+                    continue
+                setup = entry.get("setup_inputs")
+                if not isinstance(setup, dict):
+                    continue
+                for value in setup.values():
+                    if not isinstance(value, str) or not value or value.startswith(romm_library.ROMM_VIRTUAL_PREFIX):
+                        continue
+                    norm = cleanup.normalise_local_path(value)
+                    if norm:
+                        refs.add(norm)
+        for item in self._emulation_store.all():
+            if item.get("id") == exclude_emulation:
+                continue
+            norm = cleanup.normalise_local_path(item.get("rom_path"))
+            if norm:
+                refs.add(norm)
+        return refs
+
+    def _romm_entry_for_local(self, path_value: str) -> Optional[dict]:
+        path = Path(path_value)
+        if path.is_symlink() or not path.is_file():
+            return None
+        try:
+            size = int(path.stat().st_size)
+        except OSError:
+            return None
+        name = path.name.casefold()
+        candidates: list[dict] = []
+        for rom in self._romm_roms:
+            if not isinstance(rom, dict):
+                continue
+            rom_name = str(rom.get("romm_file_name") or rom.get("name") or "").casefold()
+            try:
+                rom_size = int(rom.get("size") or 0)
+            except (TypeError, ValueError):
+                rom_size = 0
+            if rom_name == name and rom_size == size:
+                candidates.append(rom)
+        if not candidates:
+            return None
+        digests: Optional[dict[str, str]] = None
+        for rom in candidates:
+            raw_hashes = rom.get("romm_hashes")
+            if not isinstance(raw_hashes, dict):
+                continue
+            expected = {
+                algo: str(raw_hashes.get(algo) or "").strip().lower()
+                for algo in ("crc32", "md5", "sha1")
+                if isinstance(raw_hashes.get(algo), str) and str(raw_hashes.get(algo)).strip()
+            }
+            if not expected:
+                continue
+            if digests is None:
+                try:
+                    digests = checksums.file_checksums(path)
+                except OSError:
+                    return None
+            if any(digests.get(algo) == value for algo, value in expected.items()):
+                return rom
+        return None
+
+    def _recomp_rom_sources(self, entry: dict) -> list[tuple[str, str]]:
+        setup = entry.get("setup_inputs")
+        sources = entry.get("input_sources")
+        if not isinstance(setup, dict):
+            return []
+        out: list[tuple[str, str]] = []
+        seen: set[str] = set()
+        for spec_id, value in setup.items():
+            if not isinstance(spec_id, str) or not isinstance(value, str) or not value:
+                continue
+            if value.startswith(romm_library.ROMM_VIRTUAL_PREFIX):
+                continue
+            norm = cleanup.normalise_local_path(value)
+            if not norm or norm in seen:
+                continue
+            source = ""
+            meta = sources.get(spec_id) if isinstance(sources, dict) else None
+            if isinstance(meta, dict) and meta.get("source") == "romm":
+                source = "romm"
+            elif self._download_registry.contains(norm):
+                source = "romm"
+            elif self._romm_entry_for_local(value) is not None:
+                source = "romm"
+            if source == "romm":
+                seen.add(norm)
+                out.append((value, source))
+        return out
+
+    def _delete_managed_rom(
+        self,
+        raw_path: str,
+        *,
+        source: str,
+        recomp_id: Optional[str] = None,
+        emulation_id: Optional[str] = None,
+    ) -> dict:
+        info: dict[str, Any] = {
+            "path": str(raw_path),
+            "source": source,
+            "removed": False,
+            "bytes": 0,
+            "reason": "",
+        }
+        if source != "romm":
+            info["reason"] = "not downloaded from RomM"
+            return info
+        norm = cleanup.normalise_local_path(raw_path)
+        if not norm:
+            info["reason"] = "invalid path"
+            return info
+        path = Path(norm)
+        if path.is_symlink():
+            info["reason"] = "symbolic link"
+            return info
+        if not path.exists():
+            self._download_registry.forget(norm)
+            info["reason"] = "file no longer exists"
+            return info
+        if not path.is_file():
+            info["reason"] = "not a regular file"
+            return info
+        if not (self._within_rom_roots(path) or self._download_registry.contains(norm)):
+            info["reason"] = "outside configured ROM folders"
+            return info
+        if cleanup.is_whitelisted(norm, self._cleanup_whitelist()):
+            info["reason"] = "protected by cleanup whitelist"
+            return info
+        if norm in self._referenced_rom_paths(
+            exclude_recomp=recomp_id,
+            exclude_emulation=emulation_id,
+        ):
+            info["reason"] = "still used by another installed game"
+            return info
+        try:
+            size = int(path.stat().st_size)
+        except OSError:
+            size = 0
+        try:
+            path.unlink()
+        except OSError as exc:
+            info["reason"] = f"could not delete: {exc}"
+            return info
+        self._download_registry.forget(norm)
+        info["removed"] = True
+        info["bytes"] = size
+        return info
+
+    def _prune_empty_backup_dirs(self) -> None:
+        lib = self._library
+        if lib is None:
+            return
+        roots: list[Path] = []
+        try:
+            roots.append(library_dir_for(lib, self.env))
+        except Exception:
+            pass
+        try:
+            roots.extend(library_dirs_for(lib, self.env))
+        except Exception:
+            pass
+        for root in roots:
+            backups = root / ".backups"
+            if backups.is_symlink() or not backups.is_dir():
+                continue
+            try:
+                children = list(backups.iterdir())
+            except OSError:
+                continue
+            for child in children:
+                if child.is_dir() and not child.is_symlink():
+                    try:
+                        child.rmdir()
+                    except OSError:
+                        pass
+            try:
+                backups.rmdir()
+            except OSError:
+                pass
+
+    def scan_cleanup(self) -> dict:
+        self._configure_launcher()
+        whitelist = self._cleanup_whitelist()
+        items: list[dict[str, Any]] = []
+        lib = self._library
+        if lib is not None:
+            roots: list[Path] = []
+            try:
+                roots.append(library_dir_for(lib, self.env))
+            except Exception:
+                pass
+            try:
+                roots.extend(library_dirs_for(lib, self.env))
+            except Exception:
+                pass
+            seen_backups: set[str] = set()
+            for root in roots:
+                backups = root / ".backups"
+                if backups.is_symlink() or not backups.is_dir():
+                    continue
+                try:
+                    entries = sorted(backups.iterdir(), key=lambda p: p.name.casefold())
+                except OSError:
+                    continue
+                for recomp_dir in entries:
+                    if recomp_dir.is_symlink() or not recomp_dir.is_dir():
+                        continue
+                    try:
+                        subentries = sorted(recomp_dir.iterdir(), key=lambda p: p.name.casefold())
+                    except OSError:
+                        continue
+                    for backup in subentries:
+                        if backup.is_symlink() or not backup.is_dir():
+                            continue
+                        if not backup.name.startswith("uninstall-"):
+                            continue
+                        key = cleanup.normalise_local_path(backup)
+                        if not key or key in seen_backups:
+                            continue
+                        seen_backups.add(key)
+                        size, files = cleanup.path_usage(backup)
+                        protected = cleanup.is_whitelisted(backup, whitelist) or cleanup.tree_contains_whitelisted(backup, whitelist)
+                        items.append({
+                            "kind": "backup",
+                            "path": str(backup),
+                            "label": f"Uninstall backup: {recomp_dir.name}",
+                            "size": size,
+                            "files": files,
+                            "whitelisted": protected,
+                            "reason": "Files kept when a recomp was deleted (may include saves or mods)",
+                        })
+        referenced = self._referenced_rom_paths()
+        for norm, _meta in self._download_registry.all().items():
+            path = Path(norm)
+            if path.is_symlink() or not path.is_file():
+                continue
+            if norm in referenced:
+                continue
+            try:
+                size = int(path.stat().st_size)
+            except OSError:
+                continue
+            protected = cleanup.is_whitelisted(norm, whitelist)
+            items.append({
+                "kind": "rom",
+                "path": norm,
+                "label": f"Downloaded ROM: {path.name}",
+                "size": size,
+                "files": 1,
+                "whitelisted": protected,
+                "reason": "Downloaded from RomM and not used by an installed recomp or emulated game",
+            })
+        items.sort(key=lambda item: (0 if item["kind"] == "rom" else 1, -int(item["size"]), item["path"].casefold()))
+        categories: dict[str, dict[str, int]] = {}
+        for item in items:
+            bucket = categories.setdefault(item["kind"], {"count": 0, "size": 0})
+            bucket["count"] += 1
+            bucket["size"] += int(item["size"])
+        total_size = sum(int(item["size"]) for item in items)
+        protected_items = [item for item in items if item.get("whitelisted")]
+        return {
+            "items": items,
+            "total_count": len(items),
+            "total_size": total_size,
+            "whitelisted_count": len(protected_items),
+            "whitelisted_size": sum(int(item["size"]) for item in protected_items),
+            "categories": categories,
+            "whitelist": list(whitelist),
+        }
+
+    def start_cleanup(self) -> dict:
+        def work(ctx):
+            ctx.phase("scan", "Scanning leftovers...")
+            ctx.progress(0.05, "Scanning leftovers...")
+            scan = self.scan_cleanup()
+            items = list(scan.get("items") or [])
+            removed = 0
+            skipped = 0
+            freed = 0
+            errors: list[str] = []
+            total = max(1, len(items))
+            for index, item in enumerate(items):
+                ctx.check_cancel()
+                ctx.progress(0.1 + 0.8 * (index / total), f"Cleaning {item.get('label') or item.get('path')}...")
+                path_value = str(item.get("path") or "")
+                if item.get("whitelisted") or cleanup.is_whitelisted(path_value, self._cleanup_whitelist()):
+                    skipped += 1
+                    ctx.log(f"Kept whitelisted: {path_value}")
+                    continue
+                path = Path(path_value)
+                if path.is_symlink():
+                    skipped += 1
+                    ctx.log(f"Skipped symlink: {path_value}")
+                    continue
+                try:
+                    cleanup.remove_path(path)
+                    removed += 1
+                    freed += int(item.get("size") or 0)
+                    if item.get("kind") == "rom":
+                        self._download_registry.forget(path_value)
+                    ctx.log(f"Removed leftover: {path_value}")
+                except Exception as exc:
+                    errors.append(f"{path_value}: {exc}")
+                    ctx.log(f"Could not remove {path_value}: {exc}")
+            self._prune_empty_backup_dirs()
+            # Drop registry entries for files that disappeared meanwhile.
+            for norm in list(self._download_registry.paths()):
+                if not Path(norm).exists():
+                    self._download_registry.forget(norm)
+            self._configure_launcher()
+            try:
+                self._refresh_local_library()
+                self._rebuild_match_state()
+            except Exception as exc:
+                ctx.log(f"Library refresh after cleanup deferred: {exc}")
+            mb = freed / (1024 * 1024)
+            message = f"Removed {removed} leftover item(s), freed {mb:.1f} MB."
+            if skipped:
+                message += f" Kept {skipped} protected item(s)."
+            if errors:
+                message += f" {len(errors)} error(s)."
+            ctx.phase("done", message)
+            ctx.progress(1.0, message)
+            return {
+                "removed": removed,
+                "skipped": skipped,
+                "freed_bytes": freed,
+                "errors": errors,
+            }
+
+        return self.jobs.start("cleanup", "cleanup", "Cleanup leftovers", work)
 
     def _managed_wrapper_path(self, value: str) -> Optional[Path]:
         if not isinstance(value, str) or not value.strip():
@@ -1387,6 +1805,16 @@ class RecompService:
                     cancel=ctx.cancel_event,
                     log=ctx.log,
                 )
+                try:
+                    ref_size = int(local_path.stat().st_size)
+                except OSError:
+                    ref_size = 0
+                self._download_registry.record(
+                    local_path,
+                    romm_ref=raw_path,
+                    romm_id=request.get("romm_id") if isinstance(request.get("romm_id"), int) else None,
+                    size=ref_size,
+                )
             else:
                 if not local_path.is_file():
                     raise RecompDeckError("The selected ROM file no longer exists.")
@@ -1555,17 +1983,49 @@ class RecompService:
                 except OSError as exc:
                     ctx.log(f"The RetroDECK launcher file could not be removed: {exc}")
                     steam_result.setdefault("errors", []).append(str(exc))
+            rom_path = str(entry.get("rom_path") or "")
+            source = str(entry.get("source") or "local")
+            rom_results: list[dict[str, Any]] = []
+            if rom_path:
+                if source == "romm":
+                    info = self._delete_managed_rom(
+                        rom_path, source="romm", emulation_id=shortcut_id
+                    )
+                    if info.get("removed"):
+                        ctx.log(f"Removed downloaded RomM ROM: {rom_path} ({info.get('bytes', 0)} bytes).")
+                    else:
+                        ctx.log(f"Kept ROM {rom_path}: {info.get('reason') or 'not removed'}.")
+                else:
+                    info = {
+                        "path": rom_path,
+                        "source": "local",
+                        "removed": False,
+                        "bytes": 0,
+                        "reason": "local ROM kept",
+                    }
+                    ctx.log(f"Kept local ROM: {rom_path}.")
+                rom_results.append(info)
+            rom_removed = [item for item in rom_results if item.get("removed")]
             result: dict[str, Any] = {
                 "steam": steam_result,
                 "shortcut_id": shortcut_id,
                 "steam_restart_required": bool(steam_result.get("removed")),
             }
+            if rom_results:
+                result["rom_cleanup"] = rom_results
+                result["rom_removed_bytes"] = sum(int(item.get("bytes") or 0) for item in rom_results if item.get("removed"))
             if steam_result.get("removed"):
                 ctx.log("Removed the RetroDECK shortcut from Steam's Non-Steam Games.")
-                ctx.phase("done", "RetroDECK shortcut removed. Restart Steam to see it.")
+                if rom_removed:
+                    ctx.phase("done", "Removed emulated game and its downloaded ROM. Restart Steam to see it.")
+                else:
+                    ctx.phase("done", "RetroDECK shortcut removed. Restart Steam to see it.")
             else:
                 ctx.log("The RetroDECK shortcut was not present in Steam; cleaned up its launcher.")
-                ctx.phase("done", "RetroDECK shortcut removed.")
+                if rom_removed:
+                    ctx.phase("done", "Removed emulated game and its downloaded ROM.")
+                else:
+                    ctx.phase("done", "RetroDECK shortcut removed.")
             ctx.progress(1.0, "RetroDECK shortcut removed.")
             return result
 
@@ -2871,6 +3331,7 @@ class RecompService:
         offset: int = 0,
         limit: int = 12,
         include_non_easy: bool = False,
+        mode: str = "",
     ) -> dict:
         tokens = [token for token in str(query or "").casefold().split() if token]
         steam_root = steam_dir(self.env)
@@ -2882,7 +3343,10 @@ class RecompService:
             tender_names = tender_shortcut_names(steam_root)
         except Exception:
             tender_names = set()
-        filtered: list[dict] = []
+        mode_key = str(mode or "").strip().lower()
+        if mode_key not in ("easy", "recomps", "emulation"):
+            mode_key = ""
+        available: list[tuple[dict, list[dict]]] = []
         non_easy_total = 0
         for group in self._install_groups:
             if group.get("installed_recomp"):
@@ -2901,7 +3365,7 @@ class RecompService:
                 if value
             ):
                 continue
-            recomps_all = group.get("recomps_all") or []
+            recomps_all = list(group.get("recomps_all") or [])
             if tokens:
                 parts = [
                     str(group.get("name") or ""),
@@ -2928,7 +3392,55 @@ class RecompService:
                 for item in recomps_all
                 if not (item.get("supported", True) and item.get("easy_install"))
             )
-            if include_non_easy:
+            available.append((group, recomps_all))
+
+        def has_easy(recomps_all: list[dict]) -> bool:
+            return any(
+                item.get("supported", True) and item.get("easy_install")
+                for item in recomps_all
+            )
+
+        total_available = len(available)
+        easy_count = sum(1 for _group, recomps_all in available if has_easy(recomps_all))
+        recomps_count = sum(1 for _group, recomps_all in available if recomps_all)
+        emulation_count = sum(
+            1 for group, _recomps_all in available if group.get("emulator_available")
+        )
+        filter_counts = {
+            "easy": {"shown": easy_count, "hidden": total_available - easy_count},
+            "recomps": {"shown": recomps_count, "hidden": total_available - recomps_count},
+            "emulation": {
+                "shown": emulation_count,
+                "hidden": total_available - emulation_count,
+            },
+        }
+
+        selected: list[tuple[dict, list[dict]]] = []
+        for group, recomps_all in available:
+            if mode_key == "easy":
+                if not has_easy(recomps_all):
+                    continue
+            elif mode_key == "recomps":
+                if not recomps_all:
+                    continue
+            elif mode_key == "emulation":
+                if not group.get("emulator_available"):
+                    continue
+            selected.append((group, recomps_all))
+
+        filtered: list[dict] = []
+        for group, recomps_all in selected:
+            if mode_key == "easy":
+                recomps = [
+                    item
+                    for item in recomps_all
+                    if item.get("supported", True) and item.get("easy_install")
+                ]
+            elif mode_key == "recomps":
+                recomps = list(recomps_all)
+            elif mode_key == "emulation":
+                recomps = []
+            elif include_non_easy:
                 recomps = list(recomps_all)
             else:
                 recomps = [
@@ -2936,12 +3448,14 @@ class RecompService:
                     for item in recomps_all
                     if item.get("supported", True) and item.get("easy_install")
                 ]
-            hidden_non_easy = len(recomps_all) - len(recomps)
+            hidden_non_easy = max(0, len(recomps_all) - len(recomps))
             item = copy.deepcopy(group)
             item.pop("recomps_all", None)
             item["recomps"] = copy.deepcopy(recomps)
             item["hidden_non_easy_recomps"] = hidden_non_easy
-            item["include_non_easy"] = bool(include_non_easy)
+            item["include_non_easy"] = bool(
+                mode_key == "recomps" or (not mode_key and include_non_easy)
+            )
             item["has_easy_recomp"] = bool(group.get("has_easy_recomp"))
             filtered.append(item)
         total = len(filtered)
@@ -2964,6 +3478,8 @@ class RecompService:
             "offset": off,
             "limit": lim,
             "include_non_easy": bool(include_non_easy),
+            "mode": mode_key,
+            "filter_counts": filter_counts,
             "romm_signed_in": signed_in,
             "romm_configured": bool(str(self.settings.data.get("romm_url") or "").strip()),
             "romm_error": self._romm_error,
@@ -3196,6 +3712,14 @@ class RecompService:
                 input_paths[str(input_id)] = input_path
         profile = self._profile_from_entry(entry or candidate)
         self._validate_dump_selection(profile, input_path, input_paths)
+        input_sources: dict[str, dict[str, Any]] = {}
+        main_spec = profile.main_input() if profile is not None else None
+        main_id = main_spec.id if main_spec is not None else str((candidate or {}).get("input_id") or "game")
+        for key, value in (input_paths or {}).items():
+            if isinstance(key, str) and isinstance(value, str) and value.startswith(romm_library.ROMM_VIRTUAL_PREFIX):
+                input_sources[key] = {"source": "romm", "romm_ref": value}
+        if isinstance(input_path, str) and input_path.startswith(romm_library.ROMM_VIRTUAL_PREFIX):
+            input_sources.setdefault(main_id, {"source": "romm", "romm_ref": input_path})
         has_remote = any(
             isinstance(value, str) and value.startswith(romm_library.ROMM_VIRTUAL_PREFIX)
             for value in [input_path, *input_paths.values()]
@@ -3267,6 +3791,21 @@ class RecompService:
                         cancel=ctx.cancel_event,
                         log=ctx.log,
                     )
+                    try:
+                        parsed_ref = romm_library.parse_virtual_rom_path(remote_ref)
+                        ref_id = int(parsed_ref[0]) if parsed_ref else None
+                    except Exception:
+                        ref_id = None
+                    try:
+                        ref_size = int(local_path.stat().st_size)
+                    except OSError:
+                        ref_size = 0
+                    self._download_registry.record(
+                        local_path,
+                        romm_ref=remote_ref,
+                        romm_id=ref_id,
+                        size=ref_size,
+                    )
                     if not existed and str(local_path) not in created_remote:
                         created_remote.add(str(local_path))
                     downloaded[remote_ref] = str(local_path)
@@ -3295,6 +3834,7 @@ class RecompService:
                     ctx=ctx,
                     job_id=ctx.job.id,
                     catalog=catalog,
+                    input_sources=input_sources,
                 )
             except Exception as exc:
                 if remote_refs and ("ROM dump" in str(exc) or "supported ROM dump" in str(exc)):
@@ -3517,6 +4057,19 @@ class RecompService:
             ctx.progress(0.15, "Deleting installed files...")
             result = self.engine.delete(recomp_id, ctx=ctx, job_id=ctx.job.id)
             ctx.check_cancel()
+            rom_results: list[dict[str, Any]] = []
+            for raw_rom, source in self._recomp_rom_sources(entry):
+                info = self._delete_managed_rom(
+                    raw_rom, source=source, recomp_id=recomp_id
+                )
+                rom_results.append(info)
+                if info.get("removed"):
+                    ctx.log(f"Removed downloaded RomM ROM: {raw_rom} ({info.get('bytes', 0)} bytes).")
+                else:
+                    ctx.log(f"Kept downloaded ROM {raw_rom}: {info.get('reason') or 'not removed'}.")
+            if rom_results:
+                result["rom_cleanup"] = rom_results
+                result["rom_removed_bytes"] = sum(int(item.get("bytes") or 0) for item in rom_results if item.get("removed"))
             ctx.phase("steam", "Removing from Steam...")
             try:
                 steam_result = remove_game_from_steam(
@@ -3546,6 +4099,10 @@ class RecompService:
                 message = f"Deleted; kept {result['kept_files']} user file(s) in .backups."
             elif result.get("kept_folder"):
                 message = "Removed from library; folder kept in .backups."
+            removed_roms = [item for item in result.get("rom_cleanup") or [] if item.get("removed")]
+            if removed_roms:
+                freed_mb = int(result.get("rom_removed_bytes") or 0) / (1024 * 1024)
+                message += f" Removed {len(removed_roms)} downloaded ROM(s), freed {freed_mb:.1f} MB."
             if result.get("steam_error"):
                 message += " Steam cleanup failed."
             ctx.phase("done", message)
@@ -3595,6 +4152,8 @@ class RecompService:
                     break
             clean["local_rom_dirs"] = cleaned_dirs
             local_dirs_changed = cleaned_dirs != old_local_dirs
+        if isinstance(patch.get("cleanup_whitelist"), list):
+            clean["cleanup_whitelist"] = cleanup.normalise_whitelist(patch["cleanup_whitelist"])
         if isinstance(patch.get("setup_wizard_completed"), bool):
             clean["setup_wizard_completed"] = patch["setup_wizard_completed"]
         old_url = str(self.settings.data.get("romm_url") or "").strip()

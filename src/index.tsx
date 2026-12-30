@@ -345,12 +345,18 @@ type InstallGame = {
   sources?: string[];
 };
 
+type InstallFilter = "easy" | "recomps" | "emulation";
+
+type InstallFilterCount = { shown: number; hidden: number };
+
 type InstallList = {
   items: InstallGame[];
   total: number;
   offset: number;
   limit: number;
   include_non_easy: boolean;
+  mode?: string;
+  filter_counts?: Record<InstallFilter, InstallFilterCount>;
   romm_signed_in: boolean;
   romm_configured: boolean;
   romm_error: string | null;
@@ -407,6 +413,33 @@ type EmulationShortcut = {
   in_steam: boolean;
 };
 
+type CleanupItem = {
+  kind: "backup" | "rom";
+  path: string;
+  label: string;
+  size: number;
+  files: number;
+  whitelisted: boolean;
+  reason: string;
+};
+
+type CleanupScan = {
+  items: CleanupItem[];
+  total_count: number;
+  total_size: number;
+  whitelisted_count: number;
+  whitelisted_size: number;
+  categories: Record<string, { count: number; size: number }>;
+  whitelist: string[];
+};
+
+type CleanupResult = {
+  removed: number;
+  skipped: number;
+  freed_bytes: number;
+  errors: string[];
+};
+
 type Snapshot = {
   version: string;
   launcher: LauncherInfo;
@@ -421,6 +454,7 @@ type Snapshot = {
     romm_saves_auto_download?: boolean;
     recomp_saves_auto_sync?: boolean;
     local_rom_dirs?: string[];
+    cleanup_whitelist?: string[];
     setup_wizard_completed?: boolean;
   };
   romm?: RommInfo;
@@ -474,6 +508,7 @@ type SettingsPatch = {
   romm_saves_auto_download?: boolean;
   recomp_saves_auto_sync?: boolean;
   local_rom_dirs?: string[];
+  cleanup_whitelist?: string[];
   setup_wizard_completed?: boolean;
 };
 const saveSettings = callable<[SettingsPatch], Snapshot>("save_settings");
@@ -487,7 +522,7 @@ const rommSignInToken = callable<[string, string, boolean], Snapshot>("romm_sign
 const rommSignInPairing = callable<[string, string, boolean], Snapshot>("romm_sign_in_pairing");
 const rommSignOut = callable<[], Snapshot>("romm_sign_out");
 const listInstallGames = callable<
-  [string, number, number, boolean],
+  [string, number, number, boolean, string],
   InstallList
 >("list_install_games");
 const installRetrodeck = callable<[], Job>("install_retrodeck");
@@ -497,6 +532,8 @@ const openRetrodeck = callable<
 >("open_retrodeck");
 const getJob = callable<[string, boolean], Job | null>("get_job");
 const clearJobs = callable<[], { cleared: number }>("clear_jobs");
+const scanCleanup = callable<[], CleanupScan>("scan_cleanup");
+const startCleanup = callable<[], Job>("start_cleanup");
 const startEmulation = callable<[string, string, string], Job>("start_emulation");
 const removeEmulation = callable<[string], Job>("remove_emulation");
 const getEmulationSaves = callable<
@@ -852,7 +889,7 @@ function confirmInstallRetrodeck(): Promise<boolean> {
   });
 }
 
-function confirmRemoveEmulation(name: string): Promise<boolean> {
+function confirmRemoveEmulation(name: string, source = "local"): Promise<boolean> {
   return new Promise((resolve) => {
     let settled = false;
     const finish = (value: boolean) => {
@@ -867,9 +904,9 @@ function confirmRemoveEmulation(name: string): Promise<boolean> {
         strDescription={
           <div style={{ textAlign: "left" }}>
             <p style={{ marginTop: 0, marginBottom: 0 }}>
-              RecompDeck removes the RetroDECK shortcut and launcher script. ROMs, saves
-              and RetroDECK stay intact. Afterwards you can restart Steam to load the
-              change, or restart it yourself later.
+              RecompDeck removes the RetroDECK shortcut and launcher script. Saves and
+              RetroDECK stay intact. {source === "romm" ? "The downloaded RomM ROM is also deleted when no other installed game uses it and it is not whitelisted; you can download it again from RomM." : "The local ROM file is kept."} Afterwards
+              you can restart Steam to load the change, or restart it yourself later.
             </p>
           </div>
         }
@@ -955,6 +992,59 @@ function promptSteamRestart(completed: string): Promise<boolean> {
   });
 }
 
+function confirmCleanup(scan: CleanupScan): Promise<boolean> {
+  return new Promise((resolve) => {
+    let settled = false;
+    const finish = (value: boolean) => {
+      if (!settled) {
+        settled = true;
+        resolve(value);
+      }
+    };
+    const removable = scan.items.filter((item) => !item.whitelisted);
+    const removableSize = removable.reduce((sum, item) => sum + Number(item.size || 0), 0);
+    const backupCount = removable.filter((item) => item.kind === "backup").length;
+    const romCount = removable.filter((item) => item.kind === "rom").length;
+    const modal = showModal(
+      <ConfirmModal
+        bDestructiveWarning
+        strTitle="Clean up leftovers?"
+        strDescription={
+          <div style={{ textAlign: "left" }}>
+            <p style={{ marginTop: 0 }}>
+              Permanently delete {removable.length} leftover item(s) and free{" "}
+              {humanSize(removableSize)}?
+            </p>
+            <p>
+              {backupCount > 0
+                ? `${backupCount} uninstall backup folder(s) will be removed; these may contain saves or mods. `
+                : ""}
+              {romCount > 0
+                ? `${romCount} downloaded RomM ROM(s) no longer used by any installed game will be removed; you can download them again from RomM. `
+                : ""}
+              {scan.whitelisted_count > 0
+                ? `${scan.whitelisted_count} whitelisted item(s) are kept. `
+                : ""}
+              Installed games outside uninstall backups are not touched.
+            </p>
+            <p style={{ marginBottom: 0 }}>
+              <b>Delete these leftovers?</b> This cannot be undone.
+            </p>
+          </div>
+        }
+        strOKButtonText="Clean leftovers"
+        strCancelButtonText="Cancel"
+        onOK={() => finish(true)}
+        onCancel={() => finish(false)}
+        onEscKeypress={() => finish(false)}
+      />,
+      undefined,
+      { bNeverPopOut: true },
+    );
+    modal.ClosedPromise.then(() => finish(false));
+  });
+}
+
 function confirmDelete(name: string, inSteam: boolean, local: boolean): Promise<boolean> {
   return new Promise((resolve) => {
     let settled = false;
@@ -974,7 +1064,9 @@ function confirmDelete(name: string, inSteam: boolean, local: boolean): Promise<
               {local
                 ? "Removes the local build from RecompLauncher's library; its folder is kept."
                 : "Removes the recomp from RecompLauncher's library and deletes its installed files."}{" "}
-              ROMs and other games are untouched.
+              {local
+                ? "ROMs and other games are untouched."
+                : "ROMs downloaded from RomM are also deleted when no other installed game uses them and they are not whitelisted; local ROMs and other games are untouched."}
             </p>
             {inSteam && (
               <p>
@@ -2890,13 +2982,15 @@ function JobView({
                       ? "Remove emulated game"
                       : job.kind === "steam-restart"
                         ? "Restart Steam"
-                        : job.kind === "retrodeck-install"
-                          ? "RetroDECK install"
-                          : job.kind === "recomp-save-upload"
-                            ? "Recomp save upload"
-                            : job.kind === "recomp-save-download"
-                              ? "Recomp save restore"
-                              : "Install"}
+                        : job.kind === "cleanup"
+                          ? "Cleanup leftovers"
+                          : job.kind === "retrodeck-install"
+                            ? "RetroDECK install"
+                            : job.kind === "recomp-save-upload"
+                              ? "Recomp save upload"
+                              : job.kind === "recomp-save-download"
+                                ? "Recomp save restore"
+                                : "Install"}
           : {job.name}
         </b>
       </div>
@@ -2978,6 +3072,10 @@ function Content() {
   const [busy, setBusy] = useState(false);
   const [actionError, setActionError] = useState<string | null>(null);
   const [actionNotice, setActionNotice] = useState<string | null>(null);
+  const [cleanupScan, setCleanupScan] = useState<CleanupScan | null>(null);
+  const [cleanupLoading, setCleanupLoading] = useState(false);
+  const [cleanupError, setCleanupError] = useState<string | null>(null);
+  const [cleanupNotice, setCleanupNotice] = useState<string | null>(null);
   const [settingsSection, setSettingsSection] = useState<SettingsSectionId | null>(
     initialSectionValue.current,
   );
@@ -2999,13 +3097,14 @@ function Content() {
     local_warnings: string[];
     platforms: number;
     non_easy_total: number;
+    filter_counts: Record<InstallFilter, InstallFilterCount> | null;
     romm_error: string | null;
   } | null>(null);
   const [installLoading, setInstallLoading] = useState(false);
   const [installError, setInstallError] = useState<string | null>(null);
   const [expandedId, setExpandedId] = useState<string | null>(null);
   const [expandedNotesId, setExpandedNotesId] = useState<string | null>(null);
-  const [showNonEasy, setShowNonEasy] = useState(false);
+  const [installFilter, setInstallFilter] = useState<InstallFilter>("easy");
   const [selectedMatches, setSelectedMatches] = useState<Record<string, string>>({});
   const [selectedRecomps, setSelectedRecomps] = useState<Record<string, string>>({});
   const [prepareChoices, setPrepareChoices] = useState<Record<string, boolean>>({});
@@ -3111,7 +3210,8 @@ function Content() {
       onInstallTab ? installQuery.trim() : "",
       0,
       onInstallTab ? installLimit : 1,
-      onInstallTab ? showNonEasy : false,
+      false,
+      onInstallTab ? installFilter : "easy",
     )
       .then((result) => {
         if (cancelled) return;
@@ -3123,6 +3223,7 @@ function Content() {
           local_warnings: result.local_warnings ?? [],
           platforms: result.platforms,
           non_easy_total: result.non_easy_total,
+          filter_counts: result.filter_counts ?? null,
           romm_error: result.romm_error,
         });
         if (onInstallTab) setInstallGames(result.items);
@@ -3145,12 +3246,24 @@ function Content() {
     localDirsKey,
     installQuery,
     installLimit,
-    showNonEasy,
+    installFilter,
     snapshot?.launcher?.last_refresh,
     snapshot?.launcher?.ready,
     snapshot?.retrodeck?.installed,
     snapshot?.retrodeck?.ready,
     jobStatesKey,
+  ]);
+
+  const cleanupWhitelistKey = (snapshot?.settings.cleanup_whitelist ?? []).join("|");
+  useEffect(() => {
+    if (settingsSection !== "advanced") return;
+    void loadCleanupScan();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [
+    settingsSection,
+    snapshot?.installed.length,
+    snapshot?.emulation?.shortcuts?.length,
+    cleanupWhitelistKey,
   ]);
 
   useEffect(() => {
@@ -3268,6 +3381,19 @@ function Content() {
       setFirmwareLoading(false);
     }
   };
+
+  async function loadCleanupScan() {
+    setCleanupLoading(true);
+    setCleanupError(null);
+    try {
+      const scan = await scanCleanup();
+      setCleanupScan(scan);
+    } catch (err) {
+      setCleanupError(errorText(err));
+    } finally {
+      setCleanupLoading(false);
+    }
+  }
 
   const switchTab = (next: Tab) => {
     if (next === "settings" && tab !== "settings") {
@@ -3443,7 +3569,7 @@ function Content() {
       const disabled = busy || activeJobs.length > 0;
       const remove = () => {
         if (disabled) return;
-        void confirmRemoveEmulation(item.name).then((ok) => {
+        void confirmRemoveEmulation(item.name, item.source).then((ok) => {
           if (ok) {
             void runSteamAction(
               () => removeEmulation(item.id),
@@ -3728,6 +3854,63 @@ function Content() {
         ) : (
           <>
             <PanelSectionRow>
+              <div style={{ ...muted, marginBottom: 4 }}>
+                Filter games · hidden counts update with your search
+              </div>
+              <Focusable
+                flow-children="right"
+                style={{ display: "flex", gap: 6, flexWrap: "wrap" }}
+              >
+                {(
+                  [
+                    ["easy", "Easy Install"],
+                    ["recomps", "Recomps"],
+                    ["emulation", "Emulated games"],
+                  ] as [InstallFilter, string][]
+                ).map(([key, label]) => {
+                  const active = installFilter === key;
+                  const counts = installMeta?.filter_counts?.[key];
+                  return (
+                    <Focusable
+                      key={key}
+                      role="button"
+                      aria-pressed={active}
+                      aria-label={`${label} filter${counts ? `, ${counts.shown} shown, ${counts.hidden} hidden` : ""}`}
+                      className="recompdeck-focus-ring"
+                      onClick={() => {
+                        setInstallFilter(key);
+                        setInstallLimit(INSTALL_PAGE_SIZE);
+                      }}
+                      onActivate={() => {
+                        setInstallFilter(key);
+                        setInstallLimit(INSTALL_PAGE_SIZE);
+                      }}
+                      style={{
+                        ...smallButtonStyle,
+                        marginTop: 0,
+                        padding: "5px 8px",
+                        textAlign: "center",
+                        border: active
+                          ? "1px solid rgba(102,192,244,0.78)"
+                          : "1px solid rgba(255,255,255,0.12)",
+                        background: active
+                          ? "rgba(38,111,158,0.42)"
+                          : "rgba(255,255,255,0.05)",
+                        color: active ? "#ffffff" : "#c7d5e2",
+                      }}
+                    >
+                      <div style={{ fontSize: 11, fontWeight: 600 }}>{label}</div>
+                      <div style={{ fontSize: 9, color: active ? "#d9edfa" : "#9fb0be" }}>
+                        {counts
+                          ? `${counts.shown} shown · ${counts.hidden} hidden`
+                          : "…"}
+                      </div>
+                    </Focusable>
+                  );
+                })}
+              </Focusable>
+            </PanelSectionRow>
+            <PanelSectionRow>
               <Focusable flow-children="right" style={{ display: "flex", alignItems: "center", gap: 6 }}>
                 <div style={{ flex: 1, minWidth: 0 }}>
                   <TextField
@@ -3808,19 +3991,6 @@ function Content() {
                 <div style={warningStyle}>{warning}</div>
               </PanelSectionRow>
             ))}
-            <PanelSectionRow>
-              <ToggleField
-                label={`Show non-Easy recomps${
-                  installMeta?.non_easy_total ? ` (${installMeta.non_easy_total})` : ""
-                }`}
-                description="Show Manual and Unsupported recomps too."
-                checked={showNonEasy}
-                onChange={(value) => {
-                  setShowNonEasy(value);
-                  setInstallLimit(INSTALL_PAGE_SIZE);
-                }}
-              />
-            </PanelSectionRow>
             {installError && (
               <PanelSectionRow>
                 <div style={errorStyle}>{installError}</div>
@@ -3831,8 +4001,10 @@ function Content() {
                 <div style={muted}>
                   {installQuery.trim()
                     ? `No games match “${installQuery.trim()}”.`
-                    : installTotal === 0 && (installMeta?.local_games ?? 0) + (installMeta?.romm_games ?? 0) > 0
-                      ? "All games are already installed or in Steam. Turn on non-Easy recomps to show hidden matches."
+                    : installTotal === 0 && (installMeta?.filter_counts?.[installFilter]?.hidden ?? 0) > 0
+                      ? `No games match this filter (${
+                          installMeta?.filter_counts?.[installFilter]?.hidden ?? 0
+                        } hidden). Try another filter.`
                       : "No games found. Add a ROM folder or connect RomM."}
                 </div>
               </PanelSectionRow>
@@ -3934,8 +4106,11 @@ function Content() {
                               ? "Local"
                               : "RomM"}
                         </span>
-                        {game.has_easy_recomp && <span style={easyPillStyle}>Easy Install</span>}
-                        {!game.has_easy_recomp &&
+                        {installFilter !== "emulation" && game.has_easy_recomp && (
+                          <span style={easyPillStyle}>Easy Install</span>
+                        )}
+                        {installFilter !== "emulation" &&
+                          !game.has_easy_recomp &&
                           game.recomps.length + game.hidden_non_easy_recomps > 0 && (
                             <span style={manualPillStyle}>Non-Easy recomp</span>
                           )}
@@ -3957,11 +4132,12 @@ function Content() {
                       >
                         {gameMatch?.name || baseName(gamePath)}
                         {gameMatch?.source === "romm" ? " · RomM" : " · Local"}
-                        {game.recomps.length > 0
-                          ? ` · ${game.recomps.length} recomp${game.recomps.length === 1 ? "" : "s"}`
-                          : game.hidden_non_easy_recomps > 0 && !showNonEasy
-                            ? ` · ${game.hidden_non_easy_recomps} non-Easy hidden`
-                            : " · no recomp"}
+                        {installFilter !== "emulation" &&
+                          (game.recomps.length > 0
+                            ? ` · ${game.recomps.length} recomp${game.recomps.length === 1 ? "" : "s"}`
+                            : game.hidden_non_easy_recomps > 0 && installFilter === "easy"
+                              ? ` · ${game.hidden_non_easy_recomps} non-Easy hidden`
+                              : " · no recomp")}
                         {game.emulator_available ? " · RetroDECK emulation" : ""}
                       </div>
                     </div>
@@ -3971,6 +4147,7 @@ function Content() {
                   </Focusable>
                   {expanded && (
                     <div style={{ padding: "0 2px 10px" }}>
+                      {installFilter !== "emulation" && (
                       <div style={choiceBoxStyle}>
                         <div
                           style={{
@@ -3988,10 +4165,10 @@ function Content() {
                         </div>
                         {game.recomps.length === 0 ? (
                           <div style={muted}>
-                            {game.hidden_non_easy_recomps > 0 && !showNonEasy
-                              ? `${game.hidden_non_easy_recomps} hidden non-Easy recomp${
+                            {game.hidden_non_easy_recomps > 0 && installFilter === "easy"
+                              ? `${game.hidden_non_easy_recomps} non-Easy recomp${
                                   game.hidden_non_easy_recomps === 1 ? "" : "s"
-                                }. Turn on “Show non-Easy recomps”.`
+                                } hidden by the Easy Install filter. Switch to “Recomps” to show them.`
                               : "No recomp available for this game."}
                           </div>
                         ) : (
@@ -4312,16 +4489,17 @@ function Content() {
                                 </div>
                               );
                             })()}
-                            {!showNonEasy && game.hidden_non_easy_recomps > 0 && (
+                            {installFilter === "easy" && game.hidden_non_easy_recomps > 0 && (
                               <div style={{ ...muted, marginTop: 6 }}>
-                                {game.hidden_non_easy_recomps} hidden non-Easy recomp
-                                {game.hidden_non_easy_recomps === 1 ? "" : "s"}. Turn on
-                                “Show non-Easy recomps”.
+                                {game.hidden_non_easy_recomps} non-Easy recomp
+                                {game.hidden_non_easy_recomps === 1 ? "" : "s"} hidden by the
+                                Easy Install filter. Switch to “Recomps” to show them.
                               </div>
                             )}
                           </>
                         )}
                       </div>
+                      )}
                       <div style={choiceBoxStyle}>
                         <div
                           style={{
@@ -4536,6 +4714,24 @@ function Content() {
         allowEmpty={true}
         onSave={async (value) => {
           await applySettings({ romm_download_dir: value });
+        }}
+      />,
+      undefined,
+      { bNeverPopOut: true },
+    );
+
+  const openCleanupWhitelistModal = () =>
+    showModal(
+      <TextInputModal
+        title="Add cleanup whitelist path"
+        label="File or folder to protect"
+        description="Cleanup never deletes this path. Folder paths protect everything inside; wildcards like * are supported."
+        initial=""
+        placeholder="~/Games/roms/My Game.iso"
+        submitLabel="Add to whitelist"
+        onSave={async (value) => {
+          const current = snapshot?.settings.cleanup_whitelist ?? [];
+          await applySettings({ cleanup_whitelist: [...current, value] });
         }}
       />,
       undefined,
@@ -5135,6 +5331,37 @@ function Content() {
   } else {
     const localInfo = snapshot?.local_roms;
     const dirs = localInfo?.dirs ?? snapshot?.settings.local_rom_dirs ?? [];
+    const cleanupWhitelist = snapshot?.settings.cleanup_whitelist ?? [];
+    const cleanupItems = cleanupScan?.items ?? [];
+    const removableCleanup = cleanupItems.filter((item) => !item.whitelisted);
+    const removableCleanupSize = removableCleanup.reduce(
+      (sum, item) => sum + Number(item.size || 0),
+      0,
+    );
+    const runCleanup = async () => {
+      if (!cleanupScan || busy || activeJobs.length > 0) return;
+      const ok = await confirmCleanup(cleanupScan);
+      if (!ok) return;
+      setCleanupNotice(null);
+      setCleanupError(null);
+      const job = await withAction(() => startCleanup());
+      if (!job || !job.id) return;
+      const done = await waitForJobDone(job.id);
+      if (done && done.state === "done") {
+        const result = done.result as unknown as CleanupResult;
+        const freed = Number(result?.freed_bytes ?? 0);
+        const removed = Number(result?.removed ?? 0);
+        const errors = Array.isArray(result?.errors) ? result.errors.length : 0;
+        setCleanupNotice(
+          `Removed ${removed} leftover item(s), freed ${humanSize(freed)}.${
+            errors ? ` ${errors} error(s).` : ""
+          }`,
+        );
+      } else if (done && done.state === "error") {
+        setCleanupError(done.error || "Cleanup failed.");
+      }
+      await loadCleanupScan();
+    };
     const scans = localInfo?.scan ?? [];
     const localRoot =
       dirs[0] ??
@@ -5142,6 +5369,7 @@ function Content() {
       localInfo?.suggested_dir ??
       "~/ROMs";
     settingsContent = (
+      <>
       <PanelSection title="Advanced & library">
         {sectionBackRow}
         <PanelSectionRow>
@@ -5285,6 +5513,127 @@ function Content() {
           </ButtonItem>
         </PanelSectionRow>
       </PanelSection>
+      <PanelSection title="Cleanup leftovers">
+        <PanelSectionRow>
+          <div style={muted}>
+            Remove uninstall backups and downloaded RomM ROMs that no installed recomp or
+            emulated game uses anymore. Whitelisted files and folders are never deleted.
+          </div>
+        </PanelSectionRow>
+        <PanelSectionRow>
+          <div style={{ ...muted, marginTop: 4, marginBottom: 2 }}>
+            Whitelist ({cleanupWhitelist.length})
+          </div>
+          {cleanupWhitelist.length === 0 && (
+            <div style={muted}>No whitelisted paths yet.</div>
+          )}
+        </PanelSectionRow>
+        {cleanupWhitelist.map((entry) => (
+          <div key={entry} style={{ ...cardStyle, marginTop: 6 }}>
+            <div style={{ ...muted, overflowWrap: "anywhere", color: "#dce6ef" }}>{entry}</div>
+            <Focusable
+              role="button"
+              aria-label={`Remove whitelist path ${entry}`}
+              className="recompdeck-focus-ring recompdeck-danger-focus"
+              onClick={() =>
+                void withAction(() =>
+                  applySettings({
+                    cleanup_whitelist: cleanupWhitelist.filter((item) => item !== entry),
+                  }),
+                )
+              }
+              onActivate={() =>
+                void withAction(() =>
+                  applySettings({
+                    cleanup_whitelist: cleanupWhitelist.filter((item) => item !== entry),
+                  }),
+                )
+              }
+              style={{ ...destructiveButtonStyle, marginTop: 6 }}
+            >
+              <FaTrashAlt size={10} aria-hidden="true" /> Remove
+            </Focusable>
+          </div>
+        ))}
+        <PanelSectionRow>
+          <Focusable
+            flow-children="right"
+            style={{ display: "flex", gap: 6, flexWrap: "wrap", marginTop: 4, marginBottom: 4 }}
+          >
+            <Focusable
+              role="button"
+              className="recompdeck-focus-ring"
+              onClick={openCleanupWhitelistModal}
+              onActivate={openCleanupWhitelistModal}
+              style={{ ...smallButtonStyle, marginTop: 0 }}
+            >
+              Add whitelist path
+            </Focusable>
+            <Focusable
+              role="button"
+              className="recompdeck-focus-ring"
+              onClick={() => void loadCleanupScan()}
+              onActivate={() => void loadCleanupScan()}
+              style={{ ...smallButtonStyle, marginTop: 0, opacity: cleanupLoading ? 0.45 : 1 }}
+            >
+              {cleanupLoading ? "Scanning..." : "Scan leftovers"}
+            </Focusable>
+          </Focusable>
+        </PanelSectionRow>
+        {cleanupError && (
+          <PanelSectionRow>
+            <div style={errorStyle}>{cleanupError}</div>
+          </PanelSectionRow>
+        )}
+        {cleanupNotice && (
+          <PanelSectionRow>
+            <div role="status" style={muted}>{cleanupNotice}</div>
+          </PanelSectionRow>
+        )}
+        {cleanupScan && (
+          <PanelSectionRow>
+            <div style={muted}>
+              {cleanupScan.total_count === 0
+                ? "No leftovers found."
+                : `${cleanupScan.total_count} leftover item(s) · ${humanSize(cleanupScan.total_size)}${
+                    cleanupScan.whitelisted_count
+                      ? ` · ${cleanupScan.whitelisted_count} protected`
+                      : ""
+                  }`}
+            </div>
+          </PanelSectionRow>
+        )}
+        {cleanupItems.slice(0, 8).map((item) => (
+          <div key={item.path} style={{ ...cardStyle, marginTop: 6 }}>
+            <div style={{ display: "flex", alignItems: "center", gap: 6, flexWrap: "wrap" }}>
+              <b>{item.label}</b>
+              {item.whitelisted && <span style={pillStyle}>Whitelisted</span>}
+            </div>
+            <div style={muted}>
+              {humanSize(item.size)}
+              {item.files > 1 ? ` · ${item.files} files` : ""}
+            </div>
+            <div style={{ ...muted, overflowWrap: "anywhere" }}>{item.path}</div>
+          </div>
+        ))}
+        {cleanupItems.length > 8 && (
+          <PanelSectionRow>
+            <div style={muted}>+ {cleanupItems.length - 8} more item(s)</div>
+          </PanelSectionRow>
+        )}
+        {cleanupScan && removableCleanup.length > 0 && (
+          <PanelSectionRow>
+            <ButtonItem
+              layout="below"
+              disabled={busy || activeJobs.length > 0 || cleanupLoading}
+              onClick={() => void runCleanup()}
+            >
+              {`Clean leftovers (${removableCleanup.length} · ${humanSize(removableCleanupSize)})`}
+            </ButtonItem>
+          </PanelSectionRow>
+        )}
+      </PanelSection>
+      </>
     );
   }
 

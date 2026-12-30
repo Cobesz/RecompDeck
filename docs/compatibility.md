@@ -85,11 +85,15 @@ RecompDeck reads the open `recomplauncher.json` format and supports:
 - Start program detection from `start`, an existing `exe`, `AppRun`, or common
   executable rules.
 
-Recomp options in the Install tab show only **Easy Install** recomps by default:
-profiles with a start program and a required game/disc input that RecompDeck can
-fully set up from the matched ROM. Toggle **Show non-Easy recomps** to also see
-**Manual** and **Unsupported** entries; manual entries may still ask for files in
-their own launcher and unsupported entries show the reason. RetroDECK emulation
+The Install tab defaults to the **Easy Install** filter: only games with an
+**Easy Install** recomp are shown, and only Easy Install recomp options are
+listed. Profiles with a start program and a required game/disc input that
+RecompDeck can fully set up from the matched ROM are Easy Install. The
+**Recomps** filter shows all recomp options including **Manual** and
+**Unsupported** entries; manual entries may still ask for files in their own
+launcher and unsupported entries show the reason. The **Emulated games** filter
+shows only games available through RetroDECK emulation. Each filter shows shown
+and hidden game counts. RetroDECK emulation
 is only offered when ES-DE declares the game's system and the emulator referenced
 by its `<command>` is actually installed (from ES-DE `es_find_rules.xml`,
 RetroDECK components, external components or RetroArch cores); otherwise the game
@@ -127,8 +131,11 @@ shows **Emulator not installed** and the backend refuses that emulation request.
   install or configure emulators or BIOS/firmware files; emulator availability is
   derived from installed RetroDECK components, ES-DE rules and cores.
 - Deleting an installed recomp keeps user-created files inside its folder under
-  `.backups/` beside the library instead of deleting them with release files.
-  Local builds are removed from the library, not deleted from disk.
+  `.backups/` beside the library instead of deleting them with release files;
+  **Advanced & library → Cleanup leftovers** can remove those backups later.
+  Local builds are removed from the library, not deleted from disk. ROM files
+  downloaded from RomM for the recomp are deleted when no other installed game
+  uses them and they are not whitelisted; local/user ROMs are kept.
 - RecompDeck does not handle RecompLauncher launcher updates, accounts, cloud
   saves, mods or playtime sync. RecompDeck writes or removes the Steam non-Steam
   shortcut and offers a Steam restart (now or later); RecompLauncher remains
@@ -170,7 +177,9 @@ shows **Emulator not installed** and the backend refuses that emulation request.
   location are not supported yet. RecompLauncher's own backups, cloud saves and
   account remain untouched.
 - Recomp Steam shortcuts use the catalog's original game title and recomp name
-  (`Game (Recomp)`). Catalog artwork is fetched over HTTPS and cached in the
+  (`Game (Recomp)`). When the recomp name equals or already contains the
+  original title, one name is shown once instead of duplicating it. Catalog
+  artwork is fetched over HTTPS and cached in the
   plugin settings folder; written Steam grid files are `<appid>p` (portrait
   cover), `<appid>` (landscape grid), `_hero`, `_logo` and `_icon`. If the
   catalog has no artwork, artwork URLs are unreachable, or no catalog entry is
@@ -209,8 +218,16 @@ shows **Emulator not installed** and the backend refuses that emulation request.
 - RecompDeck owns its RetroDECK launcher scripts and shortcuts. Emulated games
   are managed separately from installed recomps in **Updates → Emulated games**
   (and **Settings → RetroDECK**). Removing an emulated game deletes the wrapper
-  and Steam entry, not the ROM or saves. A Steam restart is offered only when
-  Steam has a signed-in account and the shortcut is added or removed.
+  and Steam entry and keeps saves. If it was added from RomM, its downloaded ROM
+  is also deleted when no other installed game uses it and it is not whitelisted;
+  local ROMs are kept. A Steam restart is offered only when Steam has a signed-in
+  account and the shortcut is added or removed.
+- **Advanced & library → Cleanup leftovers** removes `.backups/.../uninstall-*`
+  folders and unused ROM files recorded in RecompDeck's download registry. It
+  does not scan or delete arbitrary local ROM folders. Whitelisted file/folder
+  paths and wildcard patterns are skipped by both cleanup and automatic ROM
+  removal. RecompDeck only removes ROM files it downloaded from RomM; files that
+  existed locally before RecompDeck used them are not tracked for deletion.
 - RomM offline support is read-only cache fallback for the ROM list. Installing
   a RomM ROM requires a working connection to download the selected file.
 

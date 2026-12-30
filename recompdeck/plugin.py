@@ -162,6 +162,14 @@ class Plugin:
         service = await self._call(self._ensure_service)
         return await self._call(service.clear_jobs)
 
+    async def scan_cleanup(self) -> dict:
+        service = await self._call(self._ensure_service)
+        return await self._call(service.scan_cleanup)
+
+    async def start_cleanup(self) -> dict:
+        service = await self._call(self._ensure_service)
+        return await self._call(service.start_cleanup)
+
     async def get_job(self, job_id: str, include_log: bool = False) -> Optional[dict]:
         service = await self._call(self._ensure_service)
         return await self._call(service.get_job, job_id, bool(include_log))
@@ -276,6 +284,7 @@ class Plugin:
         offset: int = 0,
         limit: int = 12,
         include_non_easy: bool = False,
+        mode: str = "",
     ) -> dict:
         service = await self._call(self._ensure_service)
         return await self._call(
@@ -284,6 +293,7 @@ class Plugin:
             int(offset),
             int(limit),
             bool(include_non_easy),
+            str(mode or ""),
         )
 
     async def install_retrodeck(self) -> dict:

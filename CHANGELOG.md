@@ -1,5 +1,27 @@
 # Changelog
 
+## v0.6.4 — Free downloaded ROMs on removal and add cleanup leftovers
+
+- Removing an emulated game now deletes its RomM-downloaded ROM file when no
+  other installed game uses it and the path is not whitelisted. Local ROMs are
+  kept.
+- Recomp installs remember which inputs came from RomM; deleting the recomp
+  removes those downloaded ROM files too. Existing tracked downloads are
+  recognized through a small owner-only download registry.
+- Add **Settings → Advanced & library → Cleanup leftovers**: scans uninstall
+  backup folders and unused tracked RomM downloads, shows what will be removed
+  and how much space it frees, and can remove all non-protected leftovers in one
+  go.
+- Add a cleanup whitelist (file/folder paths, wildcards supported). Whitelisted
+  paths are protected from both cleanup and automatic ROM removal.
+- Avoid duplicate Steam shortcut names when the recomp name equals or already
+  contains the original game, for example `Super Metroid Rebirth` instead of
+  `Super Metroid (Super Metroid Rebirth)`.
+- Replace the Install tab toggle with three top filters: **Easy Install**
+  (default), **Recomps** and **Emulated games**. Each filter shows how many
+  games are shown and hidden; Easy Install hides manual/non-easy recomp-only
+  games and Emulated games shows only RetroDECK-playable games.
+
 ## v0.6.3 — ROM dump validation, reliable Steam restarts and emulated games list
 
 - Validate ROM files against the `dumps` metadata in recomp profiles

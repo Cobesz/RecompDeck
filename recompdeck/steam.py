@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import difflib
 import hashlib
 import os
 import pwd
@@ -658,6 +659,37 @@ def _quote_arg(value: str) -> str:
     return '"' + value.replace('"', "") + '"'
 
 
+def _shortcut_name_key(value: str) -> str:
+    text = str(value or "").casefold()
+    text = re.sub(r"['\u2019]s\b", "", text)
+    return " ".join(re.sub(r"[^a-z0-9]+", " ", text).split())
+
+
+def _single_shortcut_name(game: str, recomp: str) -> Optional[str]:
+    """Return one display name when game and recomp are the same or very similar."""
+    a = _shortcut_name_key(game)
+    b = _shortcut_name_key(recomp)
+    if not a or not b:
+        return None
+    if a == b:
+        return game
+    if f" {a} " in f" {b} ":
+        return recomp
+    if f" {b} " in f" {a} ":
+        return game
+    words_a = set(a.split())
+    words_b = set(b.split())
+    if words_a and words_b:
+        shared = words_a & words_b
+        overlap = len(shared) / min(len(words_a), len(words_b))
+        last_a = a.split()[-1]
+        if overlap >= 0.8 or (len(last_a) >= 4 and last_a in shared and overlap >= 0.5):
+            return recomp if len(b) >= len(a) else game
+    if difflib.SequenceMatcher(None, a, b).ratio() >= 0.82:
+        return recomp if len(b) >= len(a) else game
+    return None
+
+
 def shortcut_game_name(entry: dict, catalog_entry: Optional[dict] = None) -> str:
     """Display original game plus the recomp name, e.g. Game (Recomp)."""
     catalog = catalog_entry if isinstance(catalog_entry, dict) else {}
@@ -679,9 +711,10 @@ def shortcut_game_name(entry: dict, catalog_entry: Optional[dict] = None) -> str
             game = text(about.get("name"))
     if not game:
         game = text(catalog.get("name"))
-    if game and recomp and game.casefold() != recomp.casefold():
-        if recomp.casefold() in game.casefold():
-            return game
+    if game and recomp:
+        single = _single_shortcut_name(game, recomp)
+        if single is not None:
+            return single
         return f"{game} ({recomp})"
     return game or recomp
 
