@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import os
 import pwd
 import re
@@ -9,6 +10,7 @@ import shlex
 import shutil
 import signal
 import subprocess
+import threading
 import time
 from dataclasses import dataclass
 from pathlib import Path
@@ -379,13 +381,94 @@ def install_launcher(
     }
 
 
+def _runtime_dir(env: dict[str, str]) -> Path:
+    return Path(env.get("XDG_RUNTIME_DIR") or f"/run/user/{os.getuid()}")
+
+
+def _wayland_socket(runtime: Path, pattern: str) -> Optional[str]:
+    try:
+        candidates = sorted(runtime.glob(pattern))
+    except OSError:
+        candidates = []
+    for candidate in candidates:
+        if candidate.name.endswith(".lock"):
+            continue
+        try:
+            if candidate.is_socket():
+                return candidate.name
+        except OSError:
+            continue
+    return None
+
+
+def is_gaming_mode(env: Optional[dict[str, str]] = None) -> bool:
+    """Whether this is Steam's Gaming Mode (gamescope), not a desktop session."""
+    base = dict(os.environ if env is None else env)
+    desktop = str(base.get("XDG_CURRENT_DESKTOP") or "").lower()
+    if "gamescope" in desktop:
+        return True
+    if base.get("GAMESCOPE_WAYLAND_DISPLAY"):
+        return True
+    runtime = _runtime_dir(base)
+    return _wayland_socket(runtime, "gamescope-*") is not None
+
+
+def _strip_plugin_runtime_env(env: dict[str, str]) -> None:
+    """Remove Decky's Python/Qt/GTK runtime paths injected into plugin processes."""
+    for key in list(env):
+        if key.startswith(("LD_", "PYTHON", "QT_", "GIO_", "GTK_")) or key in (
+            "GI_TYPELIB_PATH",
+            "GSETTINGS_SCHEMA_DIR",
+            "DECKY_PLUGIN_SETTINGS_DIR",
+            "DECKY_PLUGIN_RUNTIME_DIR",
+            "DECKY_PLUGIN_DIR",
+        ):
+            env.pop(key, None)
+
+
+_GAMESCOPE_ENV_KEYS = frozenset(
+    {
+        "DBUS_SESSION_BUS_ADDRESS",
+        "DESKTOP_SESSION",
+        "DISPLAY",
+        "GAMESCOPE_WAYLAND_DISPLAY",
+        "SteamDeck",
+        "SteamOS",
+        "WAYLAND_DISPLAY",
+        "XAUTHORITY",
+        "XDG_CURRENT_DESKTOP",
+        "XDG_RUNTIME_DIR",
+        "XDG_SESSION_DESKTOP",
+        "XDG_SESSION_TYPE",
+    }
+)
+
+
+def _read_gamescope_environment(runtime: Path) -> dict[str, str]:
+    """Read SteamOS's gamescope-environment file without copying secrets."""
+    try:
+        lines = (runtime / "gamescope-environment").read_text(encoding="utf-8").splitlines()
+    except OSError:
+        return {}
+    values: dict[str, str] = {}
+    for raw_line in lines:
+        line = raw_line.strip()
+        if not line or line.startswith("#") or "=" not in line:
+            continue
+        key, value = line.split("=", 1)
+        if key in _GAMESCOPE_ENV_KEYS or key.startswith("GAMESCOPE_"):
+            values[key] = value
+    return values
+
+
 def session_env(env: Optional[dict[str, str]] = None) -> dict[str, str]:
     """Complete the desktop-session variables Decky's service environment lacks.
 
     Decky runs the plugin from a systemd service whose environment usually has no
     DISPLAY, WAYLAND_DISPLAY, XDG_RUNTIME_DIR or D-Bus address. GUI apps such as
     RecompLauncher's GTK/Tauri window and RetroDECK need those to connect to the
-    active desktop or Steam Game Mode session.
+    active desktop or Steam Game Mode session. In Game Mode, SteamOS also records
+    the session's display variables in ``gamescope-environment``.
     """
     out = dict(os.environ if env is None else env)
     uid = os.getuid()
@@ -401,30 +484,39 @@ def session_env(env: Optional[dict[str, str]] = None) -> dict[str, str]:
         out["LOGNAME"] = out["USER"]
     if not out.get("PATH"):
         out["PATH"] = "/usr/local/bin:/usr/bin:/bin"
-    runtime = Path(out.get("XDG_RUNTIME_DIR") or f"/run/user/{uid}")
+    runtime = _runtime_dir(out)
     if runtime.is_dir():
         out["XDG_RUNTIME_DIR"] = str(runtime)
     bus = runtime / "bus"
     if not out.get("DBUS_SESSION_BUS_ADDRESS") and bus.exists():
         out["DBUS_SESSION_BUS_ADDRESS"] = f"unix:path={bus}"
-    if not out.get("WAYLAND_DISPLAY"):
-        for pattern in ("wayland-*", "gamescope-*"):
-            try:
-                candidates = sorted(runtime.glob(pattern))
-            except OSError:
-                candidates = []
-            for candidate in candidates:
-                if candidate.name.endswith(".lock"):
-                    continue
-                try:
-                    is_socket = candidate.is_socket()
-                except OSError:
-                    is_socket = False
-                if is_socket:
-                    out["WAYLAND_DISPLAY"] = candidate.name
-                    break
-            if out.get("WAYLAND_DISPLAY"):
-                break
+    gamescope_socket = _wayland_socket(runtime, "gamescope-*")
+    wayland_socket = _wayland_socket(runtime, "wayland-*")
+    current_wayland = str(out.get("WAYLAND_DISPLAY") or "").strip()
+    gaming = (
+        "gamescope" in str(out.get("XDG_CURRENT_DESKTOP") or "").lower()
+        or bool(out.get("GAMESCOPE_WAYLAND_DISPLAY"))
+        or gamescope_socket is not None
+    )
+    if gaming:
+        # An active gamescope session means Gaming Mode. Prefer its recorded
+        # display/auth values over any desktop session variables left in the
+        # Decky service environment, and over desktop Wayland sockets.
+        gamescope_values = _read_gamescope_environment(runtime)
+        if gamescope_values:
+            out.update(gamescope_values)
+        if gamescope_socket and not gamescope_values.get("WAYLAND_DISPLAY"):
+            out["WAYLAND_DISPLAY"] = gamescope_socket
+        if not out.get("WAYLAND_DISPLAY") and gamescope_socket:
+            out["WAYLAND_DISPLAY"] = gamescope_socket
+        out.setdefault(
+            "GAMESCOPE_WAYLAND_DISPLAY",
+            gamescope_socket or str(out.get("WAYLAND_DISPLAY") or "gamescope-0"),
+        )
+        if "gamescope" not in str(out.get("XDG_CURRENT_DESKTOP") or "").lower():
+            out["XDG_CURRENT_DESKTOP"] = "gamescope"
+    elif not current_wayland and wayland_socket:
+        out["WAYLAND_DISPLAY"] = wayland_socket
     if not out.get("DISPLAY"):
         x11 = Path("/tmp/.X11-unix")
         try:
@@ -436,7 +528,11 @@ def session_env(env: Optional[dict[str, str]] = None) -> dict[str, str]:
         out["XDG_SESSION_TYPE"] = "wayland" if out.get("WAYLAND_DISPLAY") else "x11"
     if not out.get("XAUTHORITY"):
         try:
-            candidates = sorted(runtime.glob("xauth_*"))
+            candidates = sorted(
+                runtime.glob("xauth_*"),
+                key=lambda candidate: candidate.stat().st_mtime,
+                reverse=True,
+            )
         except OSError:
             candidates = []
         for candidate in candidates:
@@ -461,17 +557,169 @@ def _check_started(process: subprocess.Popen, label: str) -> None:
         )
 
 
-def open_launcher(env: Optional[dict[str, str]], data_dir: Optional[Path] = None) -> dict:
-    """Start the installed RecompLauncher so the player can finish its onboarding."""
+def _launcher_setup_done(data_dir: Optional[Path]) -> bool:
+    if data_dir is None:
+        return False
+    try:
+        raw = json.loads((Path(data_dir) / "library.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return False
+    if not isinstance(raw, dict):
+        return False
+    settings = raw.get("settings")
+    return isinstance(settings, dict) and settings.get("setup_done") is True
+
+
+def _run_quiet(
+    argv: list[str],
+    env: dict[str, str],
+    *,
+    timeout: float = 1.0,
+    capture: bool = False,
+) -> Optional[subprocess.CompletedProcess]:
+    try:
+        return subprocess.run(
+            argv,
+            env=env,
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE if capture else subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            text=capture,
+            timeout=timeout,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+
+
+def _xdotool_window_area(xdotool: str, window_id: str, env: dict[str, str]) -> int:
+    result = _run_quiet(
+        [xdotool, "getwindowgeometry", "--shell", window_id], env, timeout=1.0, capture=True
+    )
+    if result is None or result.returncode != 0:
+        return -1
+    values: dict[str, str] = {}
+    for line in str(result.stdout or "").splitlines():
+        if "=" in line:
+            key, value = line.split("=", 1)
+            values[key] = value
+    try:
+        return int(values["WIDTH"]) * int(values["HEIGHT"])
+    except (KeyError, ValueError):
+        return -1
+
+
+def _activate_with_xdotool(env: dict[str, str], xdotool: str, pattern: str) -> bool:
+    result = _run_quiet([xdotool, "search", "--class", pattern], env, capture=True)
+    if result is None or result.returncode != 0:
+        return False
+    window_ids = [word for word in str(result.stdout or "").split() if word.isdigit()]
+    if not window_ids:
+        return False
+    ranked = sorted(
+        ((_xdotool_window_area(xdotool, window_id, env), window_id) for window_id in window_ids),
+        reverse=True,
+    )
+    for _, window_id in ranked:
+        for action in ("windowactivate", "windowfocus"):
+            activated = _run_quiet([xdotool, action, "--sync", window_id], env, timeout=2.0)
+            if activated is not None and activated.returncode == 0:
+                return True
+    return False
+
+
+def _activate_with_wmctrl(env: dict[str, str], wmctrl: str, names: tuple[str, ...]) -> bool:
+    for name in names:
+        result = _run_quiet([wmctrl, "-x", "-a", name], env, timeout=1.0)
+        if result is not None and result.returncode == 0:
+            return True
+    return False
+
+
+def _activate_window(
+    env: dict[str, str],
+    *,
+    pattern: str,
+    names: tuple[str, ...],
+    timeout: float = 8.0,
+) -> bool:
+    """Raise an existing window, preferring xdotool (present on SteamOS)."""
+    if not env.get("DISPLAY"):
+        return False
+    xdotool = shutil.which("xdotool", path=env.get("PATH"))
+    wmctrl = shutil.which("wmctrl", path=env.get("PATH"))
+    if not xdotool and not wmctrl:
+        return False
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        if xdotool and _activate_with_xdotool(env, xdotool, pattern):
+            return True
+        if wmctrl and _activate_with_wmctrl(env, wmctrl, names):
+            return True
+        time.sleep(0.25)
+    return False
+
+
+def _activate_launcher_window(env: dict[str, str], timeout: float = 8.0) -> None:
+    """Raise a windowed RecompLauncher over Steam in Gaming Mode."""
+    _activate_window(
+        env,
+        pattern="recomplauncher",
+        names=("recomplauncher", "RecompLauncher"),
+        timeout=timeout,
+    )
+
+
+def open_launcher(
+    env: Optional[dict[str, str]],
+    data_dir: Optional[Path] = None,
+    *,
+    setup_done: Optional[bool] = None,
+) -> dict:
+    """Start the installed RecompLauncher so the player can finish its onboarding.
+
+    In Steam Gaming Mode, RecompLauncher's first-run setup is always a desktop
+    window (Big Picture only starts once setup is done). Launching that window as
+    Wayland from Decky's service leaves it behind Steam, so use XWayland and raise
+    it with xdotool/wmctrl; once onboarding is complete, ask for Big Picture directly.
+    """
     base_env = dict(os.environ if env is None else env)
     command = find_recomp_launcher(base_env, data_dir)
     if command is None:
         raise LauncherNotFound("RecompLauncher is not installed.")
-    argv = [str(command.path), *command.prefix_args]
+    ready = bool(setup_done) if setup_done is not None else _launcher_setup_done(data_dir)
+    child_env = session_env(base_env)
+    _strip_plugin_runtime_env(child_env)
+    gaming = is_gaming_mode(child_env)
+    extra_args: list[str] = []
+    flatpak_flags: list[str] = []
+    if gaming:
+        child_env["GDK_BACKEND"] = "x11"
+        flatpak_flags.append("--env=GDK_BACKEND=x11")
+        if not ready:
+            # The first-run wizard must be visible and draw on XWayland above
+            # Steam; the safe WebKit renderer avoids a blank first window.
+            child_env["WEBKIT_DISABLE_DMABUF_RENDERER"] = "1"
+            child_env["WEBKIT_DISABLE_COMPOSITING_MODE"] = "1"
+            flatpak_flags.extend(
+                [
+                    "--env=WEBKIT_DISABLE_DMABUF_RENDERER=1",
+                    "--env=WEBKIT_DISABLE_COMPOSITING_MODE=1",
+                ]
+            )
+        else:
+            extra_args.append("--bigpicture")
+    if command.kind == "flatpak" and flatpak_flags:
+        prefix = list(command.prefix_args)
+        if len(prefix) >= 2 and prefix[0] == "run":
+            argv = [str(command.path), prefix[0], *flatpak_flags, *prefix[1:], *extra_args]
+        else:
+            argv = [str(command.path), *command.prefix_args, *flatpak_flags, *extra_args]
+    else:
+        argv = [str(command.path), *command.prefix_args, *extra_args]
     try:
         process = subprocess.Popen(
             argv,
-            env=session_env(base_env),
+            env=child_env,
             stdin=subprocess.DEVNULL,
             stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL,
@@ -481,11 +729,20 @@ def open_launcher(env: Optional[dict[str, str]], data_dir: Optional[Path] = None
     except OSError as exc:
         raise RecompDeckError(f"Could not open RecompLauncher: {exc}") from exc
     _check_started(process, "RecompLauncher")
+    if gaming:
+        threading.Thread(
+            target=_activate_launcher_window,
+            args=(dict(child_env),),
+            name="recompdeck-launcher-focus",
+            daemon=True,
+        ).start()
     pid = getattr(process, "pid", None)
     return {
         "launched": True,
         "path": str(command.path),
         "kind": command.kind,
+        "gaming_mode": gaming,
+        "onboarding": not ready,
         "pid": pid if isinstance(pid, int) and pid > 1 else None,
     }
 
@@ -533,12 +790,7 @@ def open_folder(path: Path, env: Optional[dict[str, str]] = None) -> dict:
     child_env = session_env(base_env)
     # The Decky plugin runtime injects library/Qt paths for its own interpreter;
     # those must not leak into desktop file-manager processes.
-    for key in list(child_env):
-        if key.startswith(("LD_", "PYTHON", "QT_", "GIO_", "GTK_")) or key in (
-            "GI_TYPELIB_PATH",
-            "GSETTINGS_SCHEMA_DIR",
-        ):
-            child_env.pop(key, None)
+    _strip_plugin_runtime_env(child_env)
     child_env["PATH"] = "/usr/local/bin:/usr/bin:/bin"
     opener_name = Path(opener).name.lower()
     if opener_name == "dolphin" and child_env.get("DISPLAY"):
@@ -574,21 +826,9 @@ def _activate_file_manager(app: str, env: dict[str, str]) -> None:
     window_class = classes.get(app)
     if not window_class or not env.get("DISPLAY"):
         return
-    wmctrl = shutil.which("wmctrl", path=env.get("PATH"))
-    if not wmctrl:
-        return
-    for _ in range(5):
-        try:
-            result = subprocess.run(
-                [wmctrl, "-x", "-a", window_class],
-                env=env,
-                stdin=subprocess.DEVNULL,
-                stdout=subprocess.DEVNULL,
-                stderr=subprocess.DEVNULL,
-                timeout=1,
-            )
-        except (OSError, subprocess.TimeoutExpired):
-            return
-        if result.returncode == 0:
-            return
-        time.sleep(0.15)
+    _activate_window(
+        env,
+        pattern=re.escape(window_class),
+        names=(window_class,),
+        timeout=1.0,
+    )

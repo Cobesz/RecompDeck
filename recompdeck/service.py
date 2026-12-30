@@ -1588,6 +1588,7 @@ class RecompService:
                 "installed": bool(launcher_command is not None),
                 "launcher_path": str(launcher_command.path) if launcher_command else None,
                 "launcher_kind": launcher_command.kind if launcher_command else "",
+                "gaming_mode": launcher.is_gaming_mode(self.env),
                 "onboarded": bool(lib is not None and lib.settings.get("setup_done") is True),
                 "ready": bool(
                     launcher_command is not None
@@ -4276,7 +4277,9 @@ class RecompService:
         setup_already_done = bool(
             self._library is not None and self._library.settings.get("setup_done") is True
         )
-        result = launcher.open_launcher(self.env, data_dir)
+        result = launcher.open_launcher(
+            self.env, data_dir, setup_done=setup_already_done
+        )
         pid = result.get("pid")
         if not setup_already_done and isinstance(pid, int) and pid > 1:
             self._launched_launcher_pid = pid

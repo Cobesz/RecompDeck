@@ -1,4 +1,5 @@
 import hashlib
+import json
 import os
 import pwd
 import signal
@@ -239,6 +240,192 @@ class LauncherFilesTests(unittest.TestCase):
             self.assertEqual(env["XDG_SESSION_TYPE"], "wayland")
             self.assertTrue(env["DISPLAY"])
             self.assertEqual(env["USER"], pwd.getpwuid(os.getuid()).pw_name)
+
+    def test_session_env_prefers_gamescope_socket_and_marks_gaming_mode(self):
+        with tempfile.TemporaryDirectory() as td:
+            runtime = Path(td)
+            wayland = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+            wayland.bind(str(runtime / "wayland-0"))
+            self.addCleanup(wayland.close)
+            gamescope = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+            gamescope.bind(str(runtime / "gamescope-0"))
+            self.addCleanup(gamescope.close)
+            (runtime / "gamescope-environment").write_text(
+                "DISPLAY=:7\n"
+                "XAUTHORITY=/run/user/1000/xauth_gamescope\n"
+                "WAYLAND_DISPLAY=gamescope-0\n"
+                "GAMESCOPE_WAYLAND_DISPLAY=gamescope-0\n"
+                "XDG_CURRENT_DESKTOP=gamescope\n"
+                "UNRELATED_SECRET=do-not-copy\n",
+                encoding="utf-8",
+            )
+            env = launcher.session_env(
+                {
+                    "HOME": td,
+                    "XDG_RUNTIME_DIR": str(runtime),
+                    "XDG_CURRENT_DESKTOP": "KDE",
+                    "DISPLAY": ":0",
+                    "XAUTHORITY": "/old/xauth",
+                    "WAYLAND_DISPLAY": "wayland-0",
+                    "PATH": "/usr/bin:/bin",
+                }
+            )
+            self.assertTrue(launcher.is_gaming_mode(env))
+            self.assertEqual(env["DISPLAY"], ":7")
+            self.assertEqual(env["XAUTHORITY"], "/run/user/1000/xauth_gamescope")
+            self.assertEqual(env["WAYLAND_DISPLAY"], "gamescope-0")
+            self.assertEqual(env["GAMESCOPE_WAYLAND_DISPLAY"], "gamescope-0")
+            self.assertEqual(env["XDG_CURRENT_DESKTOP"], "gamescope")
+            self.assertNotIn("UNRELATED_SECRET", env)
+
+    def test_session_env_desktop_ignores_stale_gamescope_environment(self):
+        with tempfile.TemporaryDirectory() as td:
+            runtime = Path(td)
+            wayland = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+            wayland.bind(str(runtime / "wayland-0"))
+            self.addCleanup(wayland.close)
+            (runtime / "gamescope-environment").write_text(
+                "DISPLAY=:7\nXDG_CURRENT_DESKTOP=gamescope\n",
+                encoding="utf-8",
+            )
+            env = launcher.session_env(
+                {
+                    "HOME": td,
+                    "XDG_RUNTIME_DIR": str(runtime),
+                    "XDG_CURRENT_DESKTOP": "KDE",
+                    "DISPLAY": ":0",
+                    "WAYLAND_DISPLAY": "wayland-0",
+                    "PATH": "/usr/bin:/bin",
+                }
+            )
+            self.assertFalse(launcher.is_gaming_mode(env))
+            self.assertEqual(env["DISPLAY"], ":0")
+            self.assertEqual(env["WAYLAND_DISPLAY"], "wayland-0")
+            self.assertEqual(env["XDG_CURRENT_DESKTOP"], "KDE")
+
+    def _gaming_env(self, home: Path, command: Path, data_dir: Path, setup_done: bool) -> dict:
+        runtime = home / "run"
+        runtime.mkdir(parents=True)
+        gamescope = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        gamescope.bind(str(runtime / "gamescope-0"))
+        self.addCleanup(gamescope.close)
+        data_dir.mkdir(parents=True)
+        (data_dir / "library.json").write_text(
+            json.dumps(
+                {
+                    "format": 4,
+                    "installed": {},
+                    "settings": {"library_dir": str(home / "lib"), "setup_done": setup_done},
+                    "roms": [],
+                }
+            ),
+            encoding="utf-8",
+        )
+        return {
+            "HOME": str(home),
+            "PATH": "/usr/bin:/bin",
+            "XDG_RUNTIME_DIR": str(runtime),
+            "DISPLAY": ":0",
+            "RECOMPDECK_RECOMPLAUNCHER_PATH": str(command),
+            "LD_LIBRARY_PATH": "/decky/runtime/lib",
+            "PYTHONPATH": "/decky/runtime/python",
+        }
+
+    def test_open_launcher_game_mode_onboarding_uses_visible_x11_window(self):
+        with tempfile.TemporaryDirectory() as td:
+            home = Path(td)
+            command = home / "RecompLauncher.AppImage"
+            command.write_bytes(b"x")
+            command.chmod(0o755)
+            env = self._gaming_env(home, command, home / "data", setup_done=False)
+            with mock.patch("recompdeck.launcher.subprocess.Popen") as popen, \
+                 mock.patch("recompdeck.launcher.threading.Thread") as thread:
+                popen.return_value.poll.return_value = None
+                result = launcher.open_launcher(env, home / "data")
+            self.assertTrue(result["launched"])
+            self.assertTrue(result["gaming_mode"])
+            self.assertTrue(result["onboarding"])
+            self.assertEqual(popen.call_args.args[0], [str(command)])
+            child_env = popen.call_args.kwargs["env"]
+            self.assertEqual(child_env["GDK_BACKEND"], "x11")
+            self.assertEqual(child_env["XDG_CURRENT_DESKTOP"], "gamescope")
+            self.assertEqual(child_env["GAMESCOPE_WAYLAND_DISPLAY"], "gamescope-0")
+            self.assertEqual(child_env["WEBKIT_DISABLE_DMABUF_RENDERER"], "1")
+            self.assertEqual(child_env["WEBKIT_DISABLE_COMPOSITING_MODE"], "1")
+            self.assertNotIn("LD_LIBRARY_PATH", child_env)
+            self.assertNotIn("PYTHONPATH", child_env)
+            thread.assert_called_once()
+            self.assertIs(thread.call_args.kwargs["target"], launcher._activate_launcher_window)
+            self.assertTrue(thread.call_args.kwargs["daemon"])
+            thread.return_value.start.assert_called_once()
+
+    def test_open_launcher_game_mode_after_setup_requests_big_picture(self):
+        with tempfile.TemporaryDirectory() as td:
+            home = Path(td)
+            command = home / "RecompLauncher.AppImage"
+            command.write_bytes(b"x")
+            command.chmod(0o755)
+            env = self._gaming_env(home, command, home / "data", setup_done=True)
+            with mock.patch("recompdeck.launcher.subprocess.Popen") as popen, \
+                 mock.patch("recompdeck.launcher.threading.Thread") as thread:
+                popen.return_value.poll.return_value = None
+                result = launcher.open_launcher(env, home / "data")
+            self.assertTrue(result["gaming_mode"])
+            self.assertFalse(result["onboarding"])
+            self.assertEqual(popen.call_args.args[0], [str(command), "--bigpicture"])
+            child_env = popen.call_args.kwargs["env"]
+            self.assertEqual(child_env["GDK_BACKEND"], "x11")
+            self.assertNotIn("WEBKIT_DISABLE_DMABUF_RENDERER", child_env)
+            thread.return_value.start.assert_called_once()
+
+    def test_activate_launcher_window_prefers_xdotool_and_largest_window(self):
+        env = {"DISPLAY": ":0", "PATH": "/usr/bin:/bin"}
+
+        def fake_which(name, path=None):
+            return "/usr/bin/xdotool" if name == "xdotool" else None
+
+        def fake_run(argv, **kwargs):
+            if argv[1] == "search":
+                return mock.Mock(returncode=0, stdout="111 222\n")
+            if argv[1] == "getwindowgeometry":
+                size = "100 100" if argv[-1] == "111" else "800 600"
+                width, height = size.split()
+                return mock.Mock(
+                    returncode=0,
+                    stdout=f"WIDTH={width}\nHEIGHT={height}\n",
+                )
+            if argv[1] == "windowactivate":
+                self.assertEqual(argv[-1], "222")
+                return mock.Mock(returncode=0, stdout="")
+            self.fail(f"unexpected command: {argv}")
+
+        with mock.patch("recompdeck.launcher.shutil.which", side_effect=fake_which), \
+             mock.patch("recompdeck.launcher.subprocess.run", side_effect=fake_run) as run, \
+             mock.patch("recompdeck.launcher.time.sleep"):
+            launcher._activate_launcher_window(env)
+        self.assertEqual(
+            run.call_args_list[0].args[0],
+            ["/usr/bin/xdotool", "search", "--class", "recomplauncher"],
+        )
+        self.assertIn(
+            ["/usr/bin/xdotool", "windowactivate", "--sync", "222"],
+            [call.args[0] for call in run.call_args_list],
+        )
+
+    def test_activate_launcher_window_falls_back_to_wmctrl(self):
+        env = {"DISPLAY": ":0", "PATH": "/usr/bin:/bin"}
+
+        def fake_which(name, path=None):
+            return "/usr/bin/wmctrl" if name == "wmctrl" else None
+
+        results = [mock.Mock(returncode=1), mock.Mock(returncode=0)]
+        with mock.patch("recompdeck.launcher.shutil.which", side_effect=fake_which), \
+             mock.patch("recompdeck.launcher.subprocess.run", side_effect=results) as run, \
+             mock.patch("recompdeck.launcher.time.sleep"):
+            launcher._activate_launcher_window(env)
+        self.assertEqual(run.call_count, 2)
+        self.assertEqual(run.call_args_list[0].args[0], ["/usr/bin/wmctrl", "-x", "-a", "recomplauncher"])
+        self.assertEqual(run.call_args_list[1].args[0], ["/usr/bin/wmctrl", "-x", "-a", "RecompLauncher"])
 
     def test_open_launcher_reports_immediate_crash(self):
         with tempfile.TemporaryDirectory() as td:

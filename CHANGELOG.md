@@ -1,5 +1,18 @@
 # Changelog
 
+## v0.7.3 — Make RecompLauncher first-time setup open in Game Mode
+
+- Fix opening RecompLauncher from Decky in Steam Game Mode before onboarding:
+  detect gamescope/Game Mode, read SteamOS's `gamescope-environment` display/auth
+  values, launch the first-run window through XWayland with WebKit's safe
+  renderer, sanitize Decky runtime library variables, and raise the
+  RecompLauncher window over Steam with `xdotool` (or `wmctrl` as fallback).
+- Once RecompLauncher onboarding is complete, opening it in Game Mode now passes
+  `--bigpicture` so it opens fullscreen for the Deck.
+- Add a fallback note in the setup wizard and Settings explaining how to finish
+  the one-time setup in Desktop Mode if a Game Mode session still hides the
+  window.
+
 ## v0.7.2 — Compact Install filter checkboxes
 
 - Replace the four full-width Install filter toggles with a compact 2×2 grid of

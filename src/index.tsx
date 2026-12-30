@@ -290,6 +290,7 @@ type LauncherInfo = {
   onboarded: boolean;
   ready: boolean;
   setup_done: boolean | null;
+  gaming_mode?: boolean;
 };
 
 type RommInfo = {
@@ -2363,6 +2364,15 @@ function SetupWizard({
         {localError && (
           <PanelSectionRow>
             <div role="alert" style={errorStyle}>{localError}</div>
+          </PanelSectionRow>
+        )}
+        {!launcherReady && launcher?.installed && launcher.gaming_mode && (
+          <PanelSectionRow>
+            <div style={{ ...warningStyle, lineHeight: 1.45 }}>
+              In Steam Game Mode the first-time setup opens as a window over Steam. If it does
+              not appear, switch to Desktop Mode, finish RecompLauncher&apos;s setup once there,
+              then return to Game Mode.
+            </div>
           </PanelSectionRow>
         )}
         {!launcherReady && (
@@ -5545,6 +5555,9 @@ function Content() {
                 {!launcher?.installed
                   ? "Installs to ~/Applications. Open it once to finish setup."
                   : "Finish its welcome setup once; it closes automatically when done."}
+                {launcher?.installed && launcher.gaming_mode
+                  ? " In Game Mode the setup opens in a window over Steam; if it does not appear, finish it once in Desktop Mode and return."
+                  : ""}
               </div>
             </PanelSectionRow>
           )}

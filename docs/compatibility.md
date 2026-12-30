@@ -144,6 +144,10 @@ first-time game build and cartridge selection.
 ## Known limitations
 
 - Windows, macOS and Android are not supported by this plugin.
+- RecompLauncher's first-time setup is a desktop window (Big Picture starts
+  only after setup). In Steam Game Mode RecompDeck opens it via XWayland and
+  raises it over Steam; if a particular Game Mode session still hides it, finish
+  the one-time setup in Desktop Mode and return to Game Mode.
 - Windows/Proton builds are not updated.
 - Local builds and pinned recomps are not updated.
 - Profiles with a shared Wii U common key are not supported.

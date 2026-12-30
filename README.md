@@ -39,7 +39,7 @@ See [compatibility and limitations](docs/compatibility.md) and the [user guide](
 ## Requirements
 
 - Linux x86_64 (SteamOS / Steam Deck or compatible desktop) with [Decky Loader](https://github.com/SteamDeckHomebrew/decky-loader).
-- **RecompLauncher** (required) installed and set up once so its data folder, `library.json`, ROM scan and library folder exist. RecompDeck can download and verify the official Linux AppImage if it is missing; complete its welcome setup once. Gear Lever/AppImage installations are detected automatically.
+- **RecompLauncher** (required) installed and set up once so its data folder, `library.json`, ROM scan and library folder exist. RecompDeck can download and verify the official Linux AppImage if it is missing; complete its welcome setup once. In Steam Game Mode, RecompDeck opens the first-run setup as a visible X11 window over Steam and raises it automatically; if it still does not appear, finish the one-time setup in Desktop Mode and return. Gear Lever/AppImage installations are detected automatically.
 - A writable **RecompLauncher library folder** with enough free space for downloads, staging and installed files.
 - A local ROM source: RecompLauncher's ROM folder (optionally ES-DE system subfolders such as `snes/`, `psx/`, `gba/`) and/or optional extra folders added in Settings. No RomM account or RetroDECK is needed for local recomps.
 - Optional **RomM** server (RomM 5.4.1 or newer) reachable over HTTP/HTTPS, with a username/password, API token or pairing code. Self-signed HTTPS requires **Allow insecure SSL**.

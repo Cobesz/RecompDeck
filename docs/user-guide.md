@@ -66,7 +66,11 @@ external app.
    remain locked until RecompLauncher is ready. **Check again** re-detects it.
    RecompLauncher closes automatically when opened from RecompDeck and its
    welcome setup is done. The ROM folder chosen in RecompLauncher is used
-   automatically as the local ROM library.
+   automatically as the local ROM library. In Steam Game Mode, Decky has no
+   desktop panel to show a normal window, so RecompDeck launches the one-time
+   setup through XWayland and raises it above Steam. If the setup window still
+   does not appear, switch to Desktop Mode, open RecompLauncher once to complete
+   the welcome setup there, then return to Game Mode.
 3. **RetroDECK (optional)** — clearly labelled optional/emulation. Install from
    Flathub or open RetroDECK to finish its first-run setup; **Check again**
    re-detects it. Select **Next** to leave it for later in Settings or per game.
