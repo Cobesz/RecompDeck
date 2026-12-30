@@ -544,12 +544,15 @@ they cannot run untrusted scans with a write token; CI still tests their built
 plugin.
 
 `.github/dependabot.yml` groups minor/patch npm version updates by production
-and development dependencies and groups GitHub Actions updates. Major updates
-and security updates stay as individual pull requests. The Dependabot
-automation workflow labels production npm updates `release-pending`; critical
-production security updates (CVSS 9.0 or higher, patch/minor, no maintainer
-changes, package files only) also get `security-release` and auto-merge after
-required checks.
+and development dependencies and groups GitHub Actions updates. Routine major
+version updates are ignored so they only happen as deliberate manual upgrades;
+Dependabot still opens security updates for any severity, including majors.
+The Dependabot automation workflow labels production npm updates
+`release-pending` and auto-merges patch/minor updates that touch only package
+files (npm) or workflow files (GitHub Actions) after the required CI checks.
+Critical production security updates (CVSS 9.0 or higher, patch/minor, no
+maintainer changes, package files only) also get `security-release` for an
+immediate release; major security updates stay open for manual review.
 
 The Release train workflow runs on Monday/Wednesday/Friday and on pushes to
 `main`. Scheduled and manual runs release all merged `release-pending` pull

@@ -164,6 +164,7 @@ class DocumentationTests(unittest.TestCase):
         self.assertIn('package-ecosystem: "github-actions"', dependabot)
         self.assertIn('npm-production-minor-patch', dependabot)
         self.assertIn('npm-development-minor-patch', dependabot)
+        self.assertIn('version-update:semver-major', dependabot)
         automation = (ROOT / '.github' / 'workflows' / 'dependabot.yml').read_text(encoding='utf-8')
         self.assertIn('dependabot/fetch-metadata@', automation)
         self.assertIn('security-release', automation)

@@ -47,13 +47,16 @@ to avoid touching `release/`.
 ## Automated dependency releases
 
 Dependabot opens grouped version-update pull requests for npm minor/patch
-production and development dependencies and for GitHub Actions. Production npm
-pull requests get the `release-pending` label once they pass through the
-Dependabot automation workflow. Critical production security updates (CVSS 9.0
-or higher, patch/minor, package files only, no maintainer changes) are also
-labeled `security-release` and have GitHub auto-merge enabled after the required
-CI checks. Development-only and GitHub Actions updates never trigger a plugin
-release.
+production and development dependencies and for GitHub Actions. Routine major
+version updates are ignored and can be upgraded deliberately; security updates
+are not affected by that ignore rule. Patch/minor Dependabot pull requests that
+touch only package files (npm) or workflow files (GitHub Actions) have GitHub
+auto-merge enabled after the required CI checks. Production npm pull requests
+get `release-pending`; development-only and GitHub Actions updates never
+trigger a plugin release. Critical production security updates (CVSS 9.0 or
+higher, patch/minor, package files only, no maintainer changes) are also
+labeled `security-release` for an immediate release; major security updates
+stay open for manual review.
 
 The Release train workflow runs every Monday, Wednesday and Friday, plus on
 pushes to `main` and manual dispatches. Scheduled runs bundle all merged

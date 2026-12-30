@@ -53,16 +53,23 @@ jobs:
           files_output="$(gh api --paginate "repos/${GITHUB_REPOSITORY}/pulls/${PR_NUMBER}/files" --jq '.[].filename')"
           mapfile -t changed <<< "$files_output"
           package_only=true
+          workflows_only=true
           if [ -z "$files_output" ] || [ "${#changed[@]}" -eq 0 ]; then
             package_only=false
+            workflows_only=false
           fi
           for file in "${changed[@]}"; do
             case "$file" in
               package.json|package-lock.json) ;;
               *) package_only=false ;;
             esac
+            case "$file" in
+              .github/workflows/*.yml|.github/workflows/*.yaml) ;;
+              *) workflows_only=false ;;
+            esac
           done
           echo "package_only=$package_only" >> "$GITHUB_OUTPUT"
+          echo "workflows_only=$workflows_only" >> "$GITHUB_OUTPUT"
 
       - name: Label and auto-merge qualifying security updates
         id: classify
@@ -78,28 +85,50 @@ jobs:
           MAINTAINER_CHANGES: ${{ steps.meta.outputs.maintainer-changes }}
           DEPENDENCY_GROUP: ${{ steps.meta.outputs.dependency-group }}
           PACKAGE_ONLY: ${{ steps.files.outputs.package_only }}
+          WORKFLOWS_ONLY: ${{ steps.files.outputs.workflows_only }}
         run: |
           set -euo pipefail
           production=false
           critical=false
+          auto_merge=false
+          files_ok=false
+          non_major=false
 
-          if [[ "$ECOSYSTEM" == "npm" || "$ECOSYSTEM" == "npm_and_yarn" ]] &&
-             [ "$PACKAGE_ONLY" = "true" ]; then
-            if [ "$DEPENDENCY_TYPE" = "direct:production" ] || [[ "$DEPENDENCY_GROUP" == *production* ]]; then
+          case "$UPDATE_TYPE" in
+            version-update:semver-patch|version-update:semver-minor) non_major=true ;;
+          esac
+
+          if [[ "$ECOSYSTEM" == "npm" || "$ECOSYSTEM" == "npm_and_yarn" ]]; then
+            if [ "$PACKAGE_ONLY" = "true" ]; then
+              files_ok=true
+            fi
+            if [ "$files_ok" = "true" ] &&
+               { [ "$DEPENDENCY_TYPE" = "direct:production" ] || [[ "$DEPENDENCY_GROUP" == *production* ]]; }; then
               production=true
+            fi
+          elif [ "$ECOSYSTEM" = "github-actions" ]; then
+            if [ "$WORKFLOWS_ONLY" = "true" ]; then
+              files_ok=true
             fi
           fi
 
           if [ "$production" = "true" ] &&
              [ "$ALERT_STATE" = "OPEN" ] &&
              [ "$MAINTAINER_CHANGES" != "true" ] &&
-             [[ "$UPDATE_TYPE" == "version-update:semver-patch" || "$UPDATE_TYPE" == "version-update:semver-minor" ]] &&
+             [ "$non_major" = "true" ] &&
              awk -v cvss="${CVSS:-0}" 'BEGIN { exit !((cvss + 0) >= 9.0) }'; then
             critical=true
           fi
 
+          if [ "$files_ok" = "true" ] &&
+             [ "$MAINTAINER_CHANGES" != "true" ] &&
+             [ "$non_major" = "true" ]; then
+            auto_merge=true
+          fi
+
           echo "production=$production" >> "$GITHUB_OUTPUT"
           echo "critical=$critical" >> "$GITHUB_OUTPUT"
+          echo "auto_merge=$auto_merge" >> "$GITHUB_OUTPUT"
 
           if [ "$production" = "true" ]; then
             gh pr edit "$PR_URL" --add-label "release-pending"
@@ -109,6 +138,9 @@ jobs:
           if [ "$critical" = "true" ]; then
             gh pr edit "$PR_URL" --add-label "security-release"
             echo "Critical production security update: security-release label added."
+          fi
+
+          if [ "$auto_merge" = "true" ]; then
             if [ "$(gh pr view "$PR_URL" --json autoMergeRequest --jq '.autoMergeRequest == null')" = "true" ]; then
               gh pr merge --auto --squash --delete-branch "$PR_URL"
               echo "Auto-merge enabled; GitHub will merge after required checks pass."
