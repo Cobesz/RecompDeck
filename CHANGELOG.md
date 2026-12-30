@@ -1,5 +1,12 @@
 # Changelog
 
+## v0.7.11 — Move Delete into the installed recomp kebab menu
+
+- Move **Delete** into the installed recomp kebab menu as the separated red last
+  item, keeping the existing confirmation dialog and uninstall behavior. Cards
+  now only show **In Steam** / **Add to Steam** directly; all secondary and
+  destructive actions live behind the vertical three-dot button.
+
 ## v0.7.10 — Add kebab actions menu and manual game rebuild
 
 - Add a vertical three-dot (kebab) actions menu to installed recomp cards and

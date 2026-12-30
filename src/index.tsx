@@ -1439,12 +1439,14 @@ function InstalledActionsModal({
   onUpdateShortcut,
   onAddMissing,
   onRebuild,
+  onDelete,
   closeModal,
 }: {
   item: Installed;
   onUpdateShortcut?: () => void;
   onAddMissing?: () => void;
   onRebuild?: () => void;
+  onDelete?: () => void;
   closeModal?: () => void;
 }) {
   const run = (action?: () => void) => {
@@ -1452,6 +1454,7 @@ function InstalledActionsModal({
     closeModal?.();
     action();
   };
+  const hasSecondary = Boolean(item.in_steam || item.steam_games_pending || item.can_rebuild);
   return (
     <ModalShell title={item.name} closeModal={closeModal}>
       <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
@@ -1479,6 +1482,20 @@ function InstalledActionsModal({
             Rebuild game
           </DialogButton>
         )}
+        {hasSecondary && (
+          <div style={{ height: 1, background: "rgba(255,255,255,0.10)", margin: "2px 0" }} />
+        )}
+        <DialogButton
+          style={{
+            width: "100%",
+            minWidth: 0,
+            color: "#ffb4ab",
+            borderColor: "rgba(255,112,112,0.55)",
+          }}
+          onClick={() => run(onDelete)}
+        >
+          Delete
+        </DialogButton>
       </div>
     </ModalShell>
   );
@@ -4072,7 +4089,6 @@ function Content() {
           else if (item.update_status === "unknown") note = "not checked yet";
           else note = item.update_status;
           const addingSteam = activeJobs.some((j) => j.kind === "steam" && j.target_id === item.id);
-          const deleting = activeJobs.some((j) => j.kind === "delete" && j.target_id === item.id);
           const actionsDisabled = busy || launcherBlocked || activeJobs.length > 0;
           const requestAddToSteam = () => {
             if (actionsDisabled) return;
@@ -4117,16 +4133,15 @@ function Content() {
               }
             });
           };
-          const hasMenuActions =
-            item.in_steam || Boolean(item.steam_games_pending) || Boolean(item.can_rebuild);
           const openItemActions = () => {
-            if (actionsDisabled || !hasMenuActions) return;
+            if (actionsDisabled) return;
             showModal(
               <InstalledActionsModal
                 item={item}
                 onUpdateShortcut={item.in_steam ? requestAddToSteam : undefined}
                 onAddMissing={item.steam_games_pending ? requestAddToSteam : undefined}
                 onRebuild={item.can_rebuild ? requestRebuild : undefined}
+                onDelete={requestDelete}
               />,
               undefined,
               { bNeverPopOut: true },
@@ -4148,21 +4163,19 @@ function Content() {
                   </div>
                   <div style={muted}>{note}</div>
                 </div>
-                {hasMenuActions && (
-                  <Focusable
-                    role="button"
-                    aria-label={`More actions for ${item.name}`}
-                    className="recompdeck-focus-ring"
-                    onClick={openItemActions}
-                    onActivate={openItemActions}
-                    style={{
-                      ...kebabButtonStyle,
-                      opacity: actionsDisabled ? 0.45 : 1,
-                    }}
-                  >
-                    <FaEllipsisV size={14} aria-hidden="true" />
-                  </Focusable>
-                )}
+                <Focusable
+                  role="button"
+                  aria-label={`More actions for ${item.name}`}
+                  className="recompdeck-focus-ring"
+                  onClick={openItemActions}
+                  onActivate={openItemActions}
+                  style={{
+                    ...kebabButtonStyle,
+                    opacity: actionsDisabled ? 0.45 : 1,
+                  }}
+                >
+                  <FaEllipsisV size={14} aria-hidden="true" />
+                </Focusable>
               </div>
               {item.games && item.games.length > 0 && (
                 <div style={{ ...muted, overflowWrap: "anywhere" }}>
@@ -4177,46 +4190,34 @@ function Content() {
                 <div style={warningStyle}>Setup unfinished · RecompLauncher will rebuild on launch.</div>
               )}
               {item.dump_warning && <div style={warningStyle}>{item.dump_warning}</div>}
-              <SteamFocusable
-                flow-children="right"
-                navEntryPreferPosition={NavEntryPositionPreferences.FIRST}
-                resetNavOnEntry
-                style={actionRowStyle}
-              >
-                {item.in_steam ? (
-                  <span style={inSteamStyle}>
-                    <FaCheck size={10} aria-hidden="true" /> In Steam
-                  </span>
-                ) : !item.steam_games_pending ? (
-                  <Focusable
-                    role="button"
-                    aria-label={`Add ${item.name} to Steam`}
-                    className="recompdeck-focus-ring"
-                    onClick={requestAddToSteam}
-                    onActivate={requestAddToSteam}
-                    style={{
-                      ...inlineButtonStyle,
-                      opacity: actionsDisabled ? 0.45 : 1,
-                    }}
-                  >
-                    {addingSteam ? "Adding to Steam..." : "Add to Steam"}
-                  </Focusable>
-                ) : null}
-                <Focusable
-                  role="button"
-                  aria-label={`Delete ${item.name}`}
-                  className="recompdeck-focus-ring recompdeck-danger-focus"
-                  onClick={requestDelete}
-                  onActivate={requestDelete}
-                  style={{
-                    ...destructiveButtonStyle,
-                    opacity: actionsDisabled ? 0.45 : 1,
-                  }}
+              {(item.in_steam || !item.steam_games_pending) && (
+                <SteamFocusable
+                  flow-children="right"
+                  navEntryPreferPosition={NavEntryPositionPreferences.FIRST}
+                  resetNavOnEntry
+                  style={actionRowStyle}
                 >
-                  <FaTrashAlt size={10} aria-hidden="true" />
-                  {deleting ? "Deleting..." : "Delete"}
-                </Focusable>
-              </SteamFocusable>
+                  {item.in_steam ? (
+                    <span style={inSteamStyle}>
+                      <FaCheck size={10} aria-hidden="true" /> In Steam
+                    </span>
+                  ) : (
+                    <Focusable
+                      role="button"
+                      aria-label={`Add ${item.name} to Steam`}
+                      className="recompdeck-focus-ring"
+                      onClick={requestAddToSteam}
+                      onActivate={requestAddToSteam}
+                      style={{
+                        ...inlineButtonStyle,
+                        opacity: actionsDisabled ? 0.45 : 1,
+                      }}
+                    >
+                      {addingSteam ? "Adding to Steam..." : "Add to Steam"}
+                    </Focusable>
+                  )}
+                </SteamFocusable>
+              )}
             </Focusable>
           );
         })}

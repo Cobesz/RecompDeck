@@ -108,17 +108,17 @@ The Updates tab is unchanged by the redesign:
 - **Update to ...** downloads the release, verifies its SHA-256 checksum, extracts
   it safely, replaces release files and keeps your own files such as saves,
   settings, mods and `recompdata/`.
-- **Installed recomps** lists each installed recomp. When a Steam shortcut
-  already exists for it, RecompDeck shows **In Steam** instead of **Add to
-  Steam**. Secondary actions live behind the kebab (vertical three-dot) button
-  on the card: **Update Steam shortcut**, **Add missing shortcuts** for
-  multi-game packs, and **Rebuild game** for recomps with a local setup/build.
-  Shortcut actions ask for confirmation, add or refresh entries in Steam's
-  **Non-Steam Games** tab, then ask whether to restart Steam now or later.
-  **Rebuild game** asks for confirmation and reruns the existing local build
-  with the stored inputs and options, without downloading the release again;
-  progress and cancel are available in **Activity**, and saves/user files are
-  kept. If the installed recomp's ROM no longer matches the profile's known
+- **Installed recomps** lists each installed recomp. The card itself shows only
+  **In Steam** when a shortcut already exists, or **Add to Steam** when it does
+  not. Actions live behind the kebab (vertical three-dot) button on the card:
+  **Update Steam shortcut**, **Add missing shortcuts** for multi-game packs,
+  **Rebuild game** for recomps with a local setup/build, and **Delete** as the
+  red last item. Shortcut actions ask for confirmation, add or refresh entries
+  in Steam's **Non-Steam Games** tab, then ask whether to restart Steam now or
+  later. **Rebuild game** asks for confirmation and reruns the existing local
+  build with the stored inputs and options, without downloading the release
+  again; progress and cancel are available in **Activity**, and saves/user files
+  are kept. If the installed recomp's ROM no longer matches the profile's known
   `dumps`, a warning like **not a supported ROM dump** appears on the card.
 - Shortcut names combine the original game with the recomp name, for example
   **The Legend of Zelda: Twilight Princess (Dusklight)**. If the recomp name is
@@ -128,8 +128,9 @@ The Updates tab is unchanged by the redesign:
   non-Steam grid folder so the tile shows artwork instead of a black rectangle.
   If artwork cannot be downloaded, the shortcut is still created and the error
   is logged in **Activity**.
-- **Delete** is a red destructive button on each installed recomp. It always asks
-  **Are you sure?** before removing the recomp. The installed release files and
+- **Delete** is the red destructive item at the bottom of each installed
+  recomp's kebab menu. It always asks **Are you sure?** before removing the
+  recomp. The installed release files and
   its `library.json` entry are removed; user-created files inside its folder are
   moved to `.backups/<recomp>/uninstall-...` beside the library first. If the
   recomp has a Steam shortcut, that shortcut is removed; afterwards RecompDeck
