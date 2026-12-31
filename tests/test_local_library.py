@@ -518,6 +518,134 @@ class LocalSettingsTests(unittest.TestCase):
             self.assertIsNone(service._launched_launcher_steam_app_id)
             self.assertTrue(service._launched_launcher_process_group)
 
+    def test_launcher_setup_watcher_closes_launcher_and_emits_event(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            home = root / "home"
+            home.mkdir()
+            data = root / "data"
+            data.mkdir()
+            appimage = home / "Applications" / "RecompLauncher.AppImage"
+            appimage.parent.mkdir(parents=True)
+            appimage.write_bytes(b"x")
+            appimage.chmod(0o755)
+            library = data / "library.json"
+            library.write_text(
+                json.dumps(
+                    {
+                        "format": 4,
+                        "installed": {},
+                        "settings": {"setup_done": False, "library_dir": str(root / "lib")},
+                        "roms": [],
+                    }
+                ),
+                encoding="utf-8",
+            )
+            env = {
+                "HOME": str(home),
+                "PATH": os.environ.get("PATH", ""),
+                "XDG_RUNTIME_DIR": str(root / "user-runtime"),
+                "RECOMPDECK_DATA_DIR": str(data),
+            }
+            service = RecompService(
+                settings_dir=root / "settings",
+                runtime_dir=root / "runtime",
+                api_base="http://127.0.0.1:9",
+                github_api="http://127.0.0.1:9",
+                launcher_running_check=lambda: False,
+                env=env,
+            )
+            self.addCleanup(service.close)
+            service._arm_launcher_setup_watch(123, 6789, library)
+            self.assertEqual(
+                service.launcher_setup_status(),
+                {"watching": True, "event_id": 0, "completed_at": None},
+            )
+            service._launcher_setup_watch["next_check"] = 0
+            with mock.patch("recompdeck.steam.launcher_running_in_steam", return_value=True), \
+                 mock.patch("recompdeck.steam.close_launcher_in_steam") as closed:
+                service._watch_launcher_setup()
+                closed.assert_not_called()
+            self.assertTrue(service.launcher_setup_status()["watching"])
+            payload = json.loads(library.read_text())
+            payload["settings"]["setup_done"] = True
+            library.write_text(json.dumps(payload), encoding="utf-8")
+            service._launcher_setup_watch["next_check"] = 0
+            with mock.patch("recompdeck.steam.close_launcher_in_steam") as closed:
+                service._watch_launcher_setup()
+            closed.assert_called_once_with(123, fallback_pid=6789)
+            # Wait for Steam to finish closing the launch scope before emitting.
+            with mock.patch("recompdeck.steam.launcher_running_in_steam", return_value=True):
+                service._launcher_setup_watch["next_check"] = 0
+                service._watch_launcher_setup()
+            self.assertTrue(service.launcher_setup_status()["watching"])
+            self.assertEqual(service.launcher_setup_status()["event_id"], 0)
+            with mock.patch("recompdeck.steam.launcher_running_in_steam", return_value=False):
+                service._launcher_setup_watch["next_check"] = 0
+                service._watch_launcher_setup()
+            status = service.launcher_setup_status()
+            self.assertFalse(status["watching"])
+            self.assertEqual(status["event_id"], 1)
+            self.assertIsNotNone(status["completed_at"])
+            # A second tick does not emit another event.
+            with mock.patch("recompdeck.steam.close_launcher_in_steam") as closed:
+                service._watch_launcher_setup()
+            closed.assert_not_called()
+            self.assertEqual(service.launcher_setup_status()["event_id"], 1)
+
+    def test_launcher_setup_watcher_stops_when_launcher_closes_or_times_out(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            home = root / "home"
+            home.mkdir()
+            data = root / "data"
+            data.mkdir()
+            appimage = home / "Applications" / "RecompLauncher.AppImage"
+            appimage.parent.mkdir(parents=True)
+            appimage.write_bytes(b"x")
+            appimage.chmod(0o755)
+            library = data / "library.json"
+            library.write_text(
+                json.dumps(
+                    {
+                        "format": 4,
+                        "installed": {},
+                        "settings": {"setup_done": False, "library_dir": str(root / "lib")},
+                        "roms": [],
+                    }
+                ),
+                encoding="utf-8",
+            )
+            env = {
+                "HOME": str(home),
+                "PATH": os.environ.get("PATH", ""),
+                "XDG_RUNTIME_DIR": str(root / "user-runtime"),
+                "RECOMPDECK_DATA_DIR": str(data),
+            }
+            service = RecompService(
+                settings_dir=root / "settings",
+                runtime_dir=root / "runtime",
+                api_base="http://127.0.0.1:9",
+                github_api="http://127.0.0.1:9",
+                launcher_running_check=lambda: False,
+                env=env,
+            )
+            self.addCleanup(service.close)
+            service._arm_launcher_setup_watch(123, 6789, library)
+            service._launcher_setup_watch["next_check"] = 0
+            service._launcher_setup_watch["next_process_check"] = 0
+            with mock.patch("recompdeck.steam.launcher_running_in_steam", return_value=False):
+                service._watch_launcher_setup()
+            self.assertFalse(service.launcher_setup_status()["watching"])
+            self.assertEqual(service.launcher_setup_status()["event_id"], 0)
+            self.assertIsNone(service.launcher_setup_status()["completed_at"])
+
+            service._arm_launcher_setup_watch(123, 6789, library, timeout=-1)
+            service._launcher_setup_watch["next_check"] = 0
+            service._watch_launcher_setup()
+            self.assertFalse(service.launcher_setup_status()["watching"])
+            self.assertEqual(service.launcher_setup_status()["event_id"], 0)
+
 
 if __name__ == "__main__":
     unittest.main()

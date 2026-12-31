@@ -152,6 +152,10 @@ class Plugin:
         service = await self._call(self._ensure_service)
         return await self._call(service.open_recomp_launcher)
 
+    async def launcher_setup_status(self) -> dict:
+        service = await self._call(self._ensure_service)
+        return await self._call(service.launcher_setup_status)
+
     async def open_local_rom_folder(self) -> dict:
         service = await self._call(self._ensure_service)
         return await self._call(service.open_local_rom_folder)

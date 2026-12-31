@@ -8,9 +8,11 @@ import {
   GamepadButton,
   ModalRoot,
   NavEntryPositionPreferences,
+  Navigation,
   PanelSection,
   PanelSectionRow,
   ProgressBar,
+  QuickAccessTab,
   TextField,
   ToggleField,
   showModal,
@@ -540,6 +542,10 @@ const installRecompLauncher = callable<[], Job>("install_recomp_launcher");
 const openRecompLauncher = callable<[], { launched: boolean; path: string; kind: string }>(
   "open_recomp_launcher",
 );
+const launcherSetupStatus = callable<
+  [],
+  { watching: boolean; event_id: number; completed_at: number | null }
+>("launcher_setup_status");
 const openLocalRomFolder = callable<[], { opened: boolean; path: string }>(
   "open_local_rom_folder",
 );
@@ -6264,6 +6270,37 @@ function AppContent() {
 export default definePlugin(() => {
   let stopped = false;
   let polling = false;
+  let setupPolling = false;
+  let lastSetupEventId: number | null = null;
+  const watchLauncherSetup = async () => {
+    if (stopped || setupPolling) return;
+    setupPolling = true;
+    try {
+      const status = await launcherSetupStatus();
+      if (stopped || !status || typeof status.event_id !== "number") return;
+      if (lastSetupEventId === null) {
+        lastSetupEventId = status.event_id;
+        return;
+      }
+      if (status.event_id > lastSetupEventId) {
+        lastSetupEventId = status.event_id;
+        if (!qamVisible) {
+          window.setTimeout(() => {
+            if (stopped) return;
+            try {
+              Navigation.OpenQuickAccessMenu(QuickAccessTab.Decky);
+            } catch {
+              /* QAM reopening is best-effort; the wizard still continues when opened manually */
+            }
+          }, 1200);
+        }
+      }
+    } catch {
+      /* next poll retries */
+    } finally {
+      setupPolling = false;
+    }
+  };
   const showNotifications = async () => {
     if (stopped || polling) return;
     polling = true;
@@ -6293,6 +6330,8 @@ export default definePlugin(() => {
   };
   const initialTimer = window.setTimeout(() => void showNotifications(), 2500);
   const interval = window.setInterval(() => void showNotifications(), 10000);
+  const setupInitialTimer = window.setTimeout(() => void watchLauncherSetup(), 1200);
+  const setupInterval = window.setInterval(() => void watchLauncherSetup(), 700);
   return {
     name: "RecompDeck",
     titleView: <>RecompDeck</>,
@@ -6302,6 +6341,8 @@ export default definePlugin(() => {
       stopped = true;
       window.clearTimeout(initialTimer);
       window.clearInterval(interval);
+      window.clearTimeout(setupInitialTimer);
+      window.clearInterval(setupInterval);
     },
   };
 });

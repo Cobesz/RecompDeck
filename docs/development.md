@@ -115,6 +115,12 @@ heading agree; add `--tag <tag>` to verify a release tag as well.
    its own welcome setup window; RecompDeck does not create default library
    folders or write onboarding state for the user. The snapshot reports
    `installed`, `onboarded` (`settings.setup_done`) and `ready`.
+   While a Game Mode onboarding launch is running, the background watcher polls
+   `library.json` every 0.5 s, verifies the Steam shortcut scope is still alive,
+   and on `setup_done` closes RecompLauncher and increments a completion event.
+   The plugin frontend's persistent timer sees that event and reopens the Decky
+   Quick Access Menu with `Navigation.OpenQuickAccessMenu(QuickAccessTab.Decky)`;
+   manual exit or a 30-minute timeout clears the watcher without an event.
    `session_env` ignores stale `gamescope-*` sockets, so Desktop Mode and Game
    Mode are distinguished by a live listening gamescope socket. RetroDECK
    detection similarly reports `installed` and `ready`, and a
@@ -225,9 +231,11 @@ restart it at any time. RecompLauncher is a required step with no skip; optional
 steps (RetroDECK, RomM) are clearly labelled optional and **Next** leaves them
 for later in Settings. The RecompLauncher step opens RecompLauncher's own
 welcome setup window (through Steam in Game Mode) and never creates default
-library folders itself. Optional extra local ROM folders are managed under
-Settings → Advanced & library rather than a wizard step because RecompLauncher's
-chosen ROM folder is used automatically.
+library folders itself. Its background watcher detects completed onboarding,
+closes RecompLauncher and lets the frontend reopen the Quick Access Menu on the
+Decky tab. Optional extra local ROM folders are managed under Settings →
+Advanced & library rather than a wizard step because RecompLauncher's chosen
+ROM folder is used automatically.
 `check_setup` re-detects RecompLauncher, RetroDECK, local folders and Steam
 cheaply without the public catalog refresh; `check_rom_dir` powers the folder
 modal. The wizard polls `check_setup` while waiting for external apps and uses

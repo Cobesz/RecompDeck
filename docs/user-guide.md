@@ -73,10 +73,11 @@ external app.
    re-detects it. In Game Mode RecompDeck adds or reuses a **RecompLauncher**
    non-Steam shortcut in Steam and launches it through Steam, so gamescope shows
    and focuses the setup window above Steam and setup stays in Game Mode; after
-   setup that shortcut opens Big Picture mode. RecompLauncher closes
-   automatically when opened from RecompDeck and its setup is done. The ROM
-   folder chosen there is used automatically as the local ROM library. You can
-   add ROM folders later in the Install tab.
+   setup that shortcut opens Big Picture mode. When its welcome setup finishes,
+   RecompLauncher closes automatically and RecompDeck reopens the Quick Access
+   Menu so you can continue the wizard without leaving Game Mode. The ROM folder
+   chosen there is used automatically as the local ROM library. You can add ROM
+   folders later in the Install tab.
 3. **RetroDECK (optional)** — clearly labelled optional/emulation. Install from
    Flathub or open RetroDECK to finish its first-run setup; **Check again**
    re-detects it. Select **Next** to leave it for later in Settings or per game.
@@ -509,7 +510,8 @@ RetroDECK is optional and only needed for emulation.
   Game Mode it uses a **RecompLauncher** Steam shortcut so the window appears
   above Steam and setup stays in Game Mode. RecompDeck does not create default
   library folders. **Check again** re-detects it. When opened while setup is
-  unfinished, RecompLauncher closes automatically once setup completes.
+  unfinished, RecompLauncher closes automatically once setup completes and the
+  Decky Quick Access Menu reopens to continue the wizard.
 - **Data folder → Edit** sets the RecompLauncher data folder, or leaves it empty
   to auto-detect the native `~/.local/share/com.recomplauncher.app`, Flatpak data
   folder, portable data folder or `RECOMPDECK_DATA_DIR` override.
