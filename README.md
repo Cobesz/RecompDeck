@@ -24,7 +24,7 @@ RecompDeck is a Decky Loader plugin for Steam Game Mode with a first-run setup w
 
 ## Highlights
 
-- **Guided setup wizard**: installs RecompLauncher and can finish its setup directly in Game Mode (required), with optional RetroDECK and RomM steps you can skip and change later.
+- **Guided setup wizard**: installs RecompLauncher and opens its welcome setup window through Steam in Game Mode (required), with optional RetroDECK and RomM steps you can skip and change later.
 - **Local and RomM games**: scans local ROM folders and/or your RomM library, and downloads selected RomM ROMs to your local ES-DE library.
 - **Recomps and emulation fallback**: filter Easy Install recomps, Non-Easy recomps and Emulated games.
 - **Update your recomps with one click**: check for new releases and update while keeping your saves safe.
@@ -35,7 +35,7 @@ See [compatibility and limitations](docs/compatibility.md) and the [user guide](
 ## Requirements
 
 - Linux x86_64 (SteamOS, Steam Deck or compatible desktop) with [Decky Loader](https://github.com/SteamDeckHomebrew/decky-loader) and Steam signed in once.
-- **RecompLauncher** installed and set up once (required). RecompDeck can download the official Linux AppImage if it is missing and finish its setup directly in Game Mode with default folders; its welcome window can also be opened through Steam in Game Mode.
+- **RecompLauncher** installed and set up once (required). RecompDeck can download the official Linux AppImage if missing and opens its welcome setup window through Steam in Game Mode so you choose your own folders.
 - A local ROM folder and/or an optional **RomM** server (RomM 5.4.1 or newer). **RetroDECK** is optional for emulation.
 
 ## Install

@@ -353,7 +353,6 @@ class LauncherFilesTests(unittest.TestCase):
                 / "data"
                 / "com.recomplauncher.app",
             )
-            self.assertEqual(launcher.default_library_dir(env), Path(td) / "Games" / "Recomp Library")
 
     def _gaming_env(self, home: Path, command: Path, data_dir: Path, setup_done: bool) -> dict:
         runtime = home / "run"

@@ -605,7 +605,7 @@ def ensure_launcher_shortcut(command, env: Optional[dict[str, str]], settings_di
     _spawn_detached([steam_bin, url], steam_env)
     if not _wait_for(lambda: _launcher_shortcut(root) is not None, 10.0, 0.25):
         raise SteamError(
-            "Steam did not add RecompLauncher to its library. Try again or use Finish setup in Game Mode."
+            "Steam did not add RecompLauncher to its library. Make sure Steam is signed in and try again."
         )
     found = _launcher_shortcut(root)
     if found is None:

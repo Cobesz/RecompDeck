@@ -7,19 +7,18 @@
   current Steam Big Picture / GamePad UI and desktop Steam UI.
 - For installing and updating recomps: a local **RecompLauncher** installation
   with a `library.json` file in format 4 and a configured library folder.
-  RecompLauncher's data folder and catalog are created by completing onboarding
-  (`settings.setup_done` true), either in RecompLauncher's own welcome screens or
-  with RecompDeck's **Finish setup in Game Mode** / **Finish setup with defaults**
-  action. That action writes the default library folder `~/Games/Recomp Library`,
-  `setup_done`, `asked_location`, `data_asked` and the Big Picture preference,
-  while preserving existing settings and installed games. The RecompLauncher
+  RecompLauncher's data folder, catalog and library folder are created by
+  completing onboarding in RecompLauncher's own welcome setup window
+  (`settings.setup_done` true). RecompDeck does not create default library
+  folders or complete RecompLauncher onboarding for you. The RecompLauncher
   AppImage or executable must be in a standard location (for example
   `~/Applications` or Gear Lever's `~/AppImages`, or a custom Gear Lever folder
   referenced by a desktop entry) or be set with `RECOMPDECK_RECOMPLAUNCHER_PATH`;
   Flatpak installations and running AppImages are detected. If RecompLauncher is
   missing, RecompDeck can download and verify the official Linux AppImage into
-  `~/Applications`; the setup wizard can then finish its setup in Game Mode
-  without opening a desktop window. RecompLauncher is required for RecompDeck;
+  `~/Applications`; the setup wizard then opens RecompLauncher's welcome setup
+  window through a non-Steam shortcut in Steam so setup stays in Game Mode
+  without switching to Desktop Mode. RecompLauncher is required for RecompDeck;
   the setup wizard does not allow skipping its step.
 - **Steam** installed and signed in once, with a writable `userdata/<account>/config`
   folder. Adding or deleting a shortcut writes `shortcuts.vdf`, then RecompDeck
@@ -157,13 +156,11 @@ first-time game build and cartridge selection.
 
 - Windows, macOS and Android are not supported by this plugin.
 - RecompLauncher's own first-run welcome screens are a desktop window (Big
-  Picture starts only after setup). In Steam Game Mode, **Finish setup in Game
-  Mode** avoids that window by writing the default onboarding state and library
-  folder, so no Desktop Mode step is needed. The welcome setup window remains
-  available for custom onboarding: RecompDeck adds or reuses a RecompLauncher
+  Picture starts only after setup). RecompDeck adds or reuses a RecompLauncher
   non-Steam shortcut in Steam and launches it through Steam, so gamescope shows
-  and focuses it above Steam. That shortcut also opens RecompLauncher in Big
-  Picture mode after setup.
+  and focuses the welcome setup window above Steam and setup stays in Game Mode.
+  That shortcut also opens RecompLauncher in Big Picture mode after setup.
+  RecompDeck does not write default folders or onboarding state for you.
 - Windows/Proton builds are not updated.
 - Local builds and pinned recomps are not updated.
 - Profiles with a required runtime download (for example NVIDIA DLSS) are not

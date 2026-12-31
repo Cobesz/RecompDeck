@@ -403,10 +403,6 @@ def default_data_dir(env: Optional[dict[str, str]] = None, *, flatpak: bool = Fa
     return home / ".local" / "share" / "com.recomplauncher.app"
 
 
-def default_library_dir(env: Optional[dict[str, str]] = None) -> Path:
-    return _home(env) / "Games" / "Recomp Library"
-
-
 def _runtime_dir(env: dict[str, str]) -> Path:
     return Path(env.get("XDG_RUNTIME_DIR") or f"/run/user/{os.getuid()}")
 

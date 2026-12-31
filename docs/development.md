@@ -111,13 +111,10 @@ heading agree; add `--tag <tag>` to verify a release tag as well.
    is missing, its official Linux build metadata is read from
    `https://recomplauncher.com/launcher/version.json`, the AppImage is downloaded
    to `~/Applications/RecompLauncher.AppImage`, verified against the feed's
-   SHA-256 and made executable. `service.setup_recomp_launcher()` can finish
-   onboarding with defaults by atomically writing `library.json` with
-   `setup_done`, `asked_location`, `data_asked`, `start_in_tv` and `ui.deck_seen`
-   while preserving existing settings, installed games and unknown fields; it
-   creates `~/Games/Recomp Library` and refuses to write while RecompLauncher is
-   running. The setup window remains available for custom onboarding. The
-   snapshot reports `installed`, `onboarded` (`settings.setup_done`) and `ready`.
+   SHA-256 and made executable. RecompLauncher onboarding always runs through
+   its own welcome setup window; RecompDeck does not create default library
+   folders or write onboarding state for the user. The snapshot reports
+   `installed`, `onboarded` (`settings.setup_done`) and `ready`.
    `session_env` ignores stale `gamescope-*` sockets, so Desktop Mode and Game
    Mode are distinguished by a live listening gamescope socket. RetroDECK
    detection similarly reports `installed` and `ready`, and a
@@ -226,10 +223,11 @@ starts the wizard, and the wizard cannot be skipped as a whole: the normal tabs
 render only after the final **Finish setup** step, and Settings → Advanced can
 restart it at any time. RecompLauncher is a required step with no skip; optional
 steps (RetroDECK, RomM) are clearly labelled optional and **Next** leaves them
-for later in Settings. The RecompLauncher step can finish setup in Game Mode via
-`setup_recomp_launcher` instead of opening the welcome window. Optional extra
-local ROM folders are managed under Settings → Advanced & library rather than a
-wizard step because RecompLauncher's chosen ROM folder is used automatically.
+for later in Settings. The RecompLauncher step opens RecompLauncher's own
+welcome setup window (through Steam in Game Mode) and never creates default
+library folders itself. Optional extra local ROM folders are managed under
+Settings → Advanced & library rather than a wizard step because RecompLauncher's
+chosen ROM folder is used automatically.
 `check_setup` re-detects RecompLauncher, RetroDECK, local folders and Steam
 cheaply without the public catalog refresh; `check_rom_dir` powers the folder
 modal. The wizard polls `check_setup` while waiting for external apps and uses
