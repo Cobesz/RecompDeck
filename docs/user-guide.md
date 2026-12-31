@@ -338,9 +338,9 @@ Select a game to expand it. The expanded view has two sections:
   ignored when `set_up` already matches the installed tag.
 - Failed entries are shown once and remain visible until cleared.
 - With **Notifications** enabled, Steam toasts report newly available recomp
-  updates (batched once per new set), finished or failed jobs while the menu is
-  closed, and Save Sync failures. Notifications are held while a RecompLauncher
-  game is running and delivered after it closes.
+  updates (batched once per new set), finished or failed jobs whether the menu
+  is open or closed, and Save Sync failures. Notifications are held while a
+  RecompLauncher game is running and delivered after it closes.
 
 ### Settings
 
@@ -397,7 +397,7 @@ Three toggles control Steam toast notifications:
 - **Recomp updates** — one batched notification per new set of available
   recomp updates; repeated background checks do not repeat the same notice.
 - **Finished jobs** — installs, updates, rebuilds and downloads notify when they
-  finish or fail while the Quick Access Menu is closed.
+  finish or fail, whether the Quick Access Menu is open or closed.
 - **Save Sync problems** — automatic recomp save upload/download failures are
   reported once per problem and reset after a successful sync.
 
