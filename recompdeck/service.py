@@ -43,7 +43,7 @@ from . import local_library, notifications as notifications_lib, recomp_saves, r
 from . import steam as steam_lib
 from .install_engine import InstallEngine
 from .jobs import JobManager
-from .library import LibraryFile, library_dir_for, load_library, save_library
+from .library import LibraryFile, apply_rebuild_after_update_defaults, library_dir_for, load_library, save_library
 from .manifest import GameSpec, InputSpec, Profile, manifest_from_catalog, parse_profile, profile_from_catalog
 from .releases import ReleaseService, repo_ok
 from .steam import (
@@ -279,6 +279,15 @@ class RecompService:
         self._launcher_setup_watch: Optional[dict[str, Any]] = None
         self._launcher_setup_event_id = 0
         self._launcher_setup_completed_at: Optional[float] = None
+        self._pending_build_lock = threading.RLock()
+        self._pending_build_last_check = 0.0
+        self._auto_rebuild_attempted: set[tuple[str, str, str]] = set()
+        try:
+            self._pending_build_interval = max(
+                0.5, float(self.env.get("RECOMPDECK_BUILD_CHECK_INTERVAL") or "2.0")
+            )
+        except (TypeError, ValueError):
+            self._pending_build_interval = 2.0
         self._romm_roms: list[dict] = []
         self._romm_platforms: list[dict] = []
         self._romm_fetched_at: int = 0
@@ -3034,6 +3043,10 @@ class RecompService:
             except Exception:
                 pass
             try:
+                self._watch_pending_builds()
+            except Exception:
+                pass
+            try:
                 self._watch_tick()
             except Exception:
                 pass
@@ -3152,6 +3165,111 @@ class RecompService:
                 current["stage"] = "closing"
                 current["close_started_at"] = now
                 current["next_check"] = now + 0.5
+
+    @staticmethod
+    def _entry_needs_rebuild(entry: dict, tag: str) -> bool:
+        if not isinstance(entry, dict) or not tag:
+            return False
+        states: list[tuple[str, bool]] = []
+        games = entry.get("games")
+        if isinstance(games, dict):
+            for played in games.values():
+                if not isinstance(played, dict):
+                    continue
+                set_up = str(played.get("set_up") or "")
+                if set_up:
+                    states.append((set_up, bool(played.get("build_cut"))))
+        if not states:
+            set_up = str(entry.get("set_up") or "")
+            if set_up:
+                states.append((set_up, bool(entry.get("build_cut"))))
+        return any((not same_tag(set_up, tag)) or cut for set_up, cut in states)
+
+    @staticmethod
+    def _can_auto_rebuild(profile, entry: dict) -> bool:
+        setup_inputs = entry.get("setup_inputs") if isinstance(entry.get("setup_inputs"), dict) else {}
+        main = profile.main_input()
+        if main is not None:
+            selected = str(setup_inputs.get(main.id) or "").strip()
+            if not selected:
+                return False
+            keeps_copy = bool(profile.prepare and profile.prepare.keeps_copy)
+            if not Path(selected).exists() and not keeps_copy:
+                return False
+        prepare_opts = entry.get("prepare_opts") if isinstance(entry.get("prepare_opts"), dict) else {}
+        try:
+            if profile.missing_required_options(prepare_opts, os_name="linux"):
+                return False
+        except Exception:
+            return False
+        return True
+
+    def _watch_pending_builds(self, *, force: bool = False) -> None:
+        now = time.monotonic()
+        with self._pending_build_lock:
+            if not force and now - self._pending_build_last_check < self._pending_build_interval:
+                return
+            self._pending_build_last_check = now
+        if self.running_check():
+            return
+        try:
+            if self._notification_game_running():
+                return
+        except Exception:
+            pass
+        if self.engine.library_path is None:
+            self._configure_launcher()
+        library_path = self.engine.library_path
+        if library_path is None or not Path(library_path).is_file():
+            return
+        try:
+            lib = load_library(Path(library_path))
+        except Exception:
+            return
+        if lib.read_only_reason:
+            return
+        if apply_rebuild_after_update_defaults(lib.data):
+            try:
+                self.engine.ensure_build_after_update_defaults()
+            except Exception:
+                pass
+            try:
+                lib = load_library(Path(library_path))
+            except Exception:
+                return
+        active_jobs = self.jobs.list()
+        active_targets = {
+            str(job.get("target_id"))
+            for job in active_jobs
+            if job.get("state") in ("queued", "running")
+        }
+        pending_keys: set[tuple[str, str, str]] = set()
+        for recomp_id, entry in lib.installed.items():
+            rid = str(recomp_id)
+            if rid in active_targets or not isinstance(entry, dict):
+                continue
+            if entry.get("local") or entry.get("proton"):
+                continue
+            profile = self._profile_for_installed(rid, copy.deepcopy(entry))
+            if profile is None or not profile.needs_setup():
+                continue
+            tag = str(entry.get("tag") or "")
+            if not self._entry_needs_rebuild(entry, tag):
+                continue
+            if not self._can_auto_rebuild(profile, entry):
+                continue
+            key = (rid, tag, str(entry.get("set_up") or ""))
+            pending_keys.add(key)
+            with self._pending_build_lock:
+                if key in self._auto_rebuild_attempted:
+                    continue
+                self._auto_rebuild_attempted.add(key)
+            try:
+                self.start_rebuild(rid)
+            except Exception:
+                continue
+        with self._pending_build_lock:
+            self._auto_rebuild_attempted &= pending_keys
 
     def _auto_sync_enabled(self) -> bool:
         return bool(self.settings.data.get("recomp_saves_auto_sync", True))

@@ -125,7 +125,11 @@ The Updates tab checks for new releases and manages installed recomps:
   later. **Rebuild game** asks for confirmation and reruns the existing local
   build with the stored inputs and options, without downloading the release
   again; progress and cancel are available in **Activity**, and saves/user files
-  are kept. If the installed recomp's ROM no longer matches the profile's known
+  are kept. RecompDeck also turns on **Build Again After Updates** by default for
+  managed recomps and its background watcher automatically rebuilds pending
+  post-update or interrupted builds from RecompDeck when RecompLauncher is
+  closed, using the stored inputs and options. If the installed recomp's ROM
+  no longer matches the profile's known
   `dumps`, a warning like **not a supported ROM dump** appears on the card.
 - Shortcut names combine the original game with the recomp name, for example
   **The Legend of Zelda: Twilight Princess (Dusklight)**. If the recomp name is

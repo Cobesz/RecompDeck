@@ -113,8 +113,17 @@ heading agree; add `--tag <tag>` to verify a release tag as well.
    to `~/Applications/RecompLauncher.AppImage`, verified against the feed's
    SHA-256 and made executable. RecompLauncher onboarding always runs through
    its own welcome setup window; RecompDeck does not create default library
-   folders or write onboarding state for the user. The snapshot reports
-   `installed`, `onboarded` (`settings.setup_done`) and `ready`.
+   folders or write onboarding state for the user. Library writes also enable
+   `settings.rebuild_after_update_all` and each managed entry's
+   `rebuild_after_update`, removing managed ids from
+   `settings.ui.rebuild_after_update_skip`, so RecompLauncher does not prompt
+   about rebuilding after updates. The background watcher migrates existing
+   libraries to those defaults and queues RecompDeck's own `rebuild` job for any
+   recomp whose `set_up` differs from `tag` or has `build_cut` set, when
+   RecompLauncher is closed, the game is not running, and its stored setup
+   inputs are available; failed attempts are not retried for the same state.
+   The snapshot reports `installed`, `onboarded` (`settings.setup_done`) and
+   `ready`.
    While a Game Mode onboarding launch is running, the background watcher polls
    `library.json` every 0.5 s, verifies the Steam shortcut scope is still alive,
    and on `setup_done` closes RecompLauncher and increments a completion event.
