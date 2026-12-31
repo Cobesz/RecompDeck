@@ -1,7 +1,10 @@
-RecompDeck now waits to show notifications while a recomp is running.
+Fresh installs can now finish RecompLauncher setup directly in Steam Game Mode, without switching to Desktop Mode.
 
 ## What's changed
 
-- Background update, finished-job and Save Sync notifications are paused while a RecompLauncher game is being played and delivered on the next poll after it closes.
+- Add **Finish setup in Game Mode** in the setup wizard and Settings → RecompLauncher. It creates RecompLauncher's default library folder and onboarding state so you can continue to ROM folders or RomM.
+- Preserve existing RecompLauncher settings, installed games and unknown `library.json` fields when finishing a partial setup.
+- Keep **Open RecompLauncher setup window** available for custom welcome screens; Big Picture opens after setup.
+- Ignore stale gamescope sockets when detecting Game Mode.
 
-Install or update the plugin ZIP from **Assets** (not **Source code**), through Decky Loader. RecompLauncher remains required; existing library data is unchanged.
+Install or update the plugin ZIP from **Assets** (not **Source code**), through Decky Loader. RecompLauncher remains required.

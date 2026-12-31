@@ -1380,6 +1380,140 @@ print('progress 0.5 Building', flush=True)
         self.assertFalse(snap2["launcher"]["onboarded"])
         self.assertFalse(snap2["launcher"]["ready"])
 
+    def test_launcher_setup_in_game_mode_creates_defaults_without_welcome_window(self):
+        home = self.root / "fresh-home"
+        appimage = home / "Applications" / "RecompLauncher.AppImage"
+        appimage.parent.mkdir(parents=True)
+        appimage.write_bytes(b"x")
+        appimage.chmod(0o755)
+        env = {"HOME": str(home), "PATH": os.environ.get("PATH", "")}
+        service = self.make_service(
+            settings_dir=self.root / "fresh-settings",
+            runtime_dir=self.root / "fresh-runtime",
+            env=env,
+        )
+        snap = service.get_snapshot()
+        self.assertTrue(snap["launcher"]["installed"])
+        self.assertFalse(snap["launcher"]["onboarded"])
+        self.assertFalse(snap["launcher"]["ready"])
+
+        result = service.setup_recomp_launcher()
+        expected_data = home / ".local" / "share" / "com.recomplauncher.app"
+        expected_library = home / "Games" / "Recomp Library"
+        self.assertEqual(
+            result,
+            {
+                "data_dir": str(expected_data),
+                "library_path": str(expected_data / "library.json"),
+                "library_dir": str(expected_library),
+                "created": True,
+                "already_done": False,
+            },
+        )
+        self.assertTrue(expected_library.is_dir())
+        data = json.loads((expected_data / "library.json").read_text(encoding="utf-8"))
+        self.assertEqual(data["format"], 4)
+        self.assertEqual(data["installed"], {})
+        self.assertEqual(data["roms"], [])
+        self.assertEqual(data["settings"]["library_dir"], str(expected_library))
+        self.assertTrue(data["settings"]["setup_done"])
+        self.assertTrue(data["settings"]["asked_location"])
+        self.assertTrue(data["settings"]["data_asked"])
+        self.assertTrue(data["settings"]["start_in_tv"])
+        self.assertEqual(data["settings"]["ui"], {"deck_seen": True})
+
+        snap2 = service.check_setup()
+        self.assertTrue(snap2["launcher"]["onboarded"])
+        self.assertTrue(snap2["launcher"]["ready"])
+        self.assertEqual(snap2["launcher"]["data_dir"], str(expected_data))
+        self.assertEqual(snap2["launcher"]["library_dir"], str(expected_library))
+
+        again = service.setup_recomp_launcher()
+        self.assertTrue(again["already_done"])
+        self.assertFalse(again["created"])
+
+    def test_launcher_setup_preserves_partial_existing_library(self):
+        home = self.root / "partial-home"
+        appimage = home / "Applications" / "RecompLauncher.AppImage"
+        appimage.parent.mkdir(parents=True)
+        appimage.write_bytes(b"x")
+        appimage.chmod(0o755)
+        data_dir = self.root / "partial-data"
+        data_dir.mkdir()
+        custom_library = self.root / "custom-library"
+        original = {
+            "format": 4,
+            "installed": {"keep": {"id": "keep", "name": "Keep"}},
+            "settings": {
+                "library_dir": str(custom_library),
+                "setup_done": False,
+                "start_in_tv": False,
+                "proxy": "off",
+                "ui": {"lang": "nl", "side_order": ["home"]},
+            },
+            "roms": [{"path": str(self.rom_old)}],
+            "unknown_top_level": {"preserve": True},
+        }
+        (data_dir / "library.json").write_text(json.dumps(original), encoding="utf-8")
+        env = {
+            "HOME": str(home),
+            "PATH": os.environ.get("PATH", ""),
+            "RECOMPDECK_DATA_DIR": str(data_dir),
+        }
+        service = self.make_service(
+            settings_dir=self.root / "partial-settings",
+            runtime_dir=self.root / "partial-runtime",
+            env=env,
+        )
+        self.assertFalse(service.get_snapshot()["launcher"]["ready"])
+        result = service.setup_recomp_launcher()
+        self.assertFalse(result["created"])
+        self.assertFalse(result["already_done"])
+        self.assertEqual(result["data_dir"], str(data_dir))
+        self.assertEqual(result["library_dir"], str(custom_library))
+        self.assertTrue(custom_library.is_dir())
+        data = json.loads((data_dir / "library.json").read_text(encoding="utf-8"))
+        self.assertEqual(data["installed"], original["installed"])
+        self.assertEqual(data["roms"], original["roms"])
+        self.assertEqual(data["unknown_top_level"], {"preserve": True})
+        self.assertEqual(data["settings"]["library_dir"], str(custom_library))
+        self.assertEqual(data["settings"]["proxy"], "off")
+        self.assertFalse(data["settings"]["start_in_tv"])
+        self.assertTrue(data["settings"]["setup_done"])
+        self.assertTrue(data["settings"]["asked_location"])
+        self.assertTrue(data["settings"]["data_asked"])
+        self.assertEqual(data["settings"]["ui"]["lang"], "nl")
+        self.assertEqual(data["settings"]["ui"]["side_order"], ["home"])
+        self.assertTrue(data["settings"]["ui"]["deck_seen"])
+        self.assertTrue(service.check_setup()["launcher"]["ready"])
+
+    def test_launcher_setup_refuses_running_launcher_and_missing_install(self):
+        home = self.root / "running-home"
+        appimage = home / "Applications" / "RecompLauncher.AppImage"
+        appimage.parent.mkdir(parents=True)
+        appimage.write_bytes(b"x")
+        appimage.chmod(0o755)
+        env = {"HOME": str(home), "PATH": os.environ.get("PATH", "")}
+        self.launcher_running = True
+        service = self.make_service(
+            settings_dir=self.root / "running-settings",
+            runtime_dir=self.root / "running-runtime",
+            env=env,
+        )
+        with self.assertRaisesRegex(BusyError, "Close RecompLauncher"):
+            service.setup_recomp_launcher()
+        self.assertFalse((home / ".local" / "share" / "com.recomplauncher.app" / "library.json").exists())
+        self.launcher_running = False
+        self.assertTrue(service.setup_recomp_launcher()["created"])
+
+        missing = self.make_service(
+            settings_dir=self.root / "missing-settings",
+            runtime_dir=self.root / "missing-runtime",
+            env={"HOME": str(self.root / "missing-home"), "PATH": os.environ.get("PATH", "")},
+        )
+        with self.assertRaisesRegex(RecompDeckError, "not installed"):
+            missing.setup_recomp_launcher()
+
     def test_delete_installed_removes_files_keeps_user_data_and_steam(self):
         steam_root = self.root / "home" / ".local" / "share" / "Steam"
         cfg = steam_root / "userdata" / "500" / "config"

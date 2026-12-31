@@ -7,18 +7,20 @@
   current Steam Big Picture / GamePad UI and desktop Steam UI.
 - For installing and updating recomps: a local **RecompLauncher** installation
   with a `library.json` file in format 4 and a configured library folder.
-  RecompLauncher must have been started at least once and completed its one-time
-  onboarding (`settings.setup_done` true) so its data folder, catalog and ROM
-  scan exist. The RecompLauncher AppImage or executable must be in a standard
-  location (for example `~/Applications` or Gear Lever's `~/AppImages`, or a
-  custom Gear Lever folder referenced by a desktop entry) or be set with
-  `RECOMPDECK_RECOMPLAUNCHER_PATH`; Flatpak installations and running AppImages
-  are detected. If
-  RecompLauncher is missing, RecompDeck can download and verify the official
-  Linux AppImage into `~/Applications`; the user must then open it once to finish
-  onboarding. Headless onboarding is not supported by RecompLauncher.
-  RecompLauncher is required for RecompDeck; the setup wizard does not allow
-  skipping its step.
+  RecompLauncher's data folder and catalog are created by completing onboarding
+  (`settings.setup_done` true), either in RecompLauncher's own welcome screens or
+  with RecompDeck's **Finish setup in Game Mode** / **Finish setup with defaults**
+  action. That action writes the default library folder `~/Games/Recomp Library`,
+  `setup_done`, `asked_location`, `data_asked` and the Big Picture preference,
+  while preserving existing settings and installed games. The RecompLauncher
+  AppImage or executable must be in a standard location (for example
+  `~/Applications` or Gear Lever's `~/AppImages`, or a custom Gear Lever folder
+  referenced by a desktop entry) or be set with `RECOMPDECK_RECOMPLAUNCHER_PATH`;
+  Flatpak installations and running AppImages are detected. If RecompLauncher is
+  missing, RecompDeck can download and verify the official Linux AppImage into
+  `~/Applications`; the setup wizard can then finish its setup in Game Mode
+  without opening a desktop window. RecompLauncher is required for RecompDeck;
+  the setup wizard does not allow skipping its step.
 - **Steam** installed and signed in once, with a writable `userdata/<account>/config`
   folder. Adding or deleting a shortcut writes `shortcuts.vdf`, then RecompDeck
   asks whether to restart Steam now or later so it reloads the Non-Steam Games
@@ -154,19 +156,21 @@ first-time game build and cartridge selection.
 ## Known limitations
 
 - Windows, macOS and Android are not supported by this plugin.
-- RecompLauncher's first-time setup is a desktop window (Big Picture starts
-  only after setup). In Steam Game Mode RecompDeck opens it via XWayland and
-  raises it over Steam; if a particular Game Mode session still hides it, finish
-  the one-time setup in Desktop Mode and return to Game Mode.
+- RecompLauncher's own first-run welcome screens are a desktop window (Big
+  Picture starts only after setup). In Steam Game Mode, **Finish setup in Game
+  Mode** avoids that window by writing the default onboarding state and library
+  folder, so no Desktop Mode step is needed. The welcome setup window remains
+  available for custom onboarding and opens through XWayland over Steam.
 - Windows/Proton builds are not updated.
 - Local builds and pinned recomps are not updated.
 - Profiles with a required runtime download (for example NVIDIA DLSS) are not
   supported.
 - `library.json` formats other than 4 are shown in read-only mode.
-- RecompLauncher onboarding cannot be completed headlessly; its welcome screens
-  must be completed once in the RecompLauncher window. RetroDECK's first-run
-  setup likewise happens in RetroDECK itself; the setup wizard opens the app and
-  waits for detection.
+- RecompDeck's Game Mode setup uses RecompLauncher defaults; the full welcome
+  choices (language, shared usage/statistics preferences, account and cloud
+  saves) remain available by opening RecompLauncher. RetroDECK's first-run setup
+  happens in RetroDECK itself; the setup wizard opens the app and waits for
+  detection.
 - The local ROM library uses ES-DE system folder names as its preferred layout.
   Existing other layouts are recognised best-effort from folder names and file
   extensions; ambiguous files in non-ES-DE folders may be skipped with a warning.

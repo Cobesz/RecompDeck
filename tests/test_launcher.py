@@ -226,6 +226,7 @@ class LauncherFilesTests(unittest.TestCase):
             runtime = Path(td)
             sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
             sock.bind(str(runtime / "wayland-9"))
+            sock.listen(1)
             self.addCleanup(sock.close)
             (runtime / "bus").write_text("", encoding="utf-8")
             env = launcher.session_env(
@@ -246,9 +247,11 @@ class LauncherFilesTests(unittest.TestCase):
             runtime = Path(td)
             wayland = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
             wayland.bind(str(runtime / "wayland-0"))
+            wayland.listen(1)
             self.addCleanup(wayland.close)
             gamescope = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
             gamescope.bind(str(runtime / "gamescope-0"))
+            gamescope.listen(1)
             self.addCleanup(gamescope.close)
             (runtime / "gamescope-environment").write_text(
                 "DISPLAY=:7\n"
@@ -283,6 +286,7 @@ class LauncherFilesTests(unittest.TestCase):
             runtime = Path(td)
             wayland = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
             wayland.bind(str(runtime / "wayland-0"))
+            wayland.listen(1)
             self.addCleanup(wayland.close)
             (runtime / "gamescope-environment").write_text(
                 "DISPLAY=:7\nXDG_CURRENT_DESKTOP=gamescope\n",
@@ -303,11 +307,59 @@ class LauncherFilesTests(unittest.TestCase):
             self.assertEqual(env["WAYLAND_DISPLAY"], "wayland-0")
             self.assertEqual(env["XDG_CURRENT_DESKTOP"], "KDE")
 
+    def test_stale_gamescope_socket_does_not_look_like_game_mode(self):
+        with tempfile.TemporaryDirectory() as td:
+            runtime = Path(td)
+            stale = runtime / "gamescope-0"
+            sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+            sock.bind(str(stale))
+            sock.close()
+            self.assertTrue(stale.exists())
+            env = launcher.session_env(
+                {
+                    "HOME": td,
+                    "XDG_RUNTIME_DIR": str(runtime),
+                    "XDG_CURRENT_DESKTOP": "KDE",
+                    "DISPLAY": ":0",
+                    "PATH": "/usr/bin:/bin",
+                }
+            )
+            self.assertFalse(launcher.is_gaming_mode(env))
+            self.assertEqual(env["XDG_CURRENT_DESKTOP"], "KDE")
+            self.assertNotIn("GAMESCOPE_WAYLAND_DISPLAY", env)
+
+    def test_default_launcher_paths_are_per_user(self):
+        with tempfile.TemporaryDirectory() as td:
+            env = {"HOME": td}
+            self.assertEqual(
+                launcher.default_data_dir(env),
+                Path(td) / ".local" / "share" / "com.recomplauncher.app",
+            )
+            self.assertEqual(
+                launcher.default_data_dir({**env, "XDG_DATA_HOME": str(Path(td) / "xdg")}),
+                Path(td) / "xdg" / "com.recomplauncher.app",
+            )
+            self.assertEqual(
+                launcher.default_data_dir({**env, "RECOMPDECK_DATA_DIR": str(Path(td) / "custom")}),
+                Path(td) / "custom",
+            )
+            self.assertEqual(
+                launcher.default_data_dir(env, flatpak=True),
+                Path(td)
+                / ".var"
+                / "app"
+                / "com.recomplauncher.RecompLauncher"
+                / "data"
+                / "com.recomplauncher.app",
+            )
+            self.assertEqual(launcher.default_library_dir(env), Path(td) / "Games" / "Recomp Library")
+
     def _gaming_env(self, home: Path, command: Path, data_dir: Path, setup_done: bool) -> dict:
         runtime = home / "run"
         runtime.mkdir(parents=True)
         gamescope = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
         gamescope.bind(str(runtime / "gamescope-0"))
+        gamescope.listen(1)
         self.addCleanup(gamescope.close)
         data_dir.mkdir(parents=True)
         (data_dir / "library.json").write_text(
