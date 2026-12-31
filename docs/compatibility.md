@@ -160,7 +160,10 @@ first-time game build and cartridge selection.
   Picture starts only after setup). In Steam Game Mode, **Finish setup in Game
   Mode** avoids that window by writing the default onboarding state and library
   folder, so no Desktop Mode step is needed. The welcome setup window remains
-  available for custom onboarding and opens through XWayland over Steam.
+  available for custom onboarding: RecompDeck adds or reuses a RecompLauncher
+  non-Steam shortcut in Steam and launches it through Steam, so gamescope shows
+  and focuses it above Steam. That shortcut also opens RecompLauncher in Big
+  Picture mode after setup.
 - Windows/Proton builds are not updated.
 - Local builds and pinned recomps are not updated.
 - Profiles with a required runtime download (for example NVIDIA DLSS) are not

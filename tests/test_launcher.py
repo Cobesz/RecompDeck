@@ -209,6 +209,7 @@ class LauncherFilesTests(unittest.TestCase):
             env = {
                 "HOME": str(home),
                 "PATH": "/usr/bin:/bin",
+                "XDG_RUNTIME_DIR": str(home / "runtime"),
                 "RECOMPDECK_RECOMPLAUNCHER_PATH": str(command),
             }
             with mock.patch("recompdeck.launcher.subprocess.Popen") as popen:
@@ -504,6 +505,13 @@ class LauncherFilesTests(unittest.TestCase):
             killpg.assert_called_once_with(4321, signal.SIGTERM)
         self.assertFalse(launcher.close_launcher(None))
         self.assertFalse(launcher.close_launcher(1))
+
+    def test_close_launcher_can_signal_only_one_pid_for_steam_child(self):
+        with mock.patch("recompdeck.launcher.os.kill") as kill, \
+             mock.patch("recompdeck.launcher.os.killpg") as killpg:
+            self.assertTrue(launcher.close_launcher(4321, process_group=False))
+            kill.assert_called_once_with(4321, signal.SIGTERM)
+            killpg.assert_not_called()
 
     def test_close_launcher_stops_a_real_detached_process(self):
         proc = subprocess.Popen(

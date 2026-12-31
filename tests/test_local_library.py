@@ -277,6 +277,7 @@ class LocalSettingsTests(unittest.TestCase):
             env = {
                 "HOME": str(home),
                 "PATH": os.environ.get("PATH", ""),
+                "XDG_RUNTIME_DIR": str(root / "user-runtime"),
                 "RECOMPDECK_DATA_DIR": str(data),
             }
             with mock.patch("recompdeck.retrodeck.is_network_mount", return_value=True):
@@ -398,6 +399,7 @@ class LocalSettingsTests(unittest.TestCase):
             env = {
                 "HOME": str(home),
                 "PATH": os.environ.get("PATH", ""),
+                "XDG_RUNTIME_DIR": str(root / "user-runtime"),
                 "RECOMPDECK_DATA_DIR": str(data),
             }
             service = RecompService(
@@ -426,7 +428,7 @@ class LocalSettingsTests(unittest.TestCase):
             with mock.patch("recompdeck.launcher.close_launcher") as closed:
                 snap = service.check_setup()
             self.assertTrue(snap["launcher"]["ready"])
-            closed.assert_called_once_with(4321)
+            closed.assert_called_once_with(4321, process_group=True)
             self.assertIsNone(service._launched_launcher_pid)
             # Opening it again after setup is complete keeps it open.
             with mock.patch(
@@ -440,6 +442,81 @@ class LocalSettingsTests(unittest.TestCase):
             ):
                 service.open_recomp_launcher()
             self.assertIsNone(service._launched_launcher_pid)
+
+    def test_opened_recomp_launcher_in_game_mode_uses_steam_and_closes_pid_only(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            home = root / "home"
+            home.mkdir()
+            data = root / "data"
+            data.mkdir()
+            appimage = home / "Applications" / "RecompLauncher.AppImage"
+            appimage.parent.mkdir(parents=True)
+            appimage.write_bytes(b"x")
+            appimage.chmod(0o755)
+            library = data / "library.json"
+            library.write_text(
+                json.dumps(
+                    {
+                        "format": 4,
+                        "installed": {},
+                        "settings": {
+                            "library_dir": str(root / "lib"),
+                            "rom_dirs": [],
+                            "setup_done": False,
+                        },
+                        "roms": [],
+                    }
+                ),
+                encoding="utf-8",
+            )
+            env = {
+                "HOME": str(home),
+                "PATH": os.environ.get("PATH", ""),
+                "XDG_RUNTIME_DIR": str(root / "user-runtime"),
+                "RECOMPDECK_DATA_DIR": str(data),
+            }
+            service = RecompService(
+                settings_dir=root / "settings",
+                runtime_dir=root / "runtime",
+                api_base="http://127.0.0.1:9",
+                github_api="http://127.0.0.1:9",
+                launcher_running_check=lambda: False,
+                env=env,
+            )
+            self.addCleanup(service.close)
+            with mock.patch("recompdeck.launcher.is_gaming_mode", return_value=True),                  mock.patch(
+                     "recompdeck.steam.open_launcher_in_steam",
+                     return_value={
+                         "launched": True,
+                         "path": str(appimage),
+                         "kind": "appimage",
+                         "gaming_mode": True,
+                         "onboarding": True,
+                         "via": "steam",
+                         "steam_app_id": 123,
+                         "pid": 6789,
+                     },
+                 ) as opened,                  mock.patch("recompdeck.launcher.open_launcher") as direct:
+                result = service.open_recomp_launcher()
+            self.assertEqual(result["via"], "steam")
+            self.assertNotIn("pid", result)
+            opened.assert_called_once()
+            self.assertEqual(opened.call_args.args[0].path, appimage)
+            self.assertEqual(opened.call_args.kwargs["onboarding"], True)
+            direct.assert_not_called()
+            self.assertEqual(service._launched_launcher_pid, 6789)
+            self.assertFalse(service._launched_launcher_process_group)
+            payload = json.loads(library.read_text())
+            payload["settings"]["setup_done"] = True
+            library.write_text(json.dumps(payload), encoding="utf-8")
+            with mock.patch("recompdeck.steam.close_launcher_in_steam") as closed:
+                snap = service.check_setup()
+            self.assertTrue(snap["launcher"]["ready"])
+            closed.assert_called_once_with(123, fallback_pid=6789)
+            self.assertIsNone(service._launched_launcher_pid)
+            self.assertIsNone(service._launched_launcher_steam_app_id)
+            self.assertTrue(service._launched_launcher_process_group)
 
 
 if __name__ == "__main__":

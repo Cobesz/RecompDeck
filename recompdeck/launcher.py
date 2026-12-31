@@ -797,10 +797,22 @@ def open_launcher(
     }
 
 
-def close_launcher(pid: Optional[int]) -> bool:
-    """Ask a RecompLauncher process we started to close after onboarding."""
+def close_launcher(pid: Optional[int], *, process_group: bool = True) -> bool:
+    """Ask a RecompLauncher process we started to close after onboarding.
+
+    Directly launched RecompLauncher is its own process group. A copy started by
+    Steam shares its reaper's group, so only its own PID should be signalled.
+    """
     if not isinstance(pid, int) or pid <= 1:
         return False
+    if not process_group:
+        try:
+            os.kill(pid, signal.SIGTERM)
+        except ProcessLookupError:
+            return True
+        except OSError:
+            return False
+        return True
     try:
         os.killpg(pid, signal.SIGTERM)
     except ProcessLookupError:

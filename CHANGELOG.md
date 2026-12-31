@@ -1,5 +1,15 @@
 # Changelog
 
+## v0.9.1 — Open RecompLauncher through Steam in Game Mode
+
+- In Steam Game Mode, opening RecompLauncher now adds or reuses a RecompLauncher
+  non-Steam shortcut in Steam and launches it through Steam, so gamescope shows
+  and focuses the first-run setup window above Steam instead of leaving a direct
+  launch behind it. The shortcut opens Big Picture after setup.
+- Signal only the RecompLauncher process when closing a Steam-launched onboarding
+  window, not Steam's reaper process group.
+- Keep **Finish setup in Game Mode** available for setup without a window.
+
 ## v0.9.0 — Finish RecompLauncher setup in Game Mode
 
 - Add **Finish setup in Game Mode** (and **Finish setup with defaults** outside
