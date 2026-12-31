@@ -206,9 +206,12 @@ class DocumentationTests(unittest.TestCase):
                 self.assertIn(phrase, guide)
         self.assertIn('/launcher/version.json', (ROOT / 'docs' / 'development.md').read_text(encoding='utf-8'))
         self.assertIn('onboarding', guide.lower())
-        for phrase in ('Finish setup in Game Mode', 'Finish setup with defaults'):
-            self.assertIn(phrase, guide)
-            self.assertIn(phrase, (ROOT / 'docs' / 'compatibility.md').read_text(encoding='utf-8'))
+        self.assertIn('Open RecompLauncher setup window', guide)
+        self.assertNotIn('Finish setup in Game Mode', guide)
+        self.assertNotIn('Finish setup with defaults', guide)
+        compatibility = plain('docs/compatibility.md')
+        self.assertIn('welcome setup window', compatibility)
+        self.assertNotIn('Finish setup in Game Mode', compatibility)
         self.assertNotIn('switch to Desktop Mode', readme)
         self.assertNotIn('switch to Desktop Mode', guide)
 

@@ -1,5 +1,14 @@
 # Changelog
 
+## v0.9.2 — Use RecompLauncher's own setup window only
+
+- Remove **Finish setup in Game Mode** / **Finish setup with defaults** and the
+  default `~/Games/Recomp Library` onboarding path; RecompDeck no longer creates
+  default RecompLauncher library folders.
+- Keep RecompLauncher setup on its own welcome screens so users choose folders
+  and settings themselves, including in Steam Game Mode through the existing
+  RecompLauncher Steam shortcut.
+
 ## v0.9.1 — Open RecompLauncher through Steam in Game Mode
 
 - In Steam Game Mode, opening RecompLauncher now adds or reuses a RecompLauncher

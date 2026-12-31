@@ -1,10 +1,10 @@
-Fresh installs can now open RecompLauncher's welcome setup window in Steam Game Mode.
+RecompDeck no longer creates default RecompLauncher folders or completes onboarding for you. The setup wizard now always opens RecompLauncher's own welcome setup window, including in Steam Game Mode.
 
 ## What's changed
 
-- In Game Mode, RecompDeck adds or reuses a RecompLauncher non-Steam shortcut in Steam and launches it through Steam, so gamescope shows and focuses the setup window above Steam instead of leaving it hidden behind Steam.
-- The RecompLauncher shortcut opens Big Picture mode after setup.
-- Closing a Steam-launched onboarding window signals only its own process, not Steam's reaper group.
-- **Finish setup in Game Mode** remains available for setup without a window.
+- Removed the **Finish setup in Game Mode** / **Finish setup with defaults** action and its default `~/Games/Recomp Library` setup path.
+- RecompLauncher setup now always runs through its own welcome screens so you choose folders and settings yourself.
+- In Game Mode the welcome window opens through a RecompLauncher Steam shortcut and stays focused above Steam, so setup stays in Game Mode.
+- The welcome window closes automatically once setup completes.
 
 Download the plugin ZIP from **Assets** (not **Source code**), through Decky Loader. RecompLauncher remains required; existing library data is unchanged.

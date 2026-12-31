@@ -94,10 +94,6 @@ class PluginEntrypointTests(unittest.TestCase):
                 calls.append(("launcher-install",))
                 return {"id": "job5"}
 
-            def setup_recomp_launcher(self):
-                calls.append(("launcher-setup",))
-                return {"created": True}
-
             def open_recomp_launcher(self):
                 calls.append(("launcher-open",))
                 return {"launched": True}
@@ -211,7 +207,6 @@ class PluginEntrypointTests(unittest.TestCase):
                 r4c = await plugin.clear_jobs()
                 r5 = await plugin.delete_installed("app2")
                 r6 = await plugin.install_recomp_launcher()
-                r6b = await plugin.setup_recomp_launcher()
                 r7 = await plugin.open_recomp_launcher()
                 r8 = await plugin.romm_sign_in_password("alice", "pw", "http://romm.local", True)
                 r9 = await plugin.romm_sign_in_token("tok", "http://romm.local", False)
@@ -242,7 +237,6 @@ class PluginEntrypointTests(unittest.TestCase):
                 assert r4c == {"cleared": 1}
                 assert r5 == {"id": "job4"}
                 assert r6 == {"id": "job5"}
-                assert r6b == {"created": True}
                 assert r7 == {"launched": True}
                 assert r8 == {"signed_in": True}
                 assert r9 == {"signed_in": True}
@@ -279,7 +273,6 @@ class PluginEntrypointTests(unittest.TestCase):
                     ("clear-jobs",),
                     ("delete", "app2"),
                     ("launcher-install",),
-                    ("launcher-setup",),
                     ("launcher-open",),
                     ("romm-password", "alice", "pw", "http://romm.local", True),
                     ("romm-token", "tok", "http://romm.local", False),
