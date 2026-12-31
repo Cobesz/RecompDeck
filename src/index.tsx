@@ -537,6 +537,16 @@ const startRebuild = callable<[string], Job>("start_rebuild");
 const restartSteam = callable<[], Job>("restart_steam");
 const deleteInstalled = callable<[string], Job>("delete_installed");
 const installRecompLauncher = callable<[], Job>("install_recomp_launcher");
+const setupRecompLauncher = callable<
+  [],
+  {
+    data_dir: string;
+    library_path: string;
+    library_dir: string;
+    created: boolean;
+    already_done: boolean;
+  }
+>("setup_recomp_launcher");
 const openRecompLauncher = callable<[], { launched: boolean; path: string; kind: string }>(
   "open_recomp_launcher",
 );
@@ -2493,6 +2503,11 @@ function SetupWizard({
       await installRecompLauncher();
       await refreshSetup();
     });
+  const setupLauncher = () =>
+    run(async () => {
+      await setupRecompLauncher();
+      await refreshSetup();
+    });
   const openLauncher = () =>
     run(async () => {
       await openRecompLauncher();
@@ -2604,7 +2619,7 @@ function SetupWizard({
             {launcherReady
               ? "RecompLauncher is installed and its welcome setup is complete."
               : launcher?.installed
-                ? "RecompLauncher is installed. Open it to finish its welcome setup; it closes automatically when done."
+                ? "RecompLauncher is installed. Finish its setup here with default folders, or open its welcome setup window."
                 : "RecompDeck downloads the official Linux AppImage to ~/Applications."}
           </div>
         </PanelSectionRow>
@@ -2613,13 +2628,26 @@ function SetupWizard({
             <div role="alert" style={errorStyle}>{localError}</div>
           </PanelSectionRow>
         )}
-        {!launcherReady && launcher?.installed && launcher.gaming_mode && (
+        {!launcherReady && launcher?.installed && (
           <PanelSectionRow>
-            <div style={{ ...warningStyle, lineHeight: 1.45 }}>
-              In Steam Game Mode the first-time setup opens as a window over Steam. If it does
-              not appear, switch to Desktop Mode, finish RecompLauncher&apos;s setup once there,
-              then return to Game Mode.
+            <div style={{ ...muted, lineHeight: 1.5 }}>
+              {launcher.gaming_mode
+                ? "Finish setup in Game Mode to create RecompLauncher's default library folder without a separate setup window. You can change folders and settings later in RecompLauncher."
+                : "Finish setup with defaults to create RecompLauncher's default library folder and skip its welcome screens. You can change folders and settings later in RecompLauncher."}
             </div>
+          </PanelSectionRow>
+        )}
+        {!launcherReady && launcher?.installed && (
+          <PanelSectionRow>
+            <ButtonItem
+              layout="below"
+              disabled={localBusy || activeJobs.length > 0}
+              onClick={() => void setupLauncher()}
+            >
+              {launcher.gaming_mode
+                ? "Finish setup in Game Mode"
+                : "Finish setup with defaults"}
+            </ButtonItem>
           </PanelSectionRow>
         )}
         {!launcherReady && (
@@ -2643,7 +2671,7 @@ function SetupWizard({
                 disabled={localBusy || activeJobs.length > 0}
                 onClick={() => void openLauncher()}
               >
-                Open RecompLauncher to finish setup
+                Open RecompLauncher setup window
               </ButtonItem>
             )}
           </PanelSectionRow>
@@ -2660,7 +2688,7 @@ function SetupWizard({
         {!launcherReady && (
           <PanelSectionRow>
             <div style={{ ...muted, lineHeight: 1.5 }}>
-              This step is required. Complete RecompLauncher&apos;s welcome setup to continue.
+              This step is required. Complete RecompLauncher setup to continue.
               {launcher?.installed && launcher.launcher_path
                 ? ` Installed: ${baseName(launcher.launcher_path)}`
                 : ""}
@@ -5761,7 +5789,7 @@ function Content() {
                 launcherReady
                   ? "Ready"
                   : launcher?.installed
-                    ? "Installed · finish welcome setup"
+                    ? "Installed · setup unfinished"
                     : "Not installed"
               }
               focusable={true}
@@ -5774,6 +5802,19 @@ function Content() {
                 description={baseName(launcher.launcher_path)}
                 focusable={true}
               />
+            </PanelSectionRow>
+          )}
+          {launcher?.installed && !launcherReady && (
+            <PanelSectionRow>
+              <ButtonItem
+                layout="below"
+                disabled={busy || activeJobs.length > 0}
+                onClick={() => void withAction(() => setupRecompLauncher())}
+              >
+                {launcher.gaming_mode
+                  ? "Finish setup in Game Mode"
+                  : "Finish setup with defaults"}
+              </ButtonItem>
             </PanelSectionRow>
           )}
           {!launcher?.installed ? (
@@ -5798,7 +5839,7 @@ function Content() {
                 disabled={busy || activeJobs.length > 0}
                 onClick={() => void withAction(() => openRecompLauncher())}
               >
-                {launcherReady ? "Open RecompLauncher" : "Open RecompLauncher to finish setup"}
+                {launcherReady ? "Open RecompLauncher" : "Open RecompLauncher setup window"}
               </ButtonItem>
             </PanelSectionRow>
           )}
@@ -5825,11 +5866,8 @@ function Content() {
             <PanelSectionRow>
               <div style={muted}>
                 {!launcher?.installed
-                  ? "Installs to ~/Applications. Open it once to finish setup."
-                  : "Finish its welcome setup once; it closes automatically when done."}
-                {launcher?.installed && launcher.gaming_mode
-                  ? " In Game Mode the setup opens in a window over Steam; if it does not appear, finish it once in Desktop Mode and return."
-                  : ""}
+                  ? "Installs to ~/Applications. After installing, finish setup here or open RecompLauncher's setup window."
+                  : "Finish setup here with RecompLauncher's default library folder, or open its welcome setup window. You can change folders and settings later in RecompLauncher."}
               </div>
             </PanelSectionRow>
           )}

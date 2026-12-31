@@ -148,6 +148,10 @@ class Plugin:
         service = await self._call(self._ensure_service)
         return await self._call(service.start_launcher_install)
 
+    async def setup_recomp_launcher(self) -> dict:
+        service = await self._call(self._ensure_service)
+        return await self._call(service.setup_recomp_launcher)
+
     async def open_recomp_launcher(self) -> dict:
         service = await self._call(self._ensure_service)
         return await self._call(service.open_recomp_launcher)

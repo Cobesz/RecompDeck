@@ -381,8 +381,58 @@ def install_launcher(
     }
 
 
+def default_data_dir(env: Optional[dict[str, str]] = None, *, flatpak: bool = False) -> Path:
+    """RecompLauncher's per-user data folder when it has not been created yet."""
+    base = dict(os.environ if env is None else env)
+    override = str(base.get("RECOMPDECK_DATA_DIR") or "").strip()
+    if override:
+        return Path(override).expanduser()
+    home = _home(base)
+    if flatpak:
+        return (
+            home
+            / ".var"
+            / "app"
+            / "com.recomplauncher.RecompLauncher"
+            / "data"
+            / "com.recomplauncher.app"
+        )
+    xdg_data = str(base.get("XDG_DATA_HOME") or "").strip()
+    if xdg_data:
+        return Path(xdg_data).expanduser() / "com.recomplauncher.app"
+    return home / ".local" / "share" / "com.recomplauncher.app"
+
+
+def default_library_dir(env: Optional[dict[str, str]] = None) -> Path:
+    return _home(env) / "Games" / "Recomp Library"
+
+
 def _runtime_dir(env: dict[str, str]) -> Path:
     return Path(env.get("XDG_RUNTIME_DIR") or f"/run/user/{os.getuid()}")
+
+
+def _unix_socket_listening(path: Path) -> bool:
+    """Whether /proc/net/unix shows a live listening socket at this path."""
+    target = str(path)
+    try:
+        with open("/proc/net/unix", "r", encoding="utf-8") as stream:
+            next(stream, None)
+            for line in stream:
+                parts = line.rstrip("\n").split(None, 7)
+                if len(parts) < 8 or parts[7] != target:
+                    continue
+                try:
+                    flags = int(parts[3], 16)
+                except ValueError:
+                    continue
+                if flags & 0x10000:
+                    return True
+    except OSError:
+        try:
+            return path.is_socket()
+        except OSError:
+            return False
+    return False
 
 
 def _wayland_socket(runtime: Path, pattern: str) -> Optional[str]:
@@ -394,7 +444,7 @@ def _wayland_socket(runtime: Path, pattern: str) -> Optional[str]:
         if candidate.name.endswith(".lock"):
             continue
         try:
-            if candidate.is_socket():
+            if candidate.is_socket() and _unix_socket_listening(candidate):
                 return candidate.name
         except OSError:
             continue

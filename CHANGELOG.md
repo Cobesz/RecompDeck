@@ -1,5 +1,15 @@
 # Changelog
 
+## v0.9.0 — Finish RecompLauncher setup in Game Mode
+
+- Add **Finish setup in Game Mode** (and **Finish setup with defaults** outside
+  Game Mode) to the setup wizard and Settings → RecompLauncher. It creates
+  RecompLauncher's default library folder and onboarding state so fresh installs
+  can continue in Game Mode without its welcome window or Desktop Mode, while
+  preserving existing library data and settings.
+- Keep **Open RecompLauncher setup window** available for custom onboarding.
+- Ignore stale `gamescope-*` sockets when detecting Game Mode.
+
 ## v0.8.2 — Pause notifications while a recomp is running
 
 - Hold background update, job and Save Sync notifications while a RecompLauncher game is running, then deliver them on the next poll after it exits.
