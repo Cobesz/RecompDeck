@@ -1,9 +1,9 @@
-RecompLauncher's setup window now closes by itself when onboarding is complete, and RecompDeck takes you straight back to the wizard in Game Mode.
+Finished-job notifications now appear whether the Quick Access Menu is open or closed, so update completion toasts are no longer skipped while you watch progress.
 
 ## What's changed
 
-- RecompDeck watches RecompLauncher's `library.json` in the background during Game Mode onboarding.
-- When RecompLauncher finishes setup, RecompDeck closes its window and reopens the Decky Quick Access Menu so you can continue with RetroDECK and RomM.
-- Cancelling or closing RecompLauncher early stops the watcher; RecompDeck does not create default folders.
+- Show install, update, rebuild and download completion or failure toasts even while the Quick Access Menu is open.
+- Remove the frontend suppression that consumed finished-job notifications without displaying them when the menu was visible.
+- Keep RecompLauncher game detection and the held-while-playing notification behavior unchanged.
 
 Download the plugin ZIP from **Assets** (not **Source code**), through Decky Loader. RecompLauncher remains required; existing library data is unchanged.

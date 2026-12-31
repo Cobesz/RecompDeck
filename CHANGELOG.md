@@ -1,5 +1,12 @@
 # Changelog
 
+## v0.9.4 — Always show finished-job notifications
+
+- Show finished-job Steam toasts for installs, updates, rebuilds and downloads
+  even while the Quick Access Menu is open.
+- Keep finished-job notifications consumed once, so a completion toast is never
+  silently lost when the menu is visible.
+
 ## v0.9.3 — Close RecompLauncher and return after setup
 
 - Watch RecompLauncher's onboarding in the background in Game Mode and detect

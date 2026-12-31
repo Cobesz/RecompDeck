@@ -5865,7 +5865,7 @@ function Content() {
         <PanelSectionRow>
           <ToggleField
             label="Finished jobs"
-            description="Notify when an install, update, rebuild or download finishes or fails while the menu is closed."
+            description="Notify when an install, update, rebuild or download finishes or fails."
             checked={settings.notify_jobs !== false}
             onChange={(value) =>
               void withAction(async () => {
@@ -6309,7 +6309,6 @@ export default definePlugin(() => {
       if (!stopped && Array.isArray(items) && toaster && typeof toaster.toast === "function") {
         for (const item of items) {
           if (!item || !item.title) continue;
-          if (item.category === "job" && qamVisible) continue;
           try {
             toaster.toast({
               title: item.title,
