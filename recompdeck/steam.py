@@ -512,6 +512,15 @@ def _steam_launcher_pids(app_id: int) -> list[int]:
     return [pid for pid, _comm in _steam_launcher_processes(int(app_id))]
 
 
+def launcher_running_in_steam(app_id: int) -> bool:
+    """Whether any process in the RecompLauncher shortcut scope is still alive."""
+    try:
+        app_id_int = int(app_id)
+    except (TypeError, ValueError):
+        return False
+    return bool(app_id_int > 0 and _steam_launcher_processes(app_id_int))
+
+
 def close_launcher_in_steam(app_id: int, *, fallback_pid: Optional[int] = None) -> bool:
     """Stop a RecompLauncher started through Steam without signalling Steam.
 

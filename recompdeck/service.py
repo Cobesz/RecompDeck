@@ -275,6 +275,10 @@ class RecompService:
         self._launched_launcher_pid: Optional[int] = None
         self._launched_launcher_process_group = True
         self._launched_launcher_steam_app_id: Optional[int] = None
+        self._launcher_setup_lock = threading.RLock()
+        self._launcher_setup_watch: Optional[dict[str, Any]] = None
+        self._launcher_setup_event_id = 0
+        self._launcher_setup_completed_at: Optional[float] = None
         self._romm_roms: list[dict] = []
         self._romm_platforms: list[dict] = []
         self._romm_fetched_at: int = 0
@@ -3026,11 +3030,128 @@ class RecompService:
     def _watcher_loop(self) -> None:
         while not self._watcher_stop.is_set():
             try:
+                self._watch_launcher_setup()
+            except Exception:
+                pass
+            try:
                 self._watch_tick()
             except Exception:
                 pass
             if self._watcher_stop.wait(self._watcher_interval):
                 break
+
+    def _arm_launcher_setup_watch(
+        self,
+        app_id: int,
+        pid: Optional[int],
+        library_path: Path,
+        *,
+        timeout: float = 1800.0,
+    ) -> None:
+        now = time.monotonic()
+        with self._launcher_setup_lock:
+            self._launcher_setup_watch = {
+                "app_id": int(app_id),
+                "pid": pid if isinstance(pid, int) and pid > 1 else None,
+                "library_path": str(library_path),
+                "started_at": now,
+                "deadline": now + timeout,
+                "next_check": now,
+                "next_process_check": now,
+            }
+
+    def _clear_launcher_setup_watch(self) -> None:
+        with self._launcher_setup_lock:
+            self._launcher_setup_watch = None
+
+    def launcher_setup_status(self) -> dict:
+        with self._launcher_setup_lock:
+            return {
+                "watching": self._launcher_setup_watch is not None,
+                "event_id": self._launcher_setup_event_id,
+                "completed_at": self._launcher_setup_completed_at,
+            }
+
+    def _watch_launcher_setup(self) -> None:
+        now = time.monotonic()
+        with self._launcher_setup_lock:
+            watch = dict(self._launcher_setup_watch) if self._launcher_setup_watch else None
+            if watch is None:
+                return
+            if now < watch["next_check"]:
+                return
+            if now > watch["deadline"]:
+                self._launcher_setup_watch = None
+                return
+            stage = watch.get("stage") or "setup"
+            if stage == "closing":
+                self._launcher_setup_watch["next_check"] = now + 0.5
+            else:
+                self._launcher_setup_watch["next_check"] = now + 0.5
+
+        if stage == "closing":
+            try:
+                still_running = steam_lib.launcher_running_in_steam(watch["app_id"])
+            except Exception:
+                still_running = False
+            closing_for = now - float(watch.get("close_started_at") or now)
+            if still_running and closing_for < 20.0:
+                return
+            with self._launcher_setup_lock:
+                current = self._launcher_setup_watch
+                if (
+                    current is None
+                    or current.get("app_id") != watch["app_id"]
+                    or current.get("started_at") != watch["started_at"]
+                ):
+                    return
+                self._launcher_setup_watch = None
+                self._launcher_setup_event_id += 1
+                self._launcher_setup_completed_at = time.time()
+            return
+
+        setup_done = False
+        library_path = Path(watch["library_path"])
+        try:
+            existing = load_library(library_path)
+        except Exception:
+            existing = None
+        if existing is not None and existing.settings.get("setup_done") is True:
+            setup_done = True
+
+        if not setup_done:
+            if now >= watch["next_process_check"]:
+                with self._launcher_setup_lock:
+                    if self._launcher_setup_watch is not None:
+                        self._launcher_setup_watch["next_process_check"] = now + 2.0
+                if not steam_lib.launcher_running_in_steam(watch["app_id"]):
+                    with self._launcher_setup_lock:
+                        current = self._launcher_setup_watch
+                        if (
+                            current is not None
+                            and current.get("app_id") == watch["app_id"]
+                            and current.get("started_at") == watch["started_at"]
+                        ):
+                            self._launcher_setup_watch = None
+            return
+
+        self._close_launched_launcher()
+        try:
+            steam_lib.close_launcher_in_steam(
+                watch["app_id"], fallback_pid=watch.get("pid")
+            )
+        except Exception:
+            pass
+        with self._launcher_setup_lock:
+            current = self._launcher_setup_watch
+            if (
+                current is not None
+                and current.get("app_id") == watch["app_id"]
+                and current.get("started_at") == watch["started_at"]
+            ):
+                current["stage"] = "closing"
+                current["close_started_at"] = now
+                current["next_check"] = now + 0.5
 
     def _auto_sync_enabled(self) -> bool:
         return bool(self.settings.data.get("recomp_saves_auto_sync", True))
@@ -4491,6 +4612,24 @@ class RecompService:
                 self._launched_launcher_steam_app_id = (
                     int(app_id) if isinstance(app_id, int) and app_id > 0 else None
                 )
+                if self._launched_launcher_steam_app_id is not None:
+                    if data_dir is not None:
+                        library_path = Path(data_dir) / "library.json"
+                    else:
+                        override = str(self.settings.data.get("data_dir") or "").strip()
+                        if override:
+                            library_root = Path(override).expanduser()
+                        else:
+                            library_root = launcher.default_data_dir(
+                                self.env,
+                                flatpak=self._launcher_command.kind == "flatpak",
+                            )
+                        library_path = library_root / "library.json"
+                    self._arm_launcher_setup_watch(
+                        self._launched_launcher_steam_app_id,
+                        pid,
+                        library_path,
+                    )
             return {key: value for key, value in result.items() if key != "pid"}
         result = launcher.open_launcher(
             self.env, data_dir, setup_done=setup_already_done

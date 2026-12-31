@@ -1,5 +1,14 @@
 # Changelog
 
+## v0.9.3 — Close RecompLauncher and return after setup
+
+- Watch RecompLauncher's onboarding in the background in Game Mode and detect
+  `settings.setup_done` as soon as the user finishes its welcome wizard.
+- Close the Steam-launched RecompLauncher setup window automatically once setup
+  completes and reopen the Decky Quick Access Menu so the RecompDeck wizard can
+  continue without leaving Game Mode.
+- Stop watching when the user closes RecompLauncher early or after a timeout.
+
 ## v0.9.2 — Use RecompLauncher's own setup window only
 
 - Remove **Finish setup in Game Mode** / **Finish setup with defaults** and the

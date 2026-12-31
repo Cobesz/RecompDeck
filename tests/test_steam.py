@@ -564,6 +564,16 @@ class LauncherSteamShortcutTests(unittest.TestCase):
         with self.assertRaisesRegex(SteamError, "Steam's userdata"):
             steam.ensure_launcher_shortcut(self.command, env, self.root / "settings")
 
+    def test_launcher_running_in_steam_checks_shortcut_scope(self):
+        with mock.patch(
+            "recompdeck.steam._steam_launcher_processes",
+            return_value=[(100, "recomplauncher")],
+        ):
+            self.assertTrue(steam.launcher_running_in_steam(123))
+        with mock.patch("recompdeck.steam._steam_launcher_processes", return_value=[]):
+            self.assertFalse(steam.launcher_running_in_steam(123))
+        self.assertFalse(steam.launcher_running_in_steam(0))
+
     def test_close_launcher_in_steam_signals_real_binary_not_wrapper(self):
         processes = [
             (100, "recomplauncher"),
