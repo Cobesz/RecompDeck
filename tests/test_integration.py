@@ -453,6 +453,8 @@ class IntegrationTests(unittest.TestCase):
         self.assertEqual(entry["version"], "2.0.0")
         self.assertEqual(entry["set_up"], "v2.0.0")
         self.assertFalse(entry["build_cut"])
+        self.assertTrue(entry["rebuild_after_update"])
+        self.assertIs(lib["settings"]["rebuild_after_update_all"], True)
         self.assertEqual(entry["setup_inputs"], {"game": str(self.rom_old)})
         self.assertEqual(entry["custom_marker"], {"keep": "yes"})
         self.assertTrue(entry["sha256"] == hashlib.sha256(self.v2_zip).hexdigest())
@@ -533,6 +535,56 @@ class IntegrationTests(unittest.TestCase):
         self.assertTrue(entry["build_cut"])
         self.assertEqual(entry["set_up"], "")
         self.assertTrue((Path(entry["path"]) / "version.txt").exists())
+
+    def test_watch_pending_builds_rebuilds_from_recompdeck_and_sets_defaults(self):
+        lib_path = self.data_dir / "library.json"
+        lib = json.loads(lib_path.read_text())
+        lib["installed"]["mygame"]["set_up"] = "v0.9.0"
+        lib["installed"]["mygame"]["build_cut"] = False
+        lib["installed"]["mygame"].pop("rebuild_after_update", None)
+        lib["settings"]["rebuild_after_update_all"] = False
+        lib["settings"]["ui"] = {"rebuild_after_update_skip": ["mygame", "other"]}
+        lib_path.write_text(json.dumps(lib))
+        built = self.target / "built.txt"
+        if built.exists():
+            built.unlink()
+        service = self.make_service()
+        service.refresh()
+        service._watch_pending_builds(force=True)
+        rebuild_jobs = [
+            job for job in service.jobs.list() if job.get("kind") == "rebuild"
+        ]
+        self.assertEqual(len(rebuild_jobs), 1)
+        done = self.wait_job(service, rebuild_jobs[0]["id"])
+        self.assertEqual(done["state"], "done", done)
+        updated = json.loads(lib_path.read_text())
+        self.assertIs(updated["settings"]["rebuild_after_update_all"], True)
+        self.assertEqual(
+            updated["settings"]["ui"]["rebuild_after_update_skip"], ["other"]
+        )
+        entry = updated["installed"]["mygame"]
+        self.assertTrue(entry["rebuild_after_update"])
+        self.assertEqual(entry["set_up"], "v1.0.0")
+        self.assertFalse(entry["build_cut"])
+        self.assertEqual(built.read_bytes(), self.rom_old.read_bytes())
+        # The finished state no longer queues another automatic rebuild.
+        service._watch_pending_builds(force=True)
+        self.assertEqual(
+            len([job for job in service.jobs.list() if job.get("kind") == "rebuild"]),
+            1,
+        )
+
+    def test_watch_pending_builds_waits_for_recomplauncher_to_close(self):
+        lib_path = self.data_dir / "library.json"
+        lib = json.loads(lib_path.read_text())
+        lib["installed"]["mygame"]["set_up"] = "v0.9.0"
+        lib_path.write_text(json.dumps(lib))
+        self.launcher_running = True
+        service = self.make_service()
+        service._watch_pending_builds(force=True)
+        self.assertEqual(
+            [job for job in service.jobs.list() if job.get("kind") == "rebuild"], []
+        )
 
     def test_rebuild_installed_recomp_runs_setup_and_clears_warning(self):
         lib_path = self.data_dir / "library.json"

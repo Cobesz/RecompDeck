@@ -27,7 +27,14 @@ from .errors import (
     SetupError,
     UnsupportedProfile,
 )
-from .library import LibraryFile, library_dir_for, library_dirs_for, load_library, save_library
+from .library import (
+    LibraryFile,
+    apply_rebuild_after_update_defaults,
+    library_dir_for,
+    library_dirs_for,
+    load_library,
+    save_library,
+)
 from .manifest import (
     GameSpec,
     Profile,
@@ -601,6 +608,7 @@ class InstallEngine:
         settings = lib.data.setdefault("settings", {})
         if isinstance(settings, dict):
             settings["asked_location"] = True
+        apply_rebuild_after_update_defaults(lib.data)
         save_library(
             lib,
             backup_dir=self.backup_dir,
@@ -609,6 +617,33 @@ class InstallEngine:
         )
         if ctx is not None:
             ctx.log(f"library.json updated for {recomp_id}.")
+
+    def ensure_build_after_update_defaults(self) -> bool:
+        """Migrate an existing library to build-after-update defaults when needed."""
+        if self.library_path is None:
+            return False
+        try:
+            lib = self._require_library()
+        except Exception:
+            return False
+        if lib.read_only_reason:
+            return False
+        if not apply_rebuild_after_update_defaults(lib.data):
+            return False
+
+        def precheck() -> None:
+            self._check_launcher_closed()
+
+        try:
+            save_library(
+                lib,
+                backup_dir=self.backup_dir,
+                lock_path=self.lock_path,
+                pre_write_check=precheck,
+            )
+        except Exception:
+            return False
+        return True
 
     def _mark_setup_unfinished(
         self,

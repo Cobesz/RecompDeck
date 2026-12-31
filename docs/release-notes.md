@@ -1,9 +1,9 @@
-Finished-job notifications now appear whether the Quick Access Menu is open or closed, so update completion toasts are no longer skipped while you watch progress.
+Updated recomps are now rebuilt from RecompDeck by default instead of RecompLauncher opening its own build prompt.
 
 ## What's changed
 
-- Show install, update, rebuild and download completion or failure toasts even while the Quick Access Menu is open.
-- Remove the frontend suppression that consumed finished-job notifications without displaying them when the menu was visible.
-- Keep RecompLauncher game detection and the held-while-playing notification behavior unchanged.
+- RecompDeck writes RecompLauncher's Build Again After Updates defaults on for managed recomps and removes them from the skip list.
+- A background watcher rebuilds recomps that are waiting for a build after an update or an interrupted build, using RecompDeck's own build engine with the stored inputs and options.
+- RecompLauncher's build-prompt question no longer appears for games managed by RecompDeck; normal RecompDeck updates still build immediately after replacing files.
 
-Download the plugin ZIP from **Assets** (not **Source code**), through Decky Loader. RecompLauncher remains required; existing library data is unchanged.
+Download the plugin ZIP from **Assets** (not **Source code**), through Decky Loader. RecompLauncher remains required; existing library data is preserved.

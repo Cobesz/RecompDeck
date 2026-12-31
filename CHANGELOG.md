@@ -1,5 +1,16 @@
 # Changelog
 
+## v0.9.5 — Build updated recomps from RecompDeck by default
+
+- Mark RecompDeck-managed recomps as **Build Again After Updates** by default in
+  RecompLauncher's `library.json`, including the global default and removal from
+  the global skip list, so RecompLauncher no longer asks that question.
+- Watch for installed recomps left waiting for a rebuild after an update or
+  interrupted build and rebuild them from RecompDeck automatically when
+  RecompLauncher is closed, using the stored inputs and setup options.
+- Keep RecompDeck's own update flow building immediately after it installs new
+  release files, with build preferences preserved on every library write.
+
 ## v0.9.4 — Always show finished-job notifications
 
 - Show finished-job Steam toasts for installs, updates, rebuilds and downloads

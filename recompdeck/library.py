@@ -127,6 +127,45 @@ def installed_entry(lib: LibraryFile, recomp_id: str) -> Optional[dict]:
     return entry if isinstance(entry, dict) else None
 
 
+def apply_rebuild_after_update_defaults(data: dict) -> bool:
+    """Make RecompLauncher's build-after-update behavior the default for managed games."""
+    if not isinstance(data, dict):
+        return False
+    settings = data.get("settings")
+    if not isinstance(settings, dict):
+        settings = {}
+        data["settings"] = settings
+    changed = False
+    if settings.get("rebuild_after_update_all") is not True:
+        settings["rebuild_after_update_all"] = True
+        changed = True
+    installed = data.get("installed")
+    managed: set[str] = set()
+    if isinstance(installed, dict):
+        for recomp_id, entry in installed.items():
+            if not isinstance(entry, dict):
+                continue
+            if entry.get("local") or entry.get("proton"):
+                continue
+            managed.add(str(recomp_id))
+            if entry.get("rebuild_after_update") is not True:
+                entry["rebuild_after_update"] = True
+                changed = True
+    ui = settings.get("ui")
+    if isinstance(ui, dict) and managed:
+        skip = ui.get("rebuild_after_update_skip")
+        if isinstance(skip, list):
+            kept = [
+                item
+                for item in skip
+                if not (isinstance(item, str) and item in managed)
+            ]
+            if kept != skip:
+                ui["rebuild_after_update_skip"] = kept
+                changed = True
+    return changed
+
+
 def library_dir_for(lib: LibraryFile, env: Optional[dict] = None) -> Path:
     value = lib.settings.get("library_dir")
     if isinstance(value, str) and value.strip():
