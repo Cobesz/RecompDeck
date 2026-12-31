@@ -1,10 +1,10 @@
-Fresh installs can now finish RecompLauncher setup directly in Steam Game Mode, without switching to Desktop Mode.
+Fresh installs can now open RecompLauncher's welcome setup window in Steam Game Mode.
 
 ## What's changed
 
-- Add **Finish setup in Game Mode** in the setup wizard and Settings → RecompLauncher. It creates RecompLauncher's default library folder and onboarding state so you can continue to ROM folders or RomM.
-- Preserve existing RecompLauncher settings, installed games and unknown `library.json` fields when finishing a partial setup.
-- Keep **Open RecompLauncher setup window** available for custom welcome screens; Big Picture opens after setup.
-- Ignore stale gamescope sockets when detecting Game Mode.
+- In Game Mode, RecompDeck adds or reuses a RecompLauncher non-Steam shortcut in Steam and launches it through Steam, so gamescope shows and focuses the setup window above Steam instead of leaving it hidden behind Steam.
+- The RecompLauncher shortcut opens Big Picture mode after setup.
+- Closing a Steam-launched onboarding window signals only its own process, not Steam's reaper group.
+- **Finish setup in Game Mode** remains available for setup without a window.
 
-Install or update the plugin ZIP from **Assets** (not **Source code**), through Decky Loader. RecompLauncher remains required.
+Download the plugin ZIP from **Assets** (not **Source code**), through Decky Loader. RecompLauncher remains required; existing library data is unchanged.

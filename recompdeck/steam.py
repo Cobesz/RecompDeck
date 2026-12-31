@@ -7,16 +7,20 @@ import hashlib
 import os
 import pwd
 import re
+import shlex
 import shutil
+import signal
 import struct
 import subprocess
 import time
+import urllib.parse
 import zlib
 from pathlib import Path
 from typing import Any, Optional
 
 from .errors import SteamError
 from .launcher import find_recomp_launcher
+from .util import atomic_write_bytes
 
 STEAM_TAG = "RecompDeck"
 EMULATION_MARKER_PREFIX = "recompdeck-retrodeck:"
@@ -433,6 +437,222 @@ def _has_recompdeck_tag(entry: Any) -> bool:
         return False
     tags = _get(entry, "tags")
     return isinstance(tags, list) and any(v == STEAM_TAG for _, v in tags)
+
+
+LAUNCHER_SHORTCUT_NAME = "RecompLauncher"
+STEAM_SHORTCUT_GAME_ID_LOW = 0x02000000
+STEAM_ADD_MARKER = Path("/tmp/addnonsteamgamefile")
+
+
+def _steam_game_id(app_id: int) -> str:
+    """Steam's 64-bit GameID string for a non-Steam shortcut app id."""
+    return str(((int(app_id) & 0xFFFFFFFF) << 32) | STEAM_SHORTCUT_GAME_ID_LOW)
+
+
+def _launcher_shortcut(root: Optional[Path]) -> tuple[int, dict] | None:
+    """Find RecompLauncher's own non-Steam shortcut (not a --play recomp entry)."""
+    if root is None:
+        return None
+    for entry in _shortcut_entries(root):
+        name = _get(entry, "AppName")
+        launch = _get(entry, "LaunchOptions")
+        if not isinstance(name, str) or normalise_shortcut_name(name) != "recomplauncher":
+            continue
+        if isinstance(launch, str) and played_id(launch):
+            continue
+        app_id = _get(entry, "appid")
+        if isinstance(app_id, int):
+            return int(app_id) & 0xFFFFFFFF, entry
+    return None
+
+
+def _steam_launcher_processes(app_id: int) -> list[tuple[int, str]]:
+    """Processes in a non-Steam shortcut's Steam cgroup, launcher binary first.
+
+    An AppImage launch briefly has only the AppImage runtime wrapper before the
+    mounted ``recomplauncher`` binary appears. The wrapper does not reliably
+    forward SIGTERM, so callers closing onboarding prefer the real binary.
+    """
+    token = f"app-steam-app{int(app_id)}-"
+    proc = Path("/proc")
+    try:
+        entries = list(proc.iterdir())
+    except OSError:
+        return []
+    preferred: list[tuple[int, str]] = []
+    wrappers: list[tuple[int, str]] = []
+    other: list[tuple[int, str]] = []
+    for entry in entries:
+        if not entry.name.isdigit():
+            continue
+        if _process_state(entry.name) in ("", "Z", "X"):
+            continue
+        try:
+            cgroup = (entry / "cgroup").read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            continue
+        if token not in cgroup:
+            continue
+        try:
+            comm = (entry / "comm").read_text(encoding="utf-8", errors="replace").strip()
+        except OSError:
+            comm = ""
+        pid = int(entry.name)
+        lowered = comm.lower()
+        if comm == "recomplauncher":
+            preferred.append((pid, comm))
+        elif lowered.startswith("recomplauncher"):
+            wrappers.append((pid, comm))
+        else:
+            other.append((pid, comm))
+    return preferred + wrappers + other
+
+
+def _steam_launcher_pids(app_id: int) -> list[int]:
+    return [pid for pid, _comm in _steam_launcher_processes(int(app_id))]
+
+
+def close_launcher_in_steam(app_id: int, *, fallback_pid: Optional[int] = None) -> bool:
+    """Stop a RecompLauncher started through Steam without signalling Steam.
+
+    Look up the current process again because the initially reported PID can be
+    the AppImage wrapper from before the real binary finished starting. Only
+    RecompLauncher processes are signalled, never Steam's reaper or supervisor.
+    """
+    try:
+        app_id_int = int(app_id)
+    except (TypeError, ValueError):
+        app_id_int = 0
+    processes = _steam_launcher_processes(app_id_int) if app_id_int > 0 else []
+    targets = [pid for pid, comm in processes if comm == "recomplauncher"]
+    if not targets:
+        targets = [
+            pid
+            for pid, comm in processes
+            if comm.lower().startswith("recomplauncher")
+        ]
+    if not targets and isinstance(fallback_pid, int) and fallback_pid > 1:
+        targets = [fallback_pid]
+    if not targets:
+        return False
+    signaled = False
+    for pid in dict.fromkeys(targets):
+        try:
+            os.kill(pid, signal.SIGTERM)
+            signaled = True
+        except ProcessLookupError:
+            signaled = True
+        except OSError:
+            continue
+    return signaled
+
+
+def _write_launcher_shortcut_files(
+    command,
+    settings_dir: Path,
+) -> Path:
+    shortcuts_dir = Path(settings_dir) / "steam-shortcuts"
+    shortcuts_dir.mkdir(parents=True, exist_ok=True)
+    script = shortcuts_dir / "RecompLauncher.sh"
+    desktop = shortcuts_dir / "RecompLauncher.desktop"
+    args = [str(command.path), *list(command.prefix_args), "--bigpicture"]
+    script_text = "#!/bin/sh\nexec " + " ".join(shlex.quote(part) for part in args) + ' "$@"\n'
+    atomic_write_bytes(script, script_text.encode("utf-8"), mode=0o700)
+    icon = str(command.path).replace("\n", " ")
+    exec_line = str(script).replace("\n", " ")
+    path_line = str(shortcuts_dir).replace("\n", " ")
+    desktop_text = (
+        "[Desktop Entry]\n"
+        "Type=Application\n"
+        "Name=RecompLauncher\n"
+        f'Exec="{exec_line}"\n'
+        f"Path={path_line}\n"
+        f"Icon={icon}\n"
+        "Categories=Game;\n"
+        "Terminal=false\n"
+    )
+    atomic_write_bytes(desktop, desktop_text.encode("utf-8"), mode=0o600)
+    return desktop
+
+
+def ensure_launcher_shortcut(command, env: Optional[dict[str, str]], settings_dir: Path) -> dict:
+    """Ensure RecompLauncher has a Steam shortcut and return its app id.
+
+    In Steam Game Mode, gamescope only focuses windows Steam launched (its
+    baselayer app list), so a direct AppImage launched by Decky is invisible
+    behind Steam. Adding RecompLauncher as a non-Steam shortcut while Steam is
+    open works in Gaming Mode without restarting Steam.
+    """
+    root = steam_dir(env)
+    if root is None:
+        raise SteamError("Steam's userdata folder was not found. Sign in to Steam once on this PC first.")
+    existing = _launcher_shortcut(root)
+    if existing is not None:
+        app_id, _entry = existing
+        return {"app_id": app_id, "game_id": _steam_game_id(app_id), "created": False}
+    steam_env = _steam_env(env)
+    kind, steam_bin, label = _steam_command(root, steam_env)
+    if kind != "steam" or not steam_bin:
+        raise SteamError("Steam is not available to open RecompLauncher in Game Mode.")
+    desktop = _write_launcher_shortcut_files(command, Path(settings_dir))
+    try:
+        with open(STEAM_ADD_MARKER, "a", encoding="utf-8"):
+            pass
+        os.utime(STEAM_ADD_MARKER, None)
+    except OSError:
+        pass
+    url = "steam://addnonsteamgame/" + urllib.parse.quote(str(desktop), safe="")
+    _spawn_detached([steam_bin, url], steam_env)
+    if not _wait_for(lambda: _launcher_shortcut(root) is not None, 10.0, 0.25):
+        raise SteamError(
+            "Steam did not add RecompLauncher to its library. Try again or use Finish setup in Game Mode."
+        )
+    found = _launcher_shortcut(root)
+    if found is None:
+        raise SteamError("Steam's RecompLauncher shortcut could not be found after adding it.")
+    app_id, _entry = found
+    return {"app_id": app_id, "game_id": _steam_game_id(app_id), "created": True}
+
+
+def open_launcher_in_steam(
+    command,
+    env: Optional[dict[str, str]],
+    settings_dir: Path,
+    *,
+    onboarding: bool,
+) -> dict:
+    """Open RecompLauncher through Steam so gamescope can show and focus it."""
+    root = steam_dir(env)
+    if root is None:
+        raise SteamError("Steam's userdata folder was not found. Sign in to Steam once on this PC first.")
+    shortcut = ensure_launcher_shortcut(command, env, settings_dir)
+    app_id = int(shortcut["app_id"])
+    steam_env = _steam_env(env)
+    kind, steam_bin, label = _steam_command(root, steam_env)
+    if kind != "steam" or not steam_bin:
+        raise SteamError("Steam is not available to open RecompLauncher in Game Mode.")
+    url = f"steam://rungameid/{shortcut['game_id']}"
+    _spawn_detached([steam_bin, url], steam_env)
+    deadline = time.monotonic() + 8.0
+    pid: Optional[int] = None
+    while time.monotonic() < deadline:
+        pids = _steam_launcher_pids(app_id)
+        if pids:
+            pid = pids[0]
+            break
+        time.sleep(0.2)
+    if pid is None:
+        raise SteamError("Steam did not start RecompLauncher. Check Steam's library and try again.")
+    return {
+        "launched": True,
+        "path": str(command.path),
+        "kind": command.kind,
+        "gaming_mode": True,
+        "onboarding": bool(onboarding),
+        "via": "steam",
+        "steam_app_id": app_id,
+        "pid": pid,
+    }
 
 
 def tender_shortcut_names(steam_root: Optional[Path]) -> set[str]:

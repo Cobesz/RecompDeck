@@ -2632,7 +2632,7 @@ function SetupWizard({
           <PanelSectionRow>
             <div style={{ ...muted, lineHeight: 1.5 }}>
               {launcher.gaming_mode
-                ? "Finish setup in Game Mode to create RecompLauncher's default library folder without a separate setup window. You can change folders and settings later in RecompLauncher."
+                ? "Finish setup in Game Mode to create RecompLauncher's default library folder without a separate setup window. Opening the setup window in Game Mode adds RecompLauncher to Steam so it can appear above Steam. You can change folders and settings later in RecompLauncher."
                 : "Finish setup with defaults to create RecompLauncher's default library folder and skip its welcome screens. You can change folders and settings later in RecompLauncher."}
             </div>
           </PanelSectionRow>
@@ -5867,7 +5867,9 @@ function Content() {
               <div style={muted}>
                 {!launcher?.installed
                   ? "Installs to ~/Applications. After installing, finish setup here or open RecompLauncher's setup window."
-                  : "Finish setup here with RecompLauncher's default library folder, or open its welcome setup window. You can change folders and settings later in RecompLauncher."}
+                  : launcher.gaming_mode
+                    ? "Finish setup here with RecompLauncher's default library folder, or open its welcome setup window through a RecompLauncher shortcut in Steam. You can change folders and settings later in RecompLauncher."
+                    : "Finish setup here with RecompLauncher's default library folder, or open its welcome setup window. You can change folders and settings later in RecompLauncher."}
               </div>
             </PanelSectionRow>
           )}

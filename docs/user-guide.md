@@ -24,9 +24,11 @@ is not currently listed in the Decky Store.
    setup wizard can download the official Linux AppImage and verify its SHA-256.
    Then choose **Finish setup in Game Mode** to create the default library folder
    and finish onboarding without a separate window, or **Open RecompLauncher
-   setup window** to complete its welcome screens yourself. Installed AppImages
-   are detected in `~/Applications`, Gear Lever's `~/AppImages` folder, custom
-   Gear Lever folders via desktop entries, PATH and Flatpak installs.
+   setup window** to complete its welcome screens yourself. In Game Mode that
+   window opens through a RecompLauncher non-Steam shortcut in Steam so it can
+   appear above Steam. Installed AppImages are detected in `~/Applications`, Gear
+   Lever's `~/AppImages` folder, custom Gear Lever folders via desktop entries,
+   PATH and Flatpak installs.
 2. **RecompLauncher's ROM folder** becomes your local ROM library automatically;
    using ES-DE system subfolders (for example `snes/`, `psx/`, `switch/`) is
    recommended so downloads, RetroDECK and RecompLauncher stay compatible.
@@ -72,10 +74,12 @@ external app.
    Game Mode, so a fresh install needs no Desktop Mode step. Existing settings,
    installed games and unknown `library.json` fields are preserved. You can add
    ROM folders later in the Install tab. **Open RecompLauncher setup window** is
-   still available for the full welcome screens; it opens through XWayland over
-   Steam in Game Mode and RecompLauncher closes automatically when opened from
-   RecompDeck and its setup is done. The ROM folder chosen there is used
-   automatically as the local ROM library.
+   still available for the full welcome screens. In Game Mode RecompDeck adds or
+   reuses a **RecompLauncher** non-Steam shortcut in Steam and launches it through
+   Steam, so gamescope shows and focuses the setup window above Steam; after
+   setup that shortcut opens Big Picture mode. RecompLauncher closes
+   automatically when opened from RecompDeck and its setup is done. The ROM
+   folder chosen there is used automatically as the local ROM library.
 3. **RetroDECK (optional)** — clearly labelled optional/emulation. Install from
    Flathub or open RetroDECK to finish its first-run setup; **Check again**
    re-detects it. Select **Next** to leave it for later in Settings or per game.
@@ -507,8 +511,9 @@ RetroDECK is optional and only needed for emulation.
   (or **Finish setup with defaults**) completes onboarding with the default
   library folder and preserves existing library data. **Open RecompLauncher**
   launches Big Picture after setup or opens the welcome setup window before
-  setup; **Check again** re-detects it. When opened while setup is unfinished,
-  RecompLauncher closes automatically once setup completes.
+  setup; in Game Mode it uses a **RecompLauncher** Steam shortcut so the window
+  appears above Steam. **Check again** re-detects it. When opened while setup is
+  unfinished, RecompLauncher closes automatically once setup completes.
 - **Data folder → Edit** sets the RecompLauncher data folder, or leaves it empty
   to auto-detect the native `~/.local/share/com.recomplauncher.app`, Flatpak data
   folder, portable data folder or `RECOMPDECK_DATA_DIR` override.
@@ -602,11 +607,14 @@ before play when auto-sync is enabled, or from the explicit **Download & restore
 action. Different existing files are backed up first. RecompDeck writes
 RecompLauncher's `library.json` for recomp installs and updates and when you
 choose **Finish setup in Game Mode** / **Finish setup with defaults**, preserving
-existing settings and unknown fields. It never writes to RecompLauncher's
-`account.json`, `install.id`, `play.id`, cloud data or own backups, and does not
-change other RecompLauncher configuration or later welcome choices. Its only
-writes to RetroDECK-related data are downloaded saves and firmware/BIOS files you
-confirm, plus its own launcher scripts and shortcut registry.
+existing settings and unknown fields. When opening RecompLauncher in Game Mode it
+writes a small launcher script and `.desktop` entry in its own settings folder and
+asks Steam to add or reuse the RecompLauncher non-Steam shortcut. It never writes
+to RecompLauncher's `account.json`, `install.id`, `play.id`, cloud data or own
+backups, and does not change other RecompLauncher configuration or later welcome
+choices. Its only writes to RetroDECK-related data are downloaded saves and
+firmware/BIOS files you confirm, plus its own launcher scripts and shortcut
+registry.
 
 ## Troubleshooting
 

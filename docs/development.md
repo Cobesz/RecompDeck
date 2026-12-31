@@ -98,10 +98,16 @@ heading agree; add `--tag <tag>` to verify a release tag as well.
    preserved and an existing RecompDeck entry for the same recomp is replaced in
    place.
 9. `recompdeck/launcher.py` checks installation and onboarding. Launching
-   RecompLauncher or RetroDECK merges desktop-session variables (`DISPLAY`,
-   `WAYLAND_DISPLAY`, `XDG_RUNTIME_DIR`, `DBUS_SESSION_BUS_ADDRESS`,
-   `XAUTHORITY`) because Decky's service environment omits them, and reports an
-   immediate non-zero exit as an error. If RecompLauncher
+   RecompLauncher directly in Desktop Mode or RetroDECK merges desktop-session
+   variables (`DISPLAY`, `WAYLAND_DISPLAY`, `XDG_RUNTIME_DIR`,
+   `DBUS_SESSION_BUS_ADDRESS`, `XAUTHORITY`) because Decky's service environment
+   omits them, and reports an immediate non-zero exit as an error. In Steam Game
+   Mode, gamescope's Steam-controlled focus list only includes Steam-launched
+   windows, so `recompdeck/steam.py` writes a small `--bigpicture` wrapper and
+   `.desktop` entry in plugin settings, asks an open Steam to add the
+   `RecompLauncher` non-Steam shortcut via `steam://addnonsteamgame/...`, and
+   launches it with `steam://rungameid/<gameid>`; this works without restarting
+   Steam and makes the first-run window appear above Steam. If RecompLauncher
    is missing, its official Linux build metadata is read from
    `https://recomplauncher.com/launcher/version.json`, the AppImage is downloaded
    to `~/Applications/RecompLauncher.AppImage`, verified against the feed's
@@ -508,7 +514,9 @@ The default suite uses synthetic data only:
   invalid-file refusal, launcher discovery and Steam restart sequencing with
   mocked process calls;
 - `tests/test_launcher.py` covers official AppImage feed validation, checksummed
-  download/install and opening RecompLauncher;
+  download/install, session detection and opening RecompLauncher;
+  `tests/test_steam.py` also covers the RecompLauncher Steam shortcut and Game
+  Mode launch path;
 - `tests/test_documentation.py` checks documentation links, screenshots and
   release-facing contracts.
 

@@ -397,6 +397,7 @@ class IntegrationTests(unittest.TestCase):
         env.update(
             {
                 "HOME": str(self.root / "home"),
+                "XDG_RUNTIME_DIR": str(self.root / "user-runtime"),
                 "RECOMPDECK_DATA_DIR": str(self.data_dir),
             }
         )

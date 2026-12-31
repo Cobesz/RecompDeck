@@ -1,8 +1,10 @@
 import json
 import os
+import signal
 import stat
 import tempfile
 import unittest
+import urllib.parse
 from pathlib import Path
 from unittest import mock
 
@@ -449,6 +451,153 @@ class SteamShortcutFileTests(unittest.TestCase):
         env = {"HOME": str(self.root / "nohome"), "PATH": "/usr/bin:/bin"}
         with self.assertRaises(SteamError):
             steam.add_game_to_steam("x", {"name": "X"}, env=env, steam_root=self.steam, restart=False)
+
+
+class LauncherSteamShortcutTests(unittest.TestCase):
+    def setUp(self):
+        self.td = tempfile.TemporaryDirectory()
+        self.root = Path(self.td.name)
+        self.home = self.root / "home"
+        self.steam = self.home / ".local" / "share" / "Steam"
+        self.cfg = self.steam / "userdata" / "123" / "config"
+        self.cfg.mkdir(parents=True)
+        self.appimage = self.home / "Applications" / "RecompLauncher.AppImage"
+        self.appimage.parent.mkdir(parents=True)
+        self.appimage.write_bytes(b"x")
+        self.appimage.chmod(0o755)
+        self.env = {
+            "HOME": str(self.home),
+            "PATH": "/usr/bin:/bin",
+            "RECOMPDECK_STEAM_DIR": str(self.steam),
+        }
+        self.command = type(
+            "Command",
+            (),
+            {"path": self.appimage, "prefix_args": [], "kind": "appimage"},
+        )()
+        self.addCleanup(self.td.cleanup)
+
+    def _write_shortcut(self, name="RecompLauncher", launch="--bigpicture"):
+        data, app_id = steam.add_shortcut_bytes(
+            None,
+            recomp_id="launcher",
+            name=name,
+            exe=str(self.appimage),
+            start_dir=str(self.appimage.parent),
+            launch=launch,
+        )
+        (self.cfg / "shortcuts.vdf").write_bytes(data)
+        return app_id
+
+    def test_game_id_format_matches_steam_overview(self):
+        self.assertEqual(steam._steam_game_id(2582136580), "11090192164938842112")
+
+    def test_existing_launcher_shortcut_is_reused_and_launched_via_steam(self):
+        app_id = self._write_shortcut()
+        spawned = []
+        with mock.patch("recompdeck.steam._steam_env", return_value=self.env), \
+             mock.patch("recompdeck.steam._steam_command", return_value=("steam", "/usr/bin/steam", "/usr/bin/steam")), \
+             mock.patch("recompdeck.steam._spawn_detached", side_effect=lambda cmd, env: spawned.append(cmd)), \
+             mock.patch("recompdeck.steam._steam_launcher_pids", return_value=[4321]):
+            result = steam.open_launcher_in_steam(
+                self.command, self.env, self.root / "settings", onboarding=True
+            )
+        self.assertEqual(result["via"], "steam")
+        self.assertEqual(result["steam_app_id"], app_id)
+        self.assertEqual(result["pid"], 4321)
+        self.assertTrue(result["onboarding"])
+        self.assertEqual(
+            spawned,
+            [["/usr/bin/steam", f"steam://rungameid/{steam._steam_game_id(app_id)}"]],
+        )
+
+    def test_missing_launcher_shortcut_is_added_while_steam_is_open(self):
+        marker = self.root / "addnonsteamgamefile"
+        spawned = []
+        added_app_id = 0
+
+        def fake_spawn(cmd, env):
+            nonlocal added_app_id
+            spawned.append(cmd)
+            if len(cmd) > 1 and cmd[1].startswith("steam://addnonsteamgame/"):
+                url = cmd[1][len("steam://addnonsteamgame/") :]
+                desktop = Path(urllib.parse.unquote(url))
+                self.assertTrue(desktop.is_file())
+                text = desktop.read_text(encoding="utf-8")
+                self.assertIn("Name=RecompLauncher", text)
+                script = desktop.parent / "RecompLauncher.sh"
+                self.assertIn(f'Exec="{script}"', text)
+                script_text = script.read_text(encoding="utf-8")
+                self.assertTrue(script.stat().st_mode & 0o111)
+                self.assertIn(str(self.appimage), script_text)
+                self.assertIn("--bigpicture", script_text)
+                added_app_id = self._write_shortcut()
+
+        with mock.patch("recompdeck.steam._steam_env", return_value=self.env), \
+             mock.patch("recompdeck.steam._steam_command", return_value=("steam", "/usr/bin/steam", "/usr/bin/steam")), \
+             mock.patch("recompdeck.steam.STEAM_ADD_MARKER", marker), \
+             mock.patch("recompdeck.steam._spawn_detached", side_effect=fake_spawn), \
+             mock.patch("recompdeck.steam._steam_launcher_pids", return_value=[5555]):
+            result = steam.open_launcher_in_steam(
+                self.command, self.env, self.root / "settings", onboarding=False
+            )
+        self.assertTrue(marker.is_file())
+        self.assertEqual(result["steam_app_id"], added_app_id)
+        self.assertEqual(result["pid"], 5555)
+        self.assertFalse(result["onboarding"])
+        self.assertTrue(spawned[0][1].startswith("steam://addnonsteamgame/"))
+        self.assertEqual(
+            spawned[1],
+            ["/usr/bin/steam", f"steam://rungameid/{steam._steam_game_id(added_app_id)}"],
+        )
+
+    def test_play_shortcuts_are_not_mistaken_for_the_launcher_shortcut(self):
+        self._write_shortcut(name="Golden Sun (GSRecomp)", launch="--play gsrecomp")
+        self.assertIsNone(steam._launcher_shortcut(self.steam))
+        app_id = self._write_shortcut()
+        found = steam._launcher_shortcut(self.steam)
+        self.assertIsNotNone(found)
+        self.assertEqual(found[0], app_id)
+
+    def test_missing_steam_folder_fails_clearly(self):
+        env = {"HOME": str(self.root / "nohome"), "PATH": "/usr/bin:/bin"}
+        with self.assertRaisesRegex(SteamError, "Steam's userdata"):
+            steam.ensure_launcher_shortcut(self.command, env, self.root / "settings")
+
+    def test_close_launcher_in_steam_signals_real_binary_not_wrapper(self):
+        processes = [
+            (100, "recomplauncher"),
+            (101, "RecompLauncher."),
+            (102, "reaper"),
+        ]
+        with mock.patch(
+            "recompdeck.steam._steam_launcher_processes", return_value=processes
+        ), mock.patch("recompdeck.steam.os.kill") as kill:
+            self.assertTrue(steam.close_launcher_in_steam(123, fallback_pid=101))
+        kill.assert_called_once_with(100, signal.SIGTERM)
+
+    def test_close_launcher_in_steam_falls_back_to_wrapper_when_binary_is_gone(self):
+        processes = [(101, "RecompLauncher."), (102, "reaper")]
+        with mock.patch(
+            "recompdeck.steam._steam_launcher_processes", return_value=processes
+        ), mock.patch("recompdeck.steam.os.kill") as kill:
+            self.assertTrue(steam.close_launcher_in_steam(123, fallback_pid=101))
+        kill.assert_called_once_with(101, signal.SIGTERM)
+
+    def test_close_launcher_in_steam_uses_fallback_pid_when_no_scope_processes(self):
+        with mock.patch("recompdeck.steam._steam_launcher_processes", return_value=[]), \
+             mock.patch("recompdeck.steam.os.kill") as kill:
+            self.assertTrue(steam.close_launcher_in_steam(123, fallback_pid=4321))
+        kill.assert_called_once_with(4321, signal.SIGTERM)
+
+    def test_close_launcher_in_steam_tolerates_already_exited_process(self):
+        processes = [(100, "recomplauncher")]
+        with mock.patch(
+            "recompdeck.steam._steam_launcher_processes", return_value=processes
+        ), mock.patch(
+            "recompdeck.steam.os.kill", side_effect=ProcessLookupError
+        ):
+            self.assertTrue(steam.close_launcher_in_steam(123))
 
 
 class SteamRestartTests(unittest.TestCase):

@@ -35,7 +35,7 @@ See [compatibility and limitations](docs/compatibility.md) and the [user guide](
 ## Requirements
 
 - Linux x86_64 (SteamOS, Steam Deck or compatible desktop) with [Decky Loader](https://github.com/SteamDeckHomebrew/decky-loader) and Steam signed in once.
-- **RecompLauncher** installed and set up once (required). RecompDeck can download the official Linux AppImage if it is missing and finish its setup directly in Game Mode with default folders; its welcome window remains available too.
+- **RecompLauncher** installed and set up once (required). RecompDeck can download the official Linux AppImage if it is missing and finish its setup directly in Game Mode with default folders; its welcome window can also be opened through Steam in Game Mode.
 - A local ROM folder and/or an optional **RomM** server (RomM 5.4.1 or newer). **RetroDECK** is optional for emulation.
 
 ## Install

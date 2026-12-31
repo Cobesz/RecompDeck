@@ -273,6 +273,8 @@ class RecompService:
         self._library_error: Optional[str] = None
         self._launcher_command = None
         self._launched_launcher_pid: Optional[int] = None
+        self._launched_launcher_process_group = True
+        self._launched_launcher_steam_app_id: Optional[int] = None
         self._romm_roms: list[dict] = []
         self._romm_platforms: list[dict] = []
         self._romm_fetched_at: int = 0
@@ -350,14 +352,24 @@ class RecompService:
                 env=self.env,
             )
         if (
-            self._launched_launcher_pid is not None
+            (self._launched_launcher_pid is not None or self._launched_launcher_steam_app_id is not None)
             and self._launcher_command is not None
             and self._library is not None
             and self._library.settings.get("setup_done") is True
         ):
-            pid = self._launched_launcher_pid
-            self._launched_launcher_pid = None
-            launcher.close_launcher(pid)
+            self._close_launched_launcher()
+
+    def _close_launched_launcher(self) -> None:
+        pid = self._launched_launcher_pid
+        process_group = self._launched_launcher_process_group
+        steam_app_id = self._launched_launcher_steam_app_id
+        self._launched_launcher_pid = None
+        self._launched_launcher_process_group = True
+        self._launched_launcher_steam_app_id = None
+        if steam_app_id is not None:
+            steam_lib.close_launcher_in_steam(steam_app_id, fallback_pid=pid)
+        elif pid is not None:
+            launcher.close_launcher(pid, process_group=process_group)
 
     def _refresh_play_scores(self) -> None:
         data_dir = self._discovery.data_dir if self._discovery and self._discovery.found else None
@@ -4487,9 +4499,8 @@ class RecompService:
             }
 
         if self.running_check():
-            if self._launched_launcher_pid is not None:
-                launcher.close_launcher(self._launched_launcher_pid)
-                self._launched_launcher_pid = None
+            if self._launched_launcher_pid is not None or self._launched_launcher_steam_app_id is not None:
+                self._close_launched_launcher()
                 deadline = time.monotonic() + 2.0
                 while time.monotonic() < deadline and self.running_check():
                     time.sleep(0.1)
@@ -4592,12 +4603,31 @@ class RecompService:
         setup_already_done = bool(
             self._library is not None and self._library.settings.get("setup_done") is True
         )
+        session = launcher.session_env(self.env)
+        if launcher.is_gaming_mode(session):
+            result = steam_lib.open_launcher_in_steam(
+                self._launcher_command,
+                self.env,
+                self.settings_dir,
+                onboarding=not setup_already_done,
+            )
+            pid = result.get("pid")
+            if not setup_already_done and isinstance(pid, int) and pid > 1:
+                self._launched_launcher_pid = pid
+                self._launched_launcher_process_group = False
+                app_id = result.get("steam_app_id")
+                self._launched_launcher_steam_app_id = (
+                    int(app_id) if isinstance(app_id, int) and app_id > 0 else None
+                )
+            return {key: value for key, value in result.items() if key != "pid"}
         result = launcher.open_launcher(
             self.env, data_dir, setup_done=setup_already_done
         )
         pid = result.get("pid")
         if not setup_already_done and isinstance(pid, int) and pid > 1:
             self._launched_launcher_pid = pid
+            self._launched_launcher_process_group = True
+            self._launched_launcher_steam_app_id = None
         return {key: value for key, value in result.items() if key != "pid"}
 
     def _local_rom_root(self) -> Path:
